@@ -58,6 +58,7 @@ Unreleased
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
   has the *Map port using UPnP* check box, and the setting saved by earlier versions is ignored. The licence notice no
   longer credits the UPnP library's author.
+- Windows: the binaries are built for Windows 10 or later (64-bit); earlier Windows versions are not supported.
 
 ### Build changes
 

@@ -367,7 +367,13 @@ case $host in
        AC_MSG_ERROR("windres not found")
      fi
 
-     CPPFLAGS="$CPPFLAGS -D_MT -DWIN32 -D_WINDOWS -DBOOST_THREAD_USE_LIB"
+     CPPFLAGS="$CPPFLAGS -D_MT -DWIN32 -D_WINDOWS -DBOOST_THREAD_USE_LIB -D_WIN32_WINNT=0x0A00 -D_WIN32_IE=0x0A00"
+
+     dnl Windows 10 or later is supported. MinGW-w64's binaries do not start on Windows with a
+     dnl subsystem version above 6.2 (https://sourceforge.net/p/mingw-w64/bugs/968/), so the
+     dnl subsystem version is 6.2.
+     AX_CHECK_LINK_FLAG([[-Wl,--major-subsystem-version -Wl,6 -Wl,--minor-subsystem-version -Wl,2]],[LDFLAGS="$LDFLAGS -Wl,--major-subsystem-version -Wl,6 -Wl,--minor-subsystem-version -Wl,2"])
+
      LEVELDB_TARGET_FLAGS="-DOS_WINDOWS"
      case $host in
        i?86-*) WINDOWS_BITS=32 ;;
