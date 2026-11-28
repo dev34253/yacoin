@@ -26,6 +26,13 @@ fi
 
 AC_CANONICAL_HOST
 
+dnl 32-bit hosts are not supported.
+case $host in
+  i?86-*|arm-*|armeb-*|armel-*|armv*-*|mips-*|mipsel-*|powerpc-*|powerpcle-*|*-gnux32)
+    AC_MSG_ERROR([32-bit hosts are not supported (host: $host)])
+    ;;
+esac
+
 AH_TOP([#ifndef BITCOIN_CONFIG_H])
 AH_TOP([#define BITCOIN_CONFIG_H])
 AH_BOTTOM([#endif //BITCOIN_CONFIG_H])
@@ -58,6 +65,16 @@ case $host in
 esac
 dnl Require C++11 compiler (no GNU extensions)
 AX_CXX_COMPILE_STDCXX([11], [noext], [mandatory], [nodefault])
+dnl A C++ compiler that builds 32-bit code is refused too.
+AC_LANG_PUSH([C++])
+AC_MSG_CHECKING([size of void *])
+AC_COMPUTE_INT([pointer_size], [sizeof(void *)], [],
+  [AC_MSG_FAILURE([cannot compute the size of void *])])
+AC_MSG_RESULT([$pointer_size])
+if test "x$pointer_size" = x4; then
+  AC_MSG_ERROR([32-bit hosts are not supported (host: $host; the C++ compiler builds 32-bit code)])
+fi
+AC_LANG_POP([C++])
 dnl Check if -latomic is required for <std::atomic>
 CHECK_ATOMIC
 
@@ -376,7 +393,6 @@ case $host in
 
      LEVELDB_TARGET_FLAGS="-DOS_WINDOWS"
      case $host in
-       i?86-*) WINDOWS_BITS=32 ;;
        x86_64-*) WINDOWS_BITS=64 ;;
        *) AC_MSG_ERROR("Could not determine win32/win64 for installer") ;;
      esac
@@ -568,8 +584,6 @@ if test x$ac_cv_sys_large_files != x &&
    test x$ac_cv_sys_large_files != xunknown; then
   CPPFLAGS="$CPPFLAGS -D_LARGE_FILES=$ac_cv_sys_large_files"
 fi
-
-AX_CHECK_LINK_FLAG([[-Wl,--large-address-aware]], [LDFLAGS="$LDFLAGS -Wl,--large-address-aware"])
 
 AX_GCC_FUNC_ATTRIBUTE([visibility])
 AX_GCC_FUNC_ATTRIBUTE([dllexport])
