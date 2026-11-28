@@ -84,3 +84,6 @@ Unreleased
   given (it warns about them only with `--enable-option-checking`); its summary no longer has the `with upnp` line.
 - `configure` no longer supports Qt 4: `--with-gui` accepts `yes`, `no`, `qt5` and `auto` (the default), and
   `--with-gui=qt4` or any other value stops `configure` with an error that names these values. The GUI needs Qt 5.
+- 32-bit builds (i686 Linux, 32-bit Windows, 32-bit ARM and other 32-bit hosts) are no longer supported.
+  `configure` stops at once for 32-bit host triplets such as `i686-pc-linux-gnu`, `i686-w64-mingw32`,
+  `arm-linux-gnueabihf` and `mipsel-linux-gnu`, and for a C++ compiler that builds 32-bit code.
