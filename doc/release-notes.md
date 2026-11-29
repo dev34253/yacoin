@@ -68,6 +68,8 @@ Unreleased
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
   build machine and the libc++ headers of the SDK (see `doc/cross-compilation-with-depends-system.md`).
 - The macOS SDK file is made with `contrib/macdeploy/gen-sdk` from Xcode 15.0 (see `depends/README.md`).
+- On macOS, `configure` adds `-Wl,-fixup_chains` when the linker accepts it and removes the `bind_at_load` lines from the
+  generated `libtool`, as Bitcoin Core v28.0's `configure` does.
 - `configure` adds its compiler warning flags to the C++ compiles of the node's sources and LevelDB also when
   `CXXFLAGS` is set, as in builds with depends' `config.site`; the configure summary lists them in its
   `warning flags` line. The UniValue and libsecp256k1 sub-builds keep their own flags; C files and the macOS
