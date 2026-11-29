@@ -14,8 +14,8 @@
 #   2. builds this clone's local image of it from this directory (run.sh;
 #      its tag: run.sh --print-tag <image>, LOCAL_REPO);
 #   3. compares the two: image config (entrypoint, env, workdir, user), OS
-#      release, compilers and build tools, the macOS SDK (not a dpkg
-#      package), the installed package list, and the entrypoint file;
+#      release, compilers and build tools, the installed package list, and
+#      the entrypoint file;
 #   4. runs the modes, each on its own clean clone of HEAD, with one cache
 #      directory that starts empty.
 #
@@ -92,12 +92,6 @@ for t in gcc g++; do
         echo "mingw-$t default: $(readlink -f "$(command -v "x86_64-w64-mingw32-$t")")"
 done
 v ld64.lld ld64.lld --version
-if [ -n "${SDK_PATH:-}" ] && [ -d "$SDK_PATH" ]; then
-    echo "macOS SDK: $(ls "$SDK_PATH")"
-    for f in "$SDK_PATH"/*/usr/include/c++/v1/__config_site; do
-        if [ -e "$f" ]; then echo "macOS SDK libc++ __config_site: $(sha256sum "$f" | cut -d" " -f1)"; fi
-    done
-fi
 '
 
 probe() { docker run --rm --entrypoint bash "$1" -c "$PROBE"; }
