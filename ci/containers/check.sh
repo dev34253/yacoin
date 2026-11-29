@@ -67,9 +67,9 @@
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
 #   smoke   tools present, unknown modes and arguments rejected, the
-#           Windows image's apt sources (at least one deb or deb-src line,
-#           each naming the Ubuntu snapshot of its Dockerfile, no other
-#           line and no .sources file), the modes
+#           Windows and macOS images' apt sources (at least one deb or
+#           deb-src line, each naming the Ubuntu snapshot of its
+#           Dockerfile, no other line and no .sources file), the modes
 #           that run tests stop early on a tree without the scripts,
 #           targets and files they need, the Linux release build modes
 #           (build, build-low-difficulty), the sanitizer modes
@@ -1274,7 +1274,7 @@ step_smoke() {
             bison --version | head -1
             bash -n "$(ls /entrypoint*.sh)"
             if [ "$YACOIN_BUILD_IMAGE" = ubuntu.22.04 ]; then lcov --version; fi'
-        [[ "$image" != windows ]] || check_snapshot_sources "$image" "$tag"
+        [[ "$image" != windows && "$image" != macos ]] || check_snapshot_sources "$image" "$tag"
         if is_cross "$image"; then
             expect_status 2 "smoke: $image: an argument is rejected" docker run --rm "$tag" build
             continue
