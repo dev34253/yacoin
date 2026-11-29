@@ -16,33 +16,14 @@ RUN snapshot=https://snapshot.ubuntu.com/ubuntu/20261127T000000Z && \
     apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates && \
     apt-get install -y --no-install-recommends build-essential libtool \
         autotools-dev automake pkg-config bsdmainutils \
-        curl git python3 python3-setuptools python-is-python3 cmake xz-utils \
+        curl git python3 python3-setuptools python-is-python3 cmake \
         libbz2-dev libcap-dev zlib1g-dev \
-        clang-18 lld-18 llvm-18 libc++-18-dev && \
+        clang-18 lld-18 llvm-18 && \
     rm -rf /var/lib/apt/lists/*
 
 # The LLVM 18 tools under their unversioned names (clang, clang++, ld64.lld,
 # llvm-ar, ...).
 ENV PATH=/usr/lib/llvm-18/bin:${PATH}
-
-# The macOS 10.11 SDK, checked against its SHA-256 and unpacked to
-# /opt/macos-sdk/MacOSX10.11.sdk. The SDK has no libc++ headers; the libc++
-# 18 headers are copied into its usr/include/c++/v1, with the macOS
-# availability annotations of libc++ turned on in their __config_site.
-RUN cd /tmp && \
-    curl --location --fail -o MacOSX10.11.sdk.tar.xz \
-        https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX10.11.sdk.tar.xz && \
-    echo "d080fc672d94f95eb54651c37ede80f61761ce4c91f87061e11a20222c8d00c8  MacOSX10.11.sdk.tar.xz" | sha256sum -c && \
-    mkdir -p /opt/macos-sdk && \
-    tar -C /opt/macos-sdk -xf MacOSX10.11.sdk.tar.xz && \
-    rm MacOSX10.11.sdk.tar.xz && \
-    sdk=/opt/macos-sdk/MacOSX10.11.sdk && \
-    test ! -e "$sdk/usr/include/c++/v1" && \
-    cp -r /usr/lib/llvm-18/include/c++/v1 "$sdk/usr/include/c++/v1" && \
-    sed -i 's|^#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS$|/* #undef _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS */|' \
-        "$sdk/usr/include/c++/v1/__config_site" && \
-    ! grep -q '^#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS' "$sdk/usr/include/c++/v1/__config_site"
-ENV SDK_PATH=/opt/macos-sdk
 
 COPY entrypoint.macos.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

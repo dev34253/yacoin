@@ -109,8 +109,9 @@ Images: `ubuntu.16.04`, `ubuntu.22.04` (default), `windows`, `macos`. Modes of t
 - One container at a time builds depends with a cache: a run holds a lock on it (`run.lock`) until its depends build is done, and a
   second run on that cache waits until then ("Waiting for another container's depends build"); after that both run.
 - Each directory holds up to `CCACHE_MAXSIZE` (default 5G) of ccache data per image, plus a few hundred MB of depends packages per
-  image and the sources. Remove the ones of old recipes once no run uses them (`run.sh` gives the files back to you after each run),
-  for example all but this checkout's:
+  image and the sources; after a macOS run also the macOS SDK file (about 80 MB), which the first macOS run on a directory
+  downloads (it needs the network; see `ci/containers/README.md`, macOS Build Notes). Remove the ones of old recipes once no
+  run uses them (`run.sh` gives the files back to you after each run), for example all but this checkout's:
 
   ```sh
   cache=$(./dev.sh cache | sed -n 's/^DEV_CACHE=//p'); keep=$(./dev.sh cache | sed -n 's/^CONTAINER_CACHE=//p')

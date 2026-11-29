@@ -1,8 +1,8 @@
 # YaCoin Build Environment
 
 This directory holds the definitions of the Docker build images that CI uses. CI runs each image under a tag computed from the files that go
-into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Windows and macOS images' apt packages come from a dated snapshot, the macOS SDK and the lcov release of the Ubuntu 22.04 image are pinned and checked, and
-the entrypoints create the ccache config before the build.
+into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Windows and macOS images' apt packages come from a dated snapshot, the lcov release of the Ubuntu 22.04 image is pinned and checked, the macOS entrypoint checks the SHA-256 of
+the macOS SDK file before unpacking it, and the entrypoints create the ccache config before the build.
 
 | File | What it is |
 |---|---|
@@ -54,9 +54,9 @@ the files it wrote back to the caller afterwards.
   snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name only that snapshot)
 - `Dockerfile.macos` - macOS cross-compilation environment on Ubuntu 24.04 with clang 18.1.3, lld 18.1.3 and the LLVM 18 tools;
   its packages are `build-essential libtool autotools-dev automake pkg-config bsdmainutils curl git python3 python3-setuptools
-  python-is-python3 cmake xz-utils libbz2-dev libcap-dev zlib1g-dev clang-18 lld-18 llvm-18 libc++-18-dev` and
+  python-is-python3 cmake libbz2-dev libcap-dev zlib1g-dev clang-18 lld-18 llvm-18` and
   `ca-certificates`, without recommended packages, all from the Ubuntu snapshot the Dockerfile names (`check.sh`'s smoke step
-  checks that the image's apt sources name only that snapshot); the image also holds the macOS 10.11 SDK (see
+  checks that the image's apt sources name only that snapshot); the image holds no macOS SDK (see
   [macOS Build Notes](#macos-build-notes))
 
 ## Usage
@@ -156,7 +156,8 @@ release build (depends, configure, make, `make install` into
 keep built depends packages, depends source tarballs and ccache data in
 `/cache` if a directory is mounted there (under `/cache/windows` or
 `/cache/macos`), print the cache statistics at the end of every run, and stop
-at the first failing step. `JOBS` sets the parallelism (default 4).
+at the first failing step. The macOS image also keeps its SDK file there (see
+[macOS Build Notes](#macos-build-notes)). `JOBS` sets the parallelism (default 4).
 
 ```bash
 docker run -v /path/to/yacoin:/src -v /path/to/cache:/cache "$(ci/containers/image-tag.sh windows)"
@@ -170,10 +171,17 @@ matrix uses it.
 The macOS image cross-compiles with clang 18.1.3, lld 18.1.3 and the LLVM 18 tools of Ubuntu 24.04, as Bitcoin Core's macOS
 cross-compile CI job (v28.0 to v30.0), which uses Ubuntu 24.04's clang, lld and llvm packages. depends calls them directly
 (`depends/hosts/darwin.mk`: `-fuse-ld=lld`, the LLVM `ar`, `ranlib`, `nm`, `strip`, `otool`, `install-name-tool` and
-`libtool-darwin`); it builds no compiler or linker of its own. The image downloads the macOS 10.11 SDK, checks the tarball against
-its SHA-256 (`sha256sum -c` in `Dockerfile.macos`), unpacks it to `/opt/macos-sdk/MacOSX10.11.sdk` (`SDK_PATH=/opt/macos-sdk`)
-and copies the libc++ 18 headers into its `usr/include/c++/v1`, with the macOS availability annotations of libc++ turned on in
-their `__config_site`. The minimum macOS version in the binaries is 10.8 (`OSX_MIN_VERSION`).
+`libtool-darwin`); it builds no compiler or linker of its own.
+
+The binaries are built against the macOS 14.0 SDK of Xcode 15.0 (build 15A240d; `OSX_SDK_VERSION`, `XCODE_VERSION` and
+`XCODE_BUILD_ID` in `depends/hosts/darwin.mk`), and need macOS 11.0 or later (`OSX_MIN_VERSION`). The macOS image holds no SDK.
+The macOS entrypoint takes `Xcode-15.0-15A240d-extracted-SDK-with-libcxx-headers.tar.gz` from the depends cache, or downloads it
+from `https://bitcoincore.org/depends-sources/sdks/` when the cache does not hold it, and checks its SHA-256
+(`c0c2e7bb92c1fee0c4e9f3a485e4530786732d6c6dd9e9f418c282aa6892f55d`) before unpacking it. With a cache mounted, the file is kept
+in `/cache/depends-sources/sdks/<SHA-256>/`, inside the depends entry the CI job saves; without one, every run downloads it. The
+entrypoint unpacks it to `/opt/macos-sdk` (`SDK_PATH`). How the SDK file is made from Xcode is in `depends/README.md` (macOS
+SDK). After the install the entrypoint prints the version load command (`LC_BUILD_VERSION`: platform, `minos`, `sdk`) of
+`yacoind`, `yacoin-cli` and `test_bitcoin`.
 
 The macOS build makes `yacoind`, `yacoin-cli` and `test_bitcoin`; the macOS GUI is not built in CI at present. depends is built
 with `NO_QT=1` and configure runs with `--without-gui`, as Qt does not build with clang 18. CI uploads `yacoind-macos` and

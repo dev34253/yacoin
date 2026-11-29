@@ -90,13 +90,14 @@ After building, the executables are in release-root/bin directory
 # Building for MacOS
 
 The following steps use Ubuntu 24.04 Docker and the depends system to build yacoind and yacoin-cli for MacOS with clang 18,
-lld 18 and the LLVM 18 tools. The GUI is not built for MacOS: depends is built without Qt (`NO_QT=1`) and configure runs with
-`--without-gui`, as Qt does not build with clang 18.
+lld 18 and the LLVM 18 tools, against the macOS 14.0 SDK of Xcode 15.0. The binaries need macOS 11.0 or later
+(`OSX_MIN_VERSION` in `depends/hosts/darwin.mk`). The GUI is not built for MacOS: depends is built without Qt (`NO_QT=1`) and
+configure runs with `--without-gui`, as Qt does not build with clang 18.
 
 After running Ubuntu 24.04 Docker, do following commands to install necessary package
 ```
 apt update
-apt install -y --no-install-recommends build-essential libtool autotools-dev automake pkg-config bsdmainutils ca-certificates curl git python3 python3-setuptools python-is-python3 cmake xz-utils libbz2-dev libcap-dev zlib1g-dev clang-18 lld-18 llvm-18 libc++-18-dev
+apt install -y --no-install-recommends build-essential libtool autotools-dev automake pkg-config bsdmainutils ca-certificates curl git python3 python3-setuptools python-is-python3 cmake libbz2-dev libcap-dev zlib1g-dev clang-18 lld-18 llvm-18
 ```
 
 Put the LLVM 18 tools (clang, clang++, ld64.lld, llvm-ar, ...) on the path under their unversioned names
@@ -104,25 +105,37 @@ Put the LLVM 18 tools (clang, clang++, ld64.lld, llvm-ar, ...) on the path under
 export PATH=/usr/lib/llvm-18/bin:$PATH
 ```
 
-Get the MacOSX 10.11 SDK, check it against its SHA-256 and unpack it
+Extract the macOS SDK from Xcode 15.0 (build 15A240d). Sign in with an Apple ID at developer.apple.com and download
+[Xcode_15.xip](https://download.developer.apple.com/Developer_Tools/Xcode_15/Xcode_15.xip) (under *Downloads*, *More*, search
+for "Xcode 15"); its SHA-256 is `4daaed2ef2253c9661779fa40bfff50655dc7ec45801aba5a39653e7bcdde48e`. Unpack `Xcode.app` from it
 ```
-mkdir -p /opt/macos-sdk && cd /opt/macos-sdk
-curl --location --fail -o MacOSX10.11.sdk.tar.xz https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX10.11.sdk.tar.xz
-echo "d080fc672d94f95eb54651c37ede80f61761ce4c91f87061e11a20222c8d00c8  MacOSX10.11.sdk.tar.xz" | sha256sum -c
-tar -xf MacOSX10.11.sdk.tar.xz && rm MacOSX10.11.sdk.tar.xz
+apt install -y cpio
+git clone https://github.com/bitcoin-core/apple-sdk-tools.git
+git -C apple-sdk-tools checkout 7c5444ceb541c4b75f90ad22dcc5ff4d3cf4bb2d
+python3 apple-sdk-tools/extract_xcode.py -f Xcode_15.xip | cpio -d -i
 ```
+(on macOS: `xip -x Xcode_15.xip`).
 
-Copy the libc++ 18 headers into the SDK and turn on the macOS availability annotations of libc++ in their `__config_site`
+Write the SDK file with `contrib/macdeploy/gen-sdk` from the yacoin source code (Python 3.9 or later)
 ```
-cp -r /usr/lib/llvm-18/include/c++/v1 MacOSX10.11.sdk/usr/include/c++/v1
-sed -i 's|^#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS$|/* #undef _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS */|' MacOSX10.11.sdk/usr/include/c++/v1/__config_site
+<yacoin_source_path>/contrib/macdeploy/gen-sdk /path/to/Xcode.app
+```
+It writes `Xcode-15.0-15A240d-extracted-SDK-with-libcxx-headers.tar.gz` into the current directory; its SHA-256 is
+`c0c2e7bb92c1fee0c4e9f3a485e4530786732d6c6dd9e9f418c282aa6892f55d`. Where the hash of the gzip file differs, compare the hash
+of its uncompressed tar stream (`zcat <file> | sha256sum`): `d91d39ca0dbff805677afc46abe0064056e7406728aa58e67ad98e147ef0e04c`.
+Where CI takes the SDK file from is in `ci/containers/README.md` (macOS Build Notes).
+
+Unpack the SDK file to `/opt/macos-sdk`
+```
+mkdir -p /opt/macos-sdk
+tar -C /opt/macos-sdk -xf Xcode-15.0-15A240d-extracted-SDK-with-libcxx-headers.tar.gz
 export SDK_PATH=/opt/macos-sdk
 ```
 
-Go to yacoin source code and build the dependencies using the depends system and the MacOSX 10.11 SDK
+Go to yacoin source code and build the dependencies using the depends system and the macOS 14.0 SDK
 ```
-cd <yacoin_source_path>/depends
-make -j 4 HOST=x86_64-apple-darwin15 NO_QT=1
+cd <yacoin_source_path>
+make -C depends -j 4 HOST=x86_64-apple-darwin15 NO_QT=1
 ```
 
 Configure the yacoin source code to use the built dependencies

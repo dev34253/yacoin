@@ -128,13 +128,16 @@
 #           stops before the build on a malformed values file
 #   ccache  the entrypoint creates the ccache config before anything runs
 #           ccache, with an empty /cache and with none (a stub source tree
-#           makes this quick)
+#           makes this quick; the macOS image downloads its SDK file in both
+#           cases, so this step needs the network)
 #   cache   slow (two release builds per image, any image): build a clean
 #           clone of HEAD twice with one cache dir and CI's CCACHE_COMPRESS=1
 #           CCACHE_MAXSIZE=1G, cleaning the tree in between. The first starts
 #           on an empty cache; the second must report the cache, take every
 #           depends package from it, compile src/ through the depends ccache
-#           with at least 90% hits, and take at most half the time
+#           with at least 90% hits, and take at most half the time; on the
+#           macOS image the first downloads the SDK file and the second takes
+#           it from the cache without a download
 #
 # The lint tools come from the release archives of shellcheck and actionlint
 # (SHELLCHECK_URL, ACTIONLINT_URL), kept in $DEV_CACHE/lint (DEV_CACHE as for
@@ -2181,6 +2184,13 @@ step_cache() {
             [[ -s "$src/release-root/bin/$b$ext" ]] || { echo "  missing release-root/bin/$b$ext"; ok=0; }
         done
         grep -q "^== Using cache in /cache/$image ==" "$log" || { echo "  no 'Using cache in /cache/$image'"; ok=0; }
+        # The macOS entrypoint keeps its SDK file in the cache.
+        if [[ "$image" == macos ]]; then
+            grep -q '^Downloading https://' "$log1" || { echo "  the first build downloaded no SDK file"; ok=0; }
+            grep -qE '^[^ ]+\.tar\.gz from the cache$' "$log" ||
+                { echo "  the second build did not take the SDK file from the cache"; ok=0; }
+            if grep '^Downloading ' "$log"; then echo "  the second build downloaded the SDK file"; ok=0; fi
+        fi
         # depends prints these only when it builds or downloads a package; a
         # run from the cache only copies the packages.
         if grep -E '^(Fetching|Extracting|Building) [A-Za-z0-9_+.-]+' "$log"; then echo "  depends rebuilt packages"; ok=0; fi
