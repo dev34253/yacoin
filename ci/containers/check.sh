@@ -2159,6 +2159,7 @@ run_build() {
 # depends ccache with nearly only hits, and take at most half the time.
 step_cache() {
     local image src="$work/cache-src" cache b hits misses t1 t2 tag log log1 ok ext ccache_bin
+    local -a bins
     for image in "${images[@]}"; do
         cache="$work/cache-$image" tag="$LOCAL_REPO:$image"
         log1="$work/cache-$image-run1.log" log="$work/cache-$image-run2.log"
@@ -2173,7 +2174,10 @@ step_cache() {
         run_build "$image" "$src" "$cache" 2 || { tail -n 30 "$log"; fail "cache: $image: second build"; continue; }
         t1=$(cat "$work/cache-$image-run1.seconds") t2=$(cat "$work/cache-$image-run2.seconds") ok=1 ext=""
         [[ "$image" != windows ]] || ext=.exe
-        for b in yacoind yacoin-cli yacoin-qt; do
+        # The macOS build has no GUI.
+        bins=(yacoind yacoin-cli yacoin-qt)
+        [[ "$image" != macos ]] || bins=(yacoind yacoin-cli)
+        for b in "${bins[@]}"; do
             [[ -s "$src/release-root/bin/$b$ext" ]] || { echo "  missing release-root/bin/$b$ext"; ok=0; }
         done
         grep -q "^== Using cache in /cache/$image ==" "$log" || { echo "  no 'Using cache in /cache/$image'"; ok=0; }

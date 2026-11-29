@@ -1,10 +1,11 @@
 #!/bin/bash
-# Entrypoint of the macOS yacoin-build image (cross-compiles with osxcross).
+# Entrypoint of the macOS yacoin-build image (cross-compiles with clang and lld).
 #
 # Usage (the YaCoin source tree is mounted at /src):
 #   docker run -v <yacoin>:/src [-v <cache>:/cache] [-e JOBS=n] IMAGE
 #
-# Release build: depends, configure, make, make install into /src/release-root.
+# Release build of yacoind, yacoin-cli and test_bitcoin: depends without Qt,
+# configure without the GUI, make, make install into /src/release-root.
 # If a cache dir is mounted at /cache, depends packages, depends sources and
 # ccache data are kept there between runs (only one container should use the
 # cache at a time).
@@ -32,16 +33,23 @@ safe_dirs=$(git config --global --get-all safe.directory 2>/dev/null) || safe_di
 grep -qx "$SRC" <<< "$safe_dirs" ||
     git config --global --add safe.directory "$SRC"
 
-depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
+# The compiler and linker versions of the image. The version output is
+# captured first, as head at the end of a pipe under pipefail can fail it.
+echo "== Compiler and linker versions =="
+for tool in clang ld64.lld; do
+    version=$("$tool" --version)
+    echo "${version%%$'\n'*}"
+done
+dpkg-query -W -f='${Package} ${Version}\n' clang-18 lld-18 llvm-18 libc++-18-dev
+
+depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET" NO_QT=1)
 if [[ -d "$CACHE" ]]; then
     echo "== Using cache in $CACHE/$IMAGE =="
     mkdir -p "$CACHE/$IMAGE/depends-built" "$CACHE/depends-sources" "$CACHE/$IMAGE/ccache"
     depends_args+=(BASE_CACHE="$CACHE/$IMAGE/depends-built" SOURCES_PATH="$CACHE/depends-sources")
     export CCACHE_DIR="$CACHE/$IMAGE/ccache"
 fi
-# depends builds its own ccache and configure uses it. The compiler is the
-# depends clang (native_cctools); ccache identifies it by size and mtime, which
-# stay the same as long as that package comes from the same cache.
+# depends builds its own ccache and configure uses it.
 export CCACHE_BASEDIR="$SRC" CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-5G}"
 
 # ccache 3.3.4 (built by depends) creates its config file on first use, and
@@ -73,7 +81,7 @@ echo "== Building yacoin for macOS =="
 ./autogen.sh
 # Exported so that configure re-runs started by make also find the depends.
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
-./configure LDFLAGS=-static-libstdc++ --prefix=/
+./configure --without-gui --prefix=/
 make -j"$JOBS"
 make install DESTDIR="$SRC/release-root"
 

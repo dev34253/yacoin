@@ -1,7 +1,7 @@
 # YaCoin Build Environment
 
 This directory holds the definitions of the Docker build images that CI uses. CI runs each image under a tag computed from the files that go
-into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Windows image's apt packages come from a dated snapshot, the macOS toolchain inputs and the lcov release of the Ubuntu 22.04 image are pinned and checked, and
+into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Windows and macOS images' apt packages come from a dated snapshot, the macOS SDK and the lcov release of the Ubuntu 22.04 image are pinned and checked, and
 the entrypoints create the ccache config before the build.
 
 | File | What it is |
@@ -52,7 +52,12 @@ the files it wrote back to the caller afterwards.
   binutils 2.38; its packages are `build-essential libtool autotools-dev automake pkg-config bsdmainutils curl git python3
   g++-mingw-w64-x86-64-posix mingw-w64-x86-64-dev` and `ca-certificates`, without recommended packages, all from the Ubuntu
   snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name only that snapshot)
-- `Dockerfile.macos` - macOS cross-compilation environment using osxcross
+- `Dockerfile.macos` - macOS cross-compilation environment on Ubuntu 24.04 with clang 18.1.3, lld 18.1.3 and the LLVM 18 tools;
+  its packages are `build-essential libtool autotools-dev automake pkg-config bsdmainutils curl git python3 python3-setuptools
+  python-is-python3 cmake xz-utils libbz2-dev libcap-dev zlib1g-dev clang-18 lld-18 llvm-18 libc++-18-dev` and
+  `ca-certificates`, without recommended packages, all from the Ubuntu snapshot the Dockerfile names (`check.sh`'s smoke step
+  checks that the image's apt sources name only that snapshot); the image also holds the macOS 10.11 SDK (see
+  [macOS Build Notes](#macos-build-notes))
 
 ## Usage
 
@@ -157,14 +162,22 @@ at the first failing step. `JOBS` sets the parallelism (default 4).
 docker run -v /path/to/yacoin:/src -v /path/to/cache:/cache "$(ci/containers/image-tag.sh windows)"
 ```
 
-Ubuntu 16.04 and 18.04 are end of life. The 16.04 image is built because the
-release matrix uses it; the macOS image is based on 18.04.
+Ubuntu 16.04 is end of life. The 16.04 image is built because the release
+matrix uses it.
 
 ## macOS Build Notes
 
-The macOS build uses the osxcross toolchain to cross-compile from Ubuntu 18.04. It downloads the macOS 10.11 SDK and builds binaries compatible
-with macOS 10.8+. osxcross is pinned to one commit (`OSXCROSS_COMMIT`), and the SDK tarball is checked against its SHA-256
-(`sha256sum -c` in `Dockerfile.macos`).
+The macOS image cross-compiles with clang 18.1.3, lld 18.1.3 and the LLVM 18 tools of Ubuntu 24.04, as Bitcoin Core's macOS
+cross-compile CI job (v28.0 to v30.0), which uses Ubuntu 24.04's clang, lld and llvm packages. depends calls them directly
+(`depends/hosts/darwin.mk`: `-fuse-ld=lld`, the LLVM `ar`, `ranlib`, `nm`, `strip`, `otool`, `install-name-tool` and
+`libtool-darwin`); it builds no compiler or linker of its own. The image downloads the macOS 10.11 SDK, checks the tarball against
+its SHA-256 (`sha256sum -c` in `Dockerfile.macos`), unpacks it to `/opt/macos-sdk/MacOSX10.11.sdk` (`SDK_PATH=/opt/macos-sdk`)
+and copies the libc++ 18 headers into its `usr/include/c++/v1`, with the macOS availability annotations of libc++ turned on in
+their `__config_site`. The minimum macOS version in the binaries is 10.8 (`OSX_MIN_VERSION`).
+
+The macOS build makes `yacoind`, `yacoin-cli` and `test_bitcoin`; the macOS GUI is not built in CI at present. depends is built
+with `NO_QT=1` and configure runs with `--without-gui`, as Qt does not build with clang 18. CI uploads `yacoind-macos` and
+`yacoin-cli-macos`.
 
 ## Lint
 

@@ -917,11 +917,6 @@ jobs:
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         with:
-          name: yacoin-qt-macos
-          path: ${{ github.workspace }}/release-root/bin/yacoin-qt
-          if-no-files-found: error
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
-        with:
           name: yacoind-macos
           path: ${{ github.workspace }}/release-root/bin/yacoind
           if-no-files-found: error

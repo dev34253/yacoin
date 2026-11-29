@@ -33,7 +33,7 @@
 # retry, so the primary, mirror and download steps run `make download` up to
 # DOWNLOAD_ATTEMPTS times (default 3); files fetched once are kept, and the
 # primary step reports only what its last attempt failed to fetch. A recipe
-# with several files (qt, native_cctools) fetches them one after another and
+# with several files (qt) fetches them one after another and
 # stops at the first that fails, so the files after it are neither tried nor
 # listed until it is fixed. DEPENDS_SOURCES_WORKDIR keeps the work files
 # (default: a new temporary directory, removed when every step passes).
