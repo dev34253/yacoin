@@ -57,7 +57,8 @@ The build modes (`build`, `build-low-difficulty`, `windows`, `macos`) configure 
 
 ```sh
 git clone . ../yacoin-linux && ../yacoin-linux/dev.sh container build         # yacoind, yacoin-cli, yacoin-qt in ../yacoin-linux/release-root/bin/
-git clone . ../yacoin-windows && ../yacoin-windows/dev.sh container windows   # likewise macos
+git clone . ../yacoin-windows && ../yacoin-windows/dev.sh container windows   # likewise
+git clone . ../yacoin-macos && ../yacoin-macos/dev.sh container macos         # yacoind, yacoin-cli (no GUI) in ../yacoin-macos/release-root/bin/
 ```
 
 `ci/containers/run.sh --help` lists the options.

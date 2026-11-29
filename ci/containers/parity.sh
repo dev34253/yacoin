@@ -14,9 +14,8 @@
 #   2. builds this clone's local image of it from this directory (run.sh;
 #      its tag: run.sh --print-tag <image>, LOCAL_REPO);
 #   3. compares the two: image config (entrypoint, env, workdir, user), OS
-#      release, compilers and build tools, the toolchains that are not dpkg
-#      packages (osxcross, macOS SDK), the installed package list, and the
-#      entrypoint file;
+#      release, compilers and build tools, the macOS SDK (not a dpkg
+#      package), the installed package list, and the entrypoint file;
 #   4. runs the modes, each on its own clean clone of HEAD, with one cache
 #      directory that starts empty.
 #
@@ -92,13 +91,12 @@ for t in gcc g++; do
     command -v "x86_64-w64-mingw32-$t" >/dev/null &&
         echo "mingw-$t default: $(readlink -f "$(command -v "x86_64-w64-mingw32-$t")")"
 done
-v darwin-clang x86_64-apple-darwin15-clang --version
-v darwin-ld x86_64-apple-darwin15-ld -v
-if [ -d /opt/osxcross ]; then
-    echo "osxcross commit: $(git -C /opt/osxcross rev-parse HEAD 2>&1)"
-    for f in /opt/osxcross/tarballs/*; do echo "osxcross tarball: $(sha256sum "$f")"; done
-    echo "osxcross target/bin: $(ls /opt/osxcross/target/bin | wc -l) files"
-    echo "osxcross SDK: $(ls /opt/osxcross/target/SDK)"
+v ld64.lld ld64.lld --version
+if [ -n "${SDK_PATH:-}" ] && [ -d "$SDK_PATH" ]; then
+    echo "macOS SDK: $(ls "$SDK_PATH")"
+    for f in "$SDK_PATH"/*/usr/include/c++/v1/__config_site; do
+        if [ -e "$f" ]; then echo "macOS SDK libc++ __config_site: $(sha256sum "$f" | cut -d" " -f1)"; fi
+    done
 fi
 '
 
@@ -178,10 +176,13 @@ check_mode() {
     case "$mode" in
         build)
             [[ "$image" != windows ]] || ext=.exe
-            for b in yacoind yacoin-cli yacoin-qt; do
+            # The macOS build has no GUI.
+            local bins=(yacoind yacoin-cli yacoin-qt)
+            [[ "$image" != macos ]] || bins=(yacoind yacoin-cli)
+            for b in "${bins[@]}"; do
                 [[ -s "$src/release-root/bin/$b$ext" ]] || { echo "    missing release-root/bin/$b$ext"; return 1; }
             done
-            echo "    release-root/bin: yacoind$ext yacoin-cli$ext yacoin-qt$ext" ;;
+            echo "    release-root/bin:$(printf ' %s' "${bins[@]/%/$ext}")" ;;
         unit-tests)
             grep -E '^[0-9]+ passed, 0 failed' "$log" | sed 's/^/    unit test suites: /' | grep . ||
                 { echo "    no '<n> passed, 0 failed' line"; return 1; } ;;

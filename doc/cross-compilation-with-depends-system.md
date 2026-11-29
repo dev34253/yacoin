@@ -3,7 +3,7 @@ CROSS COMPILATION BUILD NOTES
 
 Below are some notes on how to build Yacoin Core for Linux, Windows, and macOS using the depends system.
 
-These notes use Ubuntu 16.04 Docker to build executables for Linux, Ubuntu 22.04 Docker to build executables for Windows, and Ubuntu 18.04 Docker to build executables for macOS.
+These notes use Ubuntu 16.04 Docker to build executables for Linux, Ubuntu 22.04 Docker to build executables for Windows, and Ubuntu 24.04 Docker to build executables for macOS.
 
 # Building for Linux
 
@@ -89,65 +89,52 @@ After building, the executables are in release-root/bin directory
 
 # Building for MacOS
 
-The following steps use Ubuntu 18.04 Docker and the depends system to build the executables for MacOS
+The following steps use Ubuntu 24.04 Docker and the depends system to build yacoind and yacoin-cli for MacOS with clang 18,
+lld 18 and the LLVM 18 tools. The GUI is not built for MacOS: depends is built without Qt (`NO_QT=1`) and configure runs with
+`--without-gui`, as Qt does not build with clang 18.
 
-After running Ubuntu 18.04 Docker, do following commands to install necessary package
+After running Ubuntu 24.04 Docker, do following commands to install necessary package
 ```
 apt update
-apt install -y build-essential bison flex autotools-dev automake pkg-config bsdmainutils  ca-certificates g++ gperf libtool libssl-dev libbz2-dev zlib1g-dev libtinfo-dev curl git python3 unzip patch wget qtbase5-dev qttools5-dev-tools qttools5-dev g++-multilib python3-setuptools python3-distutils python3-pip python-pip libcap-dev clang make libssl-dev liblzma-dev libxml2-dev cpio software-properties-common
+apt install -y --no-install-recommends build-essential libtool autotools-dev automake pkg-config bsdmainutils ca-certificates curl git python3 python3-setuptools python-is-python3 cmake xz-utils libbz2-dev libcap-dev zlib1g-dev clang-18 lld-18 llvm-18 libc++-18-dev
 ```
 
-Install cmake
+Put the LLVM 18 tools (clang, clang++, ld64.lld, llvm-ar, ...) on the path under their unversioned names
 ```
-wget https://apt.kitware.com/keys/kitware-archive-latest.asc
-apt-key add kitware-archive-latest.asc
-apt-add-repository 'https://apt.kitware.com/ubuntu/'
-apt update
-apt install cmake
+export PATH=/usr/lib/llvm-18/bin:$PATH
 ```
 
-Get the osxcross source code to build the toolchain used for compiling the yacoind/yacoin-qt
+Get the MacOSX 10.11 SDK, check it against its SHA-256 and unpack it
 ```
-git clone https://github.com/tpoechtrager/osxcross
-```
-
-Get the MacOSX 10.11 SDK and place it in the `tarballs` directory of the osxcross source code
-```
-cd osxcross/tarballs/
-wget https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX10.11.sdk.tar.xz
+mkdir -p /opt/macos-sdk && cd /opt/macos-sdk
+curl --location --fail -o MacOSX10.11.sdk.tar.xz https://github.com/phracker/MacOSX-SDKs/releases/download/11.3/MacOSX10.11.sdk.tar.xz
+echo "d080fc672d94f95eb54651c37ede80f61761ce4c91f87061e11a20222c8d00c8  MacOSX10.11.sdk.tar.xz" | sha256sum -c
+tar -xf MacOSX10.11.sdk.tar.xz && rm MacOSX10.11.sdk.tar.xz
 ```
 
-Build toolchain
+Copy the libc++ 18 headers into the SDK and turn on the macOS availability annotations of libc++ in their `__config_site`
 ```
-cd../
-UNATTENDED=1 OSX_VERSION_MIN=10.8 ./build.sh
-```
-
-Export toolchain variables
-```
-export PATH=$PWD/target/bin:$PATH
-export OSXCROSS_NO_INCLUDE_PATH_WARNINGS=1
-export SDK_VERSION=10.11
-export SDK_PATH=$PWD/target/SDK
+cp -r /usr/lib/llvm-18/include/c++/v1 MacOSX10.11.sdk/usr/include/c++/v1
+sed -i 's|^#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS$|/* #undef _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS */|' MacOSX10.11.sdk/usr/include/c++/v1/__config_site
+export SDK_PATH=/opt/macos-sdk
 ```
 
 Go to yacoin source code and build the dependencies using the depends system and the MacOSX 10.11 SDK
 ```
 cd <yacoin_source_path>/depends
-make -j 4 HOST=x86_64-apple-darwin15
+make -j 4 HOST=x86_64-apple-darwin15 NO_QT=1
 ```
 
 Configure the yacoin source code to use the built dependencies
 ```
 ./autogen.sh
-CONFIG_SITE=$PWD/depends/x86_64-apple-darwin15/share/config.site ./configure LDFLAGS=-static-libstdc++ --prefix=/
+CONFIG_SITE=$PWD/depends/x86_64-apple-darwin15/share/config.site ./configure --without-gui --prefix=/
 ```
 
-Build yacoind and yacoin-qt
+Build yacoind and yacoin-cli
 ```
 make -j 4
 make install DESTDIR=`pwd`/release-root
 ```
 
-After building, the executables are in release-root/bin directory 
-
+After building, the executables are in release-root/bin directory
