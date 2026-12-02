@@ -11,7 +11,7 @@ To ensure compatibility across different Linux distribution versions, determine 
 
 For example, a minimum glibc version of 2.35 corresponds to Ubuntu 22.04. In this case, use Ubuntu 22.04 to build the executables. This approach ensures that the build also works on Linux distributions with higher glibc versions. In the example, the executables are supported on distributions with glibc 2.35 or later, such as Ubuntu 22.04 or later.
 
-The following steps use Ubuntu 22.04 Docker and the depends system to build the executables for Linux. The resulting executables are supported on distributions with glibc 2.35 or later, such as Ubuntu 22.04 or later, without requiring any additional dependencies.
+The following steps use Ubuntu 22.04 Docker and the depends system to build the executables for Linux. The resulting executables are supported on distributions with glibc 2.35 or later, such as Ubuntu 22.04 or later. yacoind and yacoin-cli need only libraries of glibc and gcc's runtime library `libgcc_s`; yacoin-qt also needs the X11, xcb, fontconfig and freetype libraries of the system.
 
 After running Ubuntu 22.04 Docker, do following commands to install necessary package
 ```
@@ -33,12 +33,21 @@ make -j 4 HOST=x86_64-pc-linux-gnu
 Configure the source code to use the built dependencies
 ```
 ./autogen.sh
-CONFIG_SITE=$PWD/depends/x86_64-pc-linux-gnu/share/config.site ./configure --enable-glibc-back-compat --enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/
+CONFIG_SITE=$PWD/depends/x86_64-pc-linux-gnu/share/config.site ./configure --enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/
 ```
 
 Build yacoind and yacoin-qt
 ```
 make -j 4
+```
+
+Check the executables with `contrib/devtools/symbol-check.py`: every glibc symbol version they need is 2.35 or older, every gcc runtime library (`libgcc_s`) symbol version 4.3.0 or older, they need no libstdc++ symbols (libstdc++ is linked statically), only the allowed shared libraries, and the system's dynamic loader. The check prints a line `<file>: OK` for each executable that passes and fails otherwise
+```
+make -C src check-symbols
+```
+
+Install the executables
+```
 make install DESTDIR=`pwd`/release-root
 ```
 

@@ -66,6 +66,9 @@ Unreleased
 ### Build changes
 
 - The Linux binaries are built on Ubuntu 22.04 with gcc 11.4.
+- The Linux release build checks its programs with `contrib/devtools/symbol-check.py` (`make -C src check-symbols`): they
+  need no glibc symbol version newer than 2.35 and only the allowed shared libraries. The build is configured without
+  `--enable-glibc-back-compat`.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.
 - The macOS binaries are built on Ubuntu 24.04 with clang 18.1.3 and lld 18.1.3, against the macOS 14.0 SDK of Xcode 15.0.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
