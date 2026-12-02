@@ -525,7 +525,7 @@ consensus, `build/cov` (`--enable-lcov`, `-O0 -g`), as CI runs the tests:
 | Make target | Runs |
 |---|---|
 | `make cov-unit` | `test_bitcoin` (all unit tests) |
-| `make cov-functional` | The functional tests on regtest, but those listed in `test/functional/regtest-excluded-scripts`: `FTEST_JOBS` scripts in parallel (default 4), with `--timeout-factor=$(FTEST_TIMEOUT_FACTOR)` (default 4); `make cov-functional FTEST_SHARD=K/N` runs only shard K of N of them (`./dev.sh cov` runs all) |
+| `make cov-functional` | The base and the extended functional test scripts (`test_runner.py --extended`) on regtest, but those listed in `test/functional/regtest-excluded-scripts`: `FTEST_JOBS` scripts in parallel (default 4), with `--timeout-factor=$(FTEST_TIMEOUT_FACTOR)` (default 4); `make cov-functional FTEST_SHARD=K/N` runs only shard K of N of them (`./dev.sh cov` runs all) |
 
 Each target zeroes the counters, records a baseline (so files that are never
 executed still count), runs the tests, and keeps the coverage even if tests
@@ -552,7 +552,7 @@ Notes:
 - In the build image (`./dev.sh container cov-unit`, `cov-functional`), with
   the depends packages cached and no ccache hits, `cov-unit` takes about 15
   minutes on 8 CPUs (build about 7, tests about 7, captures about 1) and
-  `cov-functional` about 16 (build about 7, the scripts in parallel about 8,
+  `cov-functional` about 18 (build about 7, the scripts in parallel about 10,
   captures about 1). The unit test time is bounded by
   `transaction_tests/test_big_transaction` (about 7 minutes).
 - To keep that time down, the captures run `geninfo --parallel`
