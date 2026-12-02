@@ -2461,7 +2461,7 @@ std::string EncodeTokenData(std::string decoded, CIDVersion cidVersion)
 
     return "";
 }
-
+#ifdef ENABLE_WALLET
 void GetAllAdministrativeTokens(CWallet *pwallet, std::vector<std::string> &names, int nMinConf)
 {
     if(!pwallet)
@@ -2877,7 +2877,7 @@ bool VerifyWalletHasToken(const std::string& token_name, std::pair<int, std::str
     pairError = std::make_pair(RPC_INVALID_REQUEST, strprintf("Wallet doesn't have token: %s", token_name));
     return false;
 }
-
+#endif
 // Return true if the amount is valid with the units passed in
 bool CheckAmountWithUnits(const CAmount& nAmount, const int8_t nUnits)
 {

@@ -381,9 +381,9 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-whitelist=<IP address or network>", _("Whitelist peers connecting from the given IP address (e.g. 1.2.3.4) or CIDR notated network (e.g. 1.2.3.0/24). Can be specified multiple times.") +
         " " + _("Whitelisted peers cannot be DoS banned and their transactions are always relayed, even if they are already in the mempool, useful e.g. for a gateway"));
     strUsage += HelpMessageOpt("-maxuploadtarget=<n>", strprintf(_("Tries to keep outbound traffic under the given target (in MiB per 24h), 0 = no limit (default: %d)"), DEFAULT_MAX_UPLOAD_TARGET));
-
+#ifdef ENABLE_WALLET
     strUsage += CWallet::GetWalletHelpString(true);
-
+#endif
     strUsage += HelpMessageGroup(_("Debugging/Testing options:"));
     strUsage += HelpMessageOpt("-uacomment=<cmt>", _("Append comment to the user agent string"));
     strUsage += HelpMessageOpt("-checkblocks=<n>", _("How many blocks to check at startup (default: 750)"));
@@ -856,10 +856,10 @@ bool AppInitParameterInteraction()
     // This can be removed eventually...
     const char* pszP2SH = "/P2SH/";
     COINBASE_FLAGS << std::vector<unsigned char>(pszP2SH, pszP2SH+strlen(pszP2SH));
-
+#ifdef ENABLE_WALLET
     if (!CWallet::ParameterInteraction())
         return false;
-
+#endif
     fConfChange = gArgs.GetBoolArg("-confchange", false);
 
     return true;
@@ -955,14 +955,14 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
     LogPrintf("Boost is using the %s standard library\n", BOOST_STDLIB );
     LogPrintf("Boost is using the %s platform\n\n", BOOST_PLATFORM );
     LogPrintf("Using levelDB version %d.%d\n", leveldb::kMajorVersion, leveldb::kMinorVersion);
+#ifdef ENABLE_WALLET
     int nBdbMajor, nBdbMinor, nBdbPatch;
     (void)db_version( &nBdbMajor, &nBdbMinor, &nBdbPatch );
     LogPrintf("Using BerkeleyDB version %d.%d.%d\n\n", nBdbMajor, nBdbMinor, nBdbPatch);
+#endif
     LogPrintf("Using OpenSSL version %s\n\n", SSLeay_version(SSLEAY_VERSION));
-
     InitSignatureCache();
     InitScriptExecutionCache();
-
     if (nScriptCheckThreads)
     {
         LogPrintf("Using %u threads for script verification\n", nScriptCheckThreads);
@@ -1557,10 +1557,10 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
 
     if (!strErrors.str().empty())
         return InitError(strErrors.str());
-
+#ifdef ENABLE_WALLET
     for (CWalletRef pwallet : vpwallets) {
         pwallet->postInitProcess(scheduler);
     }
-
+#endif
     return !fRequestShutdown;
 }

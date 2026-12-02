@@ -4,7 +4,6 @@
 
 # bench_yacoin (configure --enable-bench): the benchmarks, see doc/benchmarking.md #
 noinst_PROGRAMS += bench/bench_yacoin
-BENCH_SRCDIR = bench
 BENCH_BINARY = bench/bench_yacoin$(EXEEXT)
 
 bench_bench_yacoin_SOURCES = \
@@ -17,7 +16,7 @@ bench_bench_yacoin_SOURCES = \
   bench/header_hash.cpp \
   bench/logging.cpp
 
-bench_bench_yacoin_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(EVENT_CFLAGS) $(EVENT_PTHREADS_CFLAGS) -I$(builddir)/bench/
+bench_bench_yacoin_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(EVENT_CFLAGS) $(EVENT_PTHREADS_CFLAGS)
 bench_bench_yacoin_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 bench_bench_yacoin_LDADD = \
   $(LIBBITCOIN_SERVER) \

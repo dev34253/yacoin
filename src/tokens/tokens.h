@@ -351,10 +351,10 @@ bool IsScriptTransferToken(const CScript& scriptPubKey);
 bool IsScriptTransferToken(const CScript& scriptPubKey, int& nStartingIndex);
 
 bool IsNewOwnerTxValid(const CTransaction& tx, const std::string& tokenName, const std::string& address, std::string& errorMsg);
-
+#ifdef ENABLE_WALLET
 void GetAllAdministrativeTokens(CWallet *pwallet, std::vector<std::string> &names, int nMinConf = 1);
 void GetAllMyTokens(CWallet* pwallet, std::vector<std::string>& names, int nMinConf = 1, bool fIncludeAdministrator = false, bool fOnlyAdministrator = false);
-
+#endif
 bool GetTokenInfoFromCoin(const Coin& coin, std::string& strName, CAmount& nAmount);
 bool GetTokenInfoFromScript(const CScript& scriptPubKey, std::string& strName, CAmount& nAmount);
 
@@ -367,7 +367,7 @@ bool GetBestTokenAddressAmount(CTokensCache& cache, const std::string& tokenName
 std::string DecodeTokenData(std::string encoded, CIDVersion& cidVersion);
 std::string EncodeTokenData(std::string decoded, CIDVersion cidVersion = CIDVersion::CIDv0);
 
-
+#ifdef ENABLE_WALLET
 bool GetAllMyTokenBalances(std::map<std::string, std::vector<COutput> >& outputs, std::map<std::string, CAmount>& amounts, const int confirmations = 0, const std::string& prefix = "");
 bool GetMyTokenBalance(const std::string& name, CAmount& balance, const int& confirmations);
 
@@ -387,7 +387,7 @@ bool SendTokenTransaction(CWallet* pwallet, CWalletTx& transaction, CReserveKey&
 
 /** Verifies that this wallet owns the give token */
 bool VerifyWalletHasToken(const std::string& token_name, std::pair<int, std::string>& pairError);
-
+#endif
 /** Helper method for extracting address bytes, token name and amount from an token script */
 bool ParseTokenScript(CScript scriptPubKey, uint160 &hashBytes, std::string &tokenName, CAmount &tokenAmount);
 
