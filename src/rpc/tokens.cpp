@@ -82,7 +82,7 @@ void safe_advance(Iter& curr, const Iter& end, Incr n)
     }
     std::advance(curr, n);
 };
-
+#ifdef ENABLE_WALLET
 UniValue issue(const JSONRPCRequest& request)
 {
     if (request.fHelp || !AreTokensDeployed() || request.params.size() < 1 || request.params.size() > 8)
@@ -773,7 +773,7 @@ UniValue listmytokens(const JSONRPCRequest &request)
     }
     return result;
 }
-
+#endif
 UniValue listtokens(const JSONRPCRequest& request)
 {
     if (request.fHelp || !AreTokensDeployed() || request.params.size() > 4)
