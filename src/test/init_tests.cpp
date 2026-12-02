@@ -77,8 +77,10 @@ struct InitTestingSetup : public BasicTestingSetup {
     SavedGlobal<bool> server{fServer};
     SavedGlobal<bool> confChange{fConfChange};
     SavedGlobal<int64_t> transactionFee{nTransactionFee};
+#ifdef ENABLE_WALLET
     SavedGlobal<unsigned int> txConfirmTarget{nTxConfirmTarget};
     SavedGlobal<bool> spendZeroConfChange{bSpendZeroConfChange};
+#endif
 
     std::vector<std::string> errors;
     std::vector<std::string> warnings;
@@ -178,7 +180,7 @@ const std::string HELP_BEFORE_PAR = R"HELP(  -datadir=<dir>
 
 )HELP";
 
-const std::string HELP_BEFORE_HASHCALCTHREADS = R"HELP(  -reindex-fast
+const std::string HELP_BEFORE_WALLET = R"HELP(  -reindex-fast
        Rebuild chain state and block index from the blk*.dat files on disk
        without recalculating block hash
 
@@ -295,7 +297,10 @@ Connection options:
        Tries to keep outbound traffic under the given target (in MiB per 24h),
        0 = no limit (default: 0)
 
-Wallet options:
+)HELP";
+
+// The wallet's options, in the help of a build with the wallet only.
+const std::string HELP_WALLET = R"HELP(Wallet options:
 
   -disablewallet
        Do not load the wallet and disable wallet RPC calls
@@ -354,7 +359,9 @@ Wallet debugging/testing options:
        Wallet will not create transactions that violate mempool chain limits
        (default: 0)
 
-Debugging/Testing options:
+)HELP";
+
+const std::string HELP_BEFORE_HASHCALCTHREADS = R"HELP(Debugging/Testing options:
 
   -uacomment=<cmt>
        Append comment to the user agent string
@@ -494,6 +501,10 @@ std::string ExpectedHelp(HelpMessageMode mode)
     return HELP_OPTIONS + (mode == HMM_BITCOIND ? HELP_DAEMON : "") + HELP_BEFORE_PAR +
            HelpMessageOpt("-par=<n>", strprintf("Set the number of script verification threads (%d to 16, 0 = auto, "
                                                 "<0 = leave that many cores free, default: 0)", -GetNumCores())) +
+           HELP_BEFORE_WALLET +
+#ifdef ENABLE_WALLET
+           HELP_WALLET +
+#endif
            HELP_BEFORE_HASHCALCTHREADS +
            HelpMessageOpt("-hashcalcthreads=N", strprintf("Set the number of threads which calculate hash (maximum "
                                                           "threads = number of cpu cores, default: %d)",
@@ -509,6 +520,13 @@ BOOST_AUTO_TEST_CASE(help_message_bitcoind)
     const std::string strHelp = HelpMessage(HMM_BITCOIND);
     BOOST_CHECK_EQUAL(strHelp, ExpectedHelp(HMM_BITCOIND));
     BOOST_CHECK(strHelp.find("-upnp") == std::string::npos);
+    // The wallet's groups and options are listed only in a build with the wallet.
+#ifdef ENABLE_WALLET
+    BOOST_CHECK(strHelp.find(HELP_WALLET) != std::string::npos);
+#else
+    BOOST_CHECK(strHelp.find("Wallet") == std::string::npos);
+    BOOST_CHECK(strHelp.find("-disablewallet") == std::string::npos);
+#endif
 }
 
 BOOST_AUTO_TEST_CASE(help_message_qt)
@@ -684,10 +702,12 @@ BOOST_AUTO_TEST_CASE(app_init_parameter_interaction_defaults)
     expectedFlags << std::vector<unsigned char>(strP2SH.begin(), strP2SH.end());
     BOOST_CHECK(COINBASE_FLAGS == expectedFlags);
 
+#ifdef ENABLE_WALLET
     // The wallet's options.
     BOOST_CHECK_EQUAL(gArgs.GetArg("-wallet", ""), DEFAULT_WALLET_DAT);
     BOOST_CHECK_EQUAL(nTxConfirmTarget, DEFAULT_TX_CONFIRM_TARGET);
     BOOST_CHECK_EQUAL(bSpendZeroConfChange, DEFAULT_SPEND_ZEROCONF_CHANGE);
+#endif
 
     // A second call registers no RPC command again and appends /P2SH/ once more.
     const size_t nCommands = tableRPC.listCommands().size();
