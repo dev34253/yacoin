@@ -207,7 +207,8 @@ if USE_LCOV
 # relative to src/.
 
 COV_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-# cov-functional runs the functional test scripts FTEST_JOBS in parallel
+# cov-functional runs the base and the extended functional test scripts
+# (test_runner.py --extended, in FTEST_SELECT), FTEST_JOBS in parallel
 # (gcov merges the counters of concurrent processes under a file lock).
 # FTEST_TIMEOUT_FACTOR is passed to every script as --timeout-factor; scripts
 # that read it multiply their timeouts by it (the coverage build is
@@ -218,7 +219,7 @@ FTEST_TIMEOUT_FACTOR ?= 4
 # unset: all scripts. The scripts run on regtest but those of the list
 # (FTEST_SELECT).
 FTEST_SHARD ?=
-FTEST_SELECT = --chain=regtest --exclude-file=$(abs_top_srcdir)/test/functional/regtest-excluded-scripts
+FTEST_SELECT = --extended --chain=regtest --exclude-file=$(abs_top_srcdir)/test/functional/regtest-excluded-scripts
 FTEST_SHARD_OPT = $(if $(strip $(FTEST_SHARD)),--shard=$(strip $(FTEST_SHARD)))
 COV_TOOLS = $(abs_top_srcdir)/contrib/devtools
 COV_CAPTURE = $(COV_TOOLS)/coverage-capture.sh --geninfo "$(GENINFO) $(LCOV_OPTS)" \

@@ -1,10 +1,12 @@
 """Tests of the test runner call of "make cov-functional" in Makefile.am.
 
-The target runs test/functional/test_runner.py once: FTEST_JOBS scripts in
-parallel on regtest (--chain=regtest) with the scripts of
+The target runs test/functional/test_runner.py once: the base and the
+extended functional test scripts (--extended, once in the call), FTEST_JOBS
+scripts in parallel on regtest (--chain=regtest) with the scripts of
 test/functional/regtest-excluded-scripts left out, and
 --timeout-factor=$(FTEST_TIMEOUT_FACTOR) passed to every script.
-FTEST_SHARD=K/N passes --shard=K/N; without it the call has no --shard.
+FTEST_SHARD=K/N passes --shard=K/N; without it, or with it empty, the call
+has no --shard.
 The variables may come from make's environment or its command line; a value
 on the command line wins.
 
@@ -24,7 +26,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAKEFILE_AM = os.path.join(HERE, "..", "..", "..", "Makefile.am")
-SELECT = "--chain=regtest --exclude-file=/s/test/functional/regtest-excluded-scripts"
+SELECT = "--extended --chain=regtest --exclude-file=/s/test/functional/regtest-excluded-scripts"
 # Left out of make's environment, so the caller's environment changes no case.
 CLEARED_ENV = ("FTEST_JOBS", "FTEST_TIMEOUT_FACTOR", "FTEST_SHARD", "COV_JOBS",
                "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES")
@@ -84,7 +86,17 @@ class CovFunctionalRunnerCallsTests(unittest.TestCase):
         calls = self.runner_calls("FTEST_SHARD=2/3")
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].split().count("--shard=2/3"), 1, calls[0])
+        self.assertEqual(calls[0].split().count("--extended"), 1, calls[0])
         self.assertEqual([c.replace(" --shard=2/3", "") for c in calls], self.runner_calls())
+
+    def test_the_call_runs_the_extended_scripts_too(self):
+        for variables, env in (((), None), (("FTEST_SHARD=",), None), (("FTEST_SHARD=2/3",), None),
+                               (("FTEST_JOBS=2", "FTEST_TIMEOUT_FACTOR=1.5"), None),
+                               ((), {"FTEST_JOBS": "3", "FTEST_TIMEOUT_FACTOR": "2", "FTEST_SHARD": "1/2"})):
+            with self.subTest(variables=variables, env=env):
+                calls = self.runner_calls(*variables, env=env)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0].split().count("--extended"), 1, calls[0])
 
 
 if __name__ == "__main__":
