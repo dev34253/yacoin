@@ -401,6 +401,7 @@ yacoind_LDADD = \
   $(LIBSECP256K1)
 
 yacoind_LDADD += $(BOOST_LIBS) $(BDB_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_PTHREADS_LIBS) $(EVENT_LIBS) $(ZMQ_LIBS)
+yacoind_LDFLAGS += -Wl,--push-state,--no-as-needed,-lresolv,--pop-state
 
 # yacoin-cli binary #
 yacoin_cli_SOURCES = yacoin-cli.cpp
