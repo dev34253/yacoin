@@ -201,7 +201,7 @@ the archives and the Ubuntu 22.04 base image. It prints both versions, and befor
 expected result: an archive with another SHA-256, a shellcheck warning and a note, workflow errors, and a `grep -q` at the end of a pipe
 in copies of `dev.sh` and `run-unit-suites.sh`.
 
-The lint runs right after the checkout in `unit-tests`, a short job that runs on every pull request commit and push.
+The lint runs right after the checkout in `unit-tests`, a job that runs on every pull request commit and push.
 
 ## GitHub Actions
 
@@ -243,7 +243,7 @@ The unit tests run in four jobs of the Ubuntu 22.04 image, each running the mode
 `unit-tests-asan` and `unit-tests-tsan` on the mainnet build, under AddressSanitizer, LeakSanitizer and UBSan and under
 ThreadSanitizer. `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
 AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `test_bitcoin` with its sanitizer only and runs every
-suite. Both legs read the same left-out lists. Each job uploads its unit test logs when it fails (`unit-test-logs`,
+suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step. Each job uploads its unit test logs when it fails (`unit-test-logs`,
 `unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, kept 14 days).
 
 The functional tests run in two jobs on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
@@ -278,8 +278,8 @@ a depends entry per depends kind and image (the low-difficulty job shares the 22
 sources, keyed `<kind>-depends-<image>-<tag hash>-<depends hash>` (the content hash in the image tag and a hash of the depends definitions,
 `depends/packages/*.mk`, `patches/`, `Makefile`, `funcs.mk`, `hosts/*.mk` and `builders/*.mk`), and is restored by that exact key only.
 The ccache entry is keyed `<kind>-ccache-<image>-<tag hash>-<commit>`; a restoring run takes the newest entry of its kind and image tag. The
-ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` and `functional-tests` and to 500 MB in `warnings`
-(`CCACHE_MAXSIZE`).
+ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` (both its modes together) and `functional-tests` and to 500 MB in
+`warnings` (`CCACHE_MAXSIZE`).
 `build-low-difficulty` uses the `release` depends entry of `ubuntu.22.04` (the same packages) and a ccache entry of its own.
 Only pushes to `master` save the entries, each one whose key is missing; after the saving jobs, `prune-caches` keeps the newest entry
 per kind, image, entry type and cache version and deletes the others. On a push to `master` the build jobs (`build-ubuntu-2204`,
