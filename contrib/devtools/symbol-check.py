@@ -24,7 +24,8 @@ Each ELF executable given as an argument is checked for:
 
 The ELF data is read with readelf and C++ names are demangled with c++filt
 (READELF and CPPFILT from the environment when set and not empty). Output
-of readelf the script cannot read fails the file.
+of readelf the script cannot read, or a message of readelf on stderr, fails
+the file.
 
 For a file that passes, the script prints "<file>: OK"; otherwise a line per
 failure and "<file>: failed <checks>". Exit status: 0 when every file
@@ -112,10 +113,14 @@ def run_tool(variable, default, args, stdin=None):
                            universal_newlines=True, env=env)
     except OSError as e:
         raise ReadError('cannot run {}: {}'.format(command, e.strerror or e))
+    message = p.stderr.strip().splitlines()
     if p.returncode:
-        message = p.stderr.strip().splitlines()
         raise ReadError('{} exited with status {}{}'.format(command, p.returncode,
                                                            ': ' + message[0] if message else ''))
+    # readelf reports errors and warnings about a file it cannot read fully
+    # on stderr, and may still exit 0.
+    if message:
+        raise ReadError('{} printed: {}'.format(command, message[0]))
     return p.stdout
 
 
@@ -152,14 +157,17 @@ def read_architecture(filename):
 
 
 INTERPRETER_LINE = re.compile(r'^\s*\[Requesting program interpreter: (.*)\]$')
+DYNAMIC_SEGMENT = re.compile(r'^\s+DYNAMIC\s+0x')
 
 
-def read_interpreter(filename):
-    '''The program interpreter, or None.'''
-    found = [m.group(1) for m in map(INTERPRETER_LINE.match, readelf('-l', filename)) if m]
+def read_program_headers(filename):
+    '''The program interpreter, or None, and whether there is a DYNAMIC
+    program header.'''
+    lines = readelf('-l', filename)
+    found = [m.group(1) for m in map(INTERPRETER_LINE.match, lines) if m]
     if len(found) > 1:
         raise ReadError('readelf -l printed more than one interpreter')
-    return found[0] if found else None
+    return (found[0] if found else None), any(DYNAMIC_SEGMENT.match(line) for line in lines)
 
 
 NO_DYNAMIC_SECTION = 'There is no dynamic section in this file.'
@@ -231,7 +239,7 @@ SYMBOLS_HEADER = re.compile(r"^Symbol table '\.dynsym' contains (\d+) entr(?:y|i
 SYMBOLS_COLUMNS = re.compile(r'^\s+Num:\s+Value\s+Size Type\s+Bind\s+Vis\s+Ndx Name$')
 # Num: Value Size Type Bind Vis [st_other] Ndx Name. readelf shows some
 # st_other bits after Vis: [VARIANT_PCS] (AArch64), or [<other>: <hex>].
-SYMBOL_LINE = re.compile(r'^\s*(\d+): [0-9a-f]+\s+(?:\d+|0x[0-9a-f]+)\s+\S+\s+\S+\s+\S+'
+SYMBOL_LINE = re.compile(r'^\s*(\d+): [0-9a-f]+\s+(?:\d+|0x[0-9a-f]+)\s+\S+\s+(\S+)\s+\S+'
                          r'(?:\s+\[(?:VARIANT_PCS|<other>: [0-9a-f]+)\])?'
                          r'\s+(UND|ABS|COM|LARGE_COM|\d+)(?: (.*))?$')
 # name, then @version (hidden or from a needed library) or @@version (the
@@ -240,9 +248,9 @@ SYMBOL_NAME = re.compile(r'^([^@\s]+)(?:@@?([^@\s()]+))?(?: \((\d+)\))?$')
 
 
 def read_symbols(filename):
-    '''The dynamic symbols but entry 0, as (name, defined, version, index),
-    with version and index None when readelf shows none; None when the file
-    has no dynamic symbol table.'''
+    '''The dynamic symbols but entry 0, as (name, binding, defined, version,
+    index), with version and index None when readelf shows none; None when
+    the file has no dynamic symbol table.'''
     symbols = None
     entries = 0
     for line in readelf('--dyn-syms', filename):
@@ -261,7 +269,7 @@ def read_symbols(filename):
         if symbols is None or not m or int(m.group(1)) != count:
             raise unexpected('--dyn-syms', line)
         count += 1
-        name_field = m.group(3) or ''
+        name_field = m.group(4) or ''
         if count == 1:
             if name_field:
                 raise unexpected('--dyn-syms', line)
@@ -269,11 +277,11 @@ def read_symbols(filename):
         n = SYMBOL_NAME.match(name_field)
         if not n or (n.group(3) is not None and n.group(2) is None):
             raise unexpected('--dyn-syms', line)
-        defined = m.group(2) != 'UND'
+        defined = m.group(3) != 'UND'
         index = int(n.group(3)) if n.group(3) is not None else None
         if not defined and n.group(2) is not None and index is None:
             raise unexpected('--dyn-syms', line)
-        symbols.append((n.group(1), defined, n.group(2), index))
+        symbols.append((n.group(1), m.group(2), defined, n.group(2), index))
     if symbols is not None and count != entries:
         raise ReadError('readelf --dyn-syms printed {} of {} entries'.format(count, entries))
     return symbols
@@ -282,8 +290,10 @@ def read_symbols(filename):
 def read_executable(filename):
     '''Reads what the checks need; raises ReadError.'''
     architecture = read_architecture(filename)
-    interpreter = read_interpreter(filename)
+    interpreter, dynamic_segment = read_program_headers(filename)
     dynamic, libraries = read_libraries(filename)
+    if dynamic != dynamic_segment:
+        raise ReadError('readelf -l and readelf -d disagree on whether there is a dynamic section')
     needs = read_version_needs(filename)
     symbols = read_symbols(filename)
     if symbols is None:
@@ -292,7 +302,7 @@ def read_executable(filename):
         symbols = []
     imports = []
     exports = []
-    for name, defined, version, index in symbols:
+    for name, binding, defined, version, index in symbols:
         if index is not None:
             # A version of a needed library: an import, also when it is
             # defined in the program (a copy relocation of a data object).
@@ -302,8 +312,9 @@ def read_executable(filename):
             imports.append((name, version))
         elif not defined:
             imports.append((name, None))
-        else:
-            # Unversioned, or a version the program defines itself.
+        elif binding in ('GLOBAL', 'WEAK', 'UNIQUE'):
+            # Unversioned, or a version the program defines itself. Local
+            # entries (such as section symbols) are not visible to others.
             exports.append(name)
     return Executable(architecture, interpreter, libraries, imports, exports)
 
