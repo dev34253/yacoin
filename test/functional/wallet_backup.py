@@ -27,8 +27,9 @@ dumps. Known failure W-B2: importwallet rescans only the last 2 hours, so the
 old funds are missing. After a restart with -rescan all balances are as
 before.
 
-Also: backupwallet into a directory, onto a missing path, and onto the
-wallet file itself.
+Also: backupwallet into a directory, onto a missing path, twice onto the
+same file (the second backup replaces the first), and onto the wallet file
+itself.
 """
 from decimal import Decimal
 import filecmp
@@ -246,6 +247,18 @@ class WalletBackupTest(BitcoinTestFramework):
         assert filecmp.cmp(os.path.join(backup_dir, 'wallet.dat'), backup_file, shallow=False)
         assert_raises_rpc_error(-4, "Error: Wallet backup failed!", self.nodes[0].backupwallet,
                                 os.path.join(self.options.tmpdir, 'nonexistent', 'wallet.bak'))
+
+        self.log.info("Backup onto an existing backup file")
+        backup_twice = os.path.join(self.nodes[0].datadir, 'twice.bak')
+        first_state = os.path.join(self.nodes[0].datadir, 'first.bak')
+        second_state = os.path.join(self.nodes[0].datadir, 'second.bak')
+        self.nodes[0].backupwallet(backup_twice)
+        shutil.copyfile(backup_twice, first_state)
+        self.nodes[0].getnewaddress()
+        self.nodes[0].backupwallet(backup_twice)
+        self.nodes[0].backupwallet(second_state)
+        assert filecmp.cmp(backup_twice, second_state, shallow=False)
+        assert not filecmp.cmp(backup_twice, first_state, shallow=False)
 
         # Backup to source wallet file must fail
         wallet_dir = self.nodes[0].chain_path()

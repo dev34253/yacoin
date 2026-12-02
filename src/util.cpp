@@ -733,7 +733,7 @@ string randomStrGen(int length) {
 fs::path GetConfigFile(const std::string& confPath)
 {
     fs::path pathConfigFile(confPath);
-    if (!pathConfigFile.is_complete())
+    if (!pathConfigFile.is_absolute())
         pathConfigFile = GetDataDir(false) / pathConfigFile;
 
     return pathConfigFile;
@@ -793,7 +793,7 @@ void createConf()
 fs::path GetPidFile()
 {
     fs::path pathPidFile(gArgs.GetArg("-pid", YACOIN_PID_FILENAME));
-    if (!pathPidFile.is_complete())
+    if (!pathPidFile.is_absolute())
     {
         bool
             fTest_or_Main_Net_is_decided = false;
