@@ -799,6 +799,23 @@ BOOST_AUTO_TEST_CASE(recover_keys_only_filter)
     BOOST_CHECK(!Filter(TYPE_KEY, pubkey, std::make_pair(key.GetPrivKey(), KeyChecksum(NewKey().GetPubKey(), key.GetPrivKey()))));
 }
 
+BOOST_AUTO_TEST_CASE(verify_environment_wallet_file_name)
+{
+    // The fixture's mock environment is open, so a plain file name passes without touching the data directory.
+    const fs::path dataDir = GetDataDir();
+    for (const std::string name : {"wallet.dat", "wallet", "w.1.dat", ".w"}) {
+        std::string err;
+        BOOST_CHECK_MESSAGE(CWalletDB::VerifyEnvironment(name, dataDir, err), name);
+        BOOST_CHECK_EQUAL(err, "");
+    }
+    for (const std::string& name : {std::string("sub/wallet.dat"), std::string("../wallet.dat"),
+                                    (dataDir / "wallet.dat").string(), std::string("sub/")}) {
+        std::string err;
+        BOOST_CHECK_MESSAGE(!CWalletDB::VerifyEnvironment(name, dataDir, err), name);
+        BOOST_CHECK_MESSAGE(err.find("resides outside data directory") != std::string::npos, err);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(maybe_compact_wallet_db)
 {
     ArgsSnapshot args;
