@@ -86,7 +86,7 @@ Usage: ./dev.sh <command> [args]
                           in parallel (default 4); without tests all but those
                           listed in test/functional/regtest-excluded-scripts
                           (they need the low-difficulty build: ./dev.sh
-                          container ubuntu.16.04 build-low-difficulty)
+                          container build-low-difficulty)
   asan [suite...]         Build and run unit tests with ASan + UBSan (the
                           suppressions and the test cases left out in
                           test/sanitizer_suppressions/)

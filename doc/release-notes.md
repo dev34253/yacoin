@@ -58,11 +58,14 @@ Unreleased
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
   has the *Map port using UPnP* check box, and the setting saved by earlier versions is ignored. The licence notice no
   longer credits the UPnP library's author.
+- Linux: the binaries are supported on distributions with glibc 2.35 or later, such as Ubuntu 22.04 or later; earlier
+  versions are not supported.
 - Windows: the binaries are built for Windows 10 or later (64-bit); earlier Windows versions are not supported.
 - macOS: the binaries need macOS 11 or later; earlier macOS versions are not supported.
 
 ### Build changes
 
+- The Linux binaries are built on Ubuntu 22.04 with gcc 11.4.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.
 - The macOS binaries are built on Ubuntu 24.04 with clang 18.1.3 and lld 18.1.3, against the macOS 14.0 SDK of Xcode 15.0.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
