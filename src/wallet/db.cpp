@@ -20,6 +20,7 @@
 #endif
 
 #include <boost/thread.hpp>
+#include <boost/version.hpp>
 
 namespace {
 //! Make sure database has a unique fileid within the environment. If it
@@ -267,7 +268,7 @@ bool CDB::VerifyEnvironment(const std::string& walletFile, const fs::path& dataD
     LogPrintf("Using wallet %s\n", walletFile);
 
     // Wallet file must be a plain filename without a directory
-    if (walletFile != fs::basename(walletFile) + fs::extension(walletFile))
+    if (walletFile != fs::path(walletFile).filename().string())
     {
         errorStr = strprintf(_("Wallet %s resides outside data directory %s"), walletFile, dataDir.string());
         return false;
@@ -712,7 +713,12 @@ bool CWalletDBWrapper::Backup(const std::string& strDest)
                         return false;
                     }
 
+                    // copy_options exists from Boost 1.74 on; older releases need the spelling of the else branch.
+#if BOOST_VERSION >= 107400
+                    fs::copy_file(pathSrc, pathDest, fs::copy_options::overwrite_existing);
+#else
                     fs::copy_file(pathSrc, pathDest, fs::copy_option::overwrite_if_exists);
+#endif
                     LogPrintf("copied %s to %s\n", strFile, pathDest.string());
                     return true;
                 } catch (const fs::filesystem_error& e) {
