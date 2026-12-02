@@ -120,6 +120,32 @@ def set_st_other(path, name, bits):
     raise AssertionError("no dynamic symbol " + name)
 
 
+def make_first_dynamic_symbol_a_local_section(path):
+    """Turns entry 1 of the .dynsym of the 64-bit little-endian ELF file path
+    into an unversioned local section symbol (of section 1), with the
+    table's first global entry after it, as a linker leaves a section symbol
+    there."""
+    with open(path, "rb") as f:
+        data = bytearray(f.read())
+    assert data[4] == 2 and data[5] == 1, "not a 64-bit little-endian ELF file"
+    shoff = struct.unpack_from("<Q", data, 0x28)[0]
+    shentsize, shnum = struct.unpack_from("<HH", data, 0x3a)
+    for i in range(shnum):
+        header = shoff + i * shentsize
+        sh_type, = struct.unpack_from("<I", data, header + 4)
+        sh_offset, = struct.unpack_from("<Q", data, header + 24)
+        if sh_type == 11:  # SHT_DYNSYM
+            entry = sh_offset + 24
+            struct.pack_into("<I", data, entry, 0)  # st_name
+            data[entry + 4] = 3  # st_info: STB_LOCAL, STT_SECTION
+            struct.pack_into("<H", data, entry + 6, 1)  # st_shndx
+            struct.pack_into("<I", data, header + 44, 2)  # sh_info: first global entry
+        elif sh_type == 0x6fffffff:  # SHT_GNU_versym
+            struct.pack_into("<H", data, sh_offset + 2, 0)  # VER_NDX_LOCAL
+    with open(path, "wb") as f:
+        f.write(data)
+
+
 def script_env(**tools):
     """The environment for the script: the caller's without READELF and
     CPPFILT, plus tools."""
@@ -215,6 +241,7 @@ class SymbolVersionTests(SymbolCheckTestCase):
 
     def test_gcc_version_4_3_0_passes(self):
         prog = self.build("gcc_4_3_0", CALLS_FAKE_FUNC, *self.fake_library("GCC_4.3.0"))
+        self.assertRegex(self.dynamic_symbol(prog, "fake_func"), r" UND fake_func@GCC_4\.3\.0 \(\d+\)$")
         self.assertPasses(prog)
 
     def test_other_version_names_fail(self):
@@ -306,6 +333,17 @@ class ExportTests(SymbolCheckTestCase):
         self.assertEqual(lines[-1], prog + ": failed EXPORTED_SYMBOLS")
 
 
+class LocalSymbolTests(SymbolCheckTestCase):
+    def test_local_section_symbol_is_not_an_export(self):
+        prog = self.build("local_section", LIBC_ONLY)
+        make_first_dynamic_symbol_a_local_section(prog)
+        p = subprocess.run(["readelf", "--dyn-syms", "-W", prog], check=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, universal_newlines=True, env=dict(os.environ, LC_ALL="C"))
+        self.assertEqual(p.stderr, "")
+        self.assertRegex(p.stdout, r"\n\s+1: [0-9a-f]+\s+0 SECTION LOCAL  DEFAULT\s+1 \S+\n")
+        self.assertPasses(prog)
+
+
 class InterpreterAndArchitectureTests(SymbolCheckTestCase):
     def test_other_interpreter_fails(self):
         prog = self.build("interp", PLAIN, "-lm", "-Wl,--dynamic-linker=/lib/ld-other.so.1")
@@ -354,6 +392,8 @@ class InterpreterAndArchitectureTests(SymbolCheckTestCase):
                 prog = self.build("a64_" + version, CALLS_FAKE_FUNC, *self.fake_library(version),
                                   "-Wl,--dynamic-linker=" + AARCH64_INTERPRETER)
                 set_machine(prog, EM_AARCH64)
+                self.assertRegex(self.dynamic_symbol(prog, "fake_func"),
+                                 r" UND fake_func@%s \(\d+\)$" % re.escape(version))
                 if ok:
                     self.assertPasses(prog)
                 else:
@@ -379,6 +419,29 @@ class InterpreterAndArchitectureTests(SymbolCheckTestCase):
 
 
 class FileTests(SymbolCheckTestCase):
+    def test_truncated_programs_cannot_be_read(self):
+        prog = self.build("plain", PLAIN, "-lm")
+        with open(prog, "rb") as f:
+            data = f.read()
+        for size in (2000, len(data) // 2):
+            with self.subTest(size=size):
+                truncated = "%s.%d" % (prog, size)
+                with open(truncated, "wb") as f:
+                    f.write(data[:size])
+                status, lines = self.check(truncated)
+                self.assertEqual(status, 1)
+                self.assertEqual(len(lines), 1, lines)
+                self.assertTrue(lines[0].startswith(truncated + ": error: "), lines)
+
+    def test_file_readelf_refuses(self):
+        magic = os.path.join(self.dir, "magic")
+        with open(magic, "wb") as f:
+            f.write(b"\x7fELF")
+        status, lines = self.check(magic)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r"^%s: error: readelf exited with status 1: " % re.escape(magic))
+
     def test_files_that_are_not_elf_fail(self):
         text = os.path.join(self.dir, "text.txt")
         with open(text, "w", encoding="utf8") as f:
@@ -479,6 +542,10 @@ class ReadelfOutputTests(SymbolCheckTestCase):
             self.assertNotEqual(new, text)
             return new
         self.assertReadError("--dyn-syms", change)
+
+    def test_dynamic_segment_without_dynamic_section(self):
+        self.assertRegex(self.outputs["-l"], r"\n\s+DYNAMIC\s")
+        self.assertReadError("-d", lambda text: "\nThere is no dynamic section in this file.\n")
 
     def test_libraries_without_dynamic_symbols(self):
         self.assertIn("(NEEDED)", self.outputs["-d"])
