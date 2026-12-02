@@ -13,7 +13,7 @@ Usage: ci/containers/run.sh [options] <image> [mode]
        ./dev.sh container [options] [image] [mode]   (image defaults to ubuntu.22.04)
 
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
-  mode    Linux images: build (default), build-low-difficulty, unit-tests,
+  mode    ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
           unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests,
           functional-tests-asan, cov-unit, cov-functional, warnings
           windows, macos: build (the only mode)

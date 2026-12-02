@@ -3,17 +3,17 @@ CROSS COMPILATION BUILD NOTES
 
 Below are some notes on how to build Yacoin Core for Linux, Windows, and macOS using the depends system.
 
-These notes use Ubuntu 16.04 Docker to build executables for Linux, Ubuntu 22.04 Docker to build executables for Windows, and Ubuntu 24.04 Docker to build executables for macOS.
+These notes use Ubuntu 22.04 Docker to build executables for Linux and Windows, and Ubuntu 24.04 Docker to build executables for macOS.
 
 # Building for Linux
 
 To ensure compatibility across different Linux distribution versions, determine the minimum glibc version that the build should support. Then, choose the Ubuntu version that corresponds to that minimum glibc version for building the executables.
 
-For example, if the build requires a minimum glibc version of 2.23, it corresponds to Ubuntu 16.04. In this case, use Ubuntu 16.04 to build the executables. This approach ensures that the build will also work properly on Linux distributions with higher glibc versions. In the example, the build will run correctly on Ubuntu 16.04 and later.
+For example, a minimum glibc version of 2.35 corresponds to Ubuntu 22.04. In this case, use Ubuntu 22.04 to build the executables. This approach ensures that the build also works on Linux distributions with higher glibc versions. In the example, the executables are supported on distributions with glibc 2.35 or later, such as Ubuntu 22.04 or later.
 
-The following steps use Ubuntu 16.04 Docker and the depends system to build the executables for Linux. The resulting executables will run properly on Ubuntu 16.04 and later versions without requiring any additional dependencies.
+The following steps use Ubuntu 22.04 Docker and the depends system to build the executables for Linux. The resulting executables are supported on distributions with glibc 2.35 or later, such as Ubuntu 22.04 or later, without requiring any additional dependencies.
 
-After running Ubuntu 16.04 Docker, do following commands to install necessary package
+After running Ubuntu 22.04 Docker, do following commands to install necessary package
 ```
 apt update
 apt install -y \

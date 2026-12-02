@@ -36,13 +36,12 @@ host, build in the CI images.
 ### In the CI images (needs only Docker)
 
 `./dev.sh container` builds an image from [`ci/containers/`](ci/containers/) and runs one of its modes on this checkout. The images are
-`ubuntu.22.04` (default), `ubuntu.16.04`, `windows` and `macos`.
+`ubuntu.22.04` (default), `windows` and `macos`.
 
 ```sh
 ./dev.sh container unit-tests                # build test_bitcoin and run all unit test suites
 ./dev.sh container functional-tests          # mainnet build, then the functional tests on regtest, 4 in parallel
-./dev.sh container ubuntu.16.04 unit-tests   # the same in another image
-./dev.sh container ubuntu.16.04 build-low-difficulty  # low-difficulty build, its unit tests and the functional tests listed in test/functional/regtest-excluded-scripts
+./dev.sh container build-low-difficulty      # low-difficulty build, its unit tests and the functional tests listed in test/functional/regtest-excluded-scripts
 ./dev.sh container unit-tests-asan           # all unit test suites under ASan, LSan and UBSan in one build (CI runs one leg per sanitizer)
 ./dev.sh container unit-tests-tsan           # all unit test suites under ThreadSanitizer, as CI's unit-tests-tsan job
 ./dev.sh container functional-tests-asan     # the functional tests of functional-tests except those listed in test/sanitizer_suppressions/asan-excluded-scripts, under ASan, LSan and UBSan, as CI's functional-tests-asan job

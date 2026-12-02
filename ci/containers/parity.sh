@@ -25,8 +25,9 @@
 # listed, and --strict-versions makes a difference fail.
 #
 # Options:
-#   --modes LIST       comma-separated modes, or "none" (default per image:
-#                      what CI runs on it, plus unit-tests on ubuntu.22.04)
+#   --modes LIST       comma-separated modes, or "none" (default: build,
+#                      unit-tests, functional-tests and build-low-difficulty
+#                      on ubuntu.22.04, build on the others)
 #   --workdir DIR      where clones, caches and logs go (default: a new
 #                      directory under ${TMPDIR:-/tmp}); kept if a mode fails
 #   --keep             keep the workdir also when everything passes
@@ -59,8 +60,7 @@ done
 
 default_modes() {
     case "$1" in
-        ubuntu.16.04) echo build,unit-tests,build-low-difficulty ;;
-        ubuntu.22.04) echo build,unit-tests,functional-tests ;;
+        ubuntu.22.04) echo build,unit-tests,functional-tests,build-low-difficulty ;;
         *) echo build ;;
     esac
 }

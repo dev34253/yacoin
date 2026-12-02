@@ -28,13 +28,13 @@
 #     the key its restore looked up and only without an exact hit; the build
 #     jobs restore nothing on a tag push and, on a push to master, only look
 #     up their keys (lookup-only), while no other job's cache step sets
-#     lookup-only; build-ubuntu-1604-low-difficulty
-#     uses the depends entry of build-ubuntu-1604; the sanitizer and coverage
-#     jobs (fuzz-corpus, functional-tests-asan, unit-tests-asan,
-#     unit-tests-tsan, coverage-unit, coverage-functional-<n>) restore the
-#     functional-tests depends entry and save none; the warnings job
-#     restores the functional-tests depends entry, saves none and keeps a
-#     ccache entry of its own (warnings-ccache-<image tag>-<commit>, saved
+#     lookup-only; build-low-difficulty uses the depends entry of
+#     build-ubuntu-2204; the sanitizer and coverage jobs (fuzz-corpus,
+#     functional-tests-asan, unit-tests-asan, unit-tests-tsan, coverage-unit,
+#     coverage-functional-<n>) restore the functional-tests depends entry and
+#     save none; the unit-tests and warnings jobs run the ubuntu.22.04 image,
+#     restore the functional-tests depends entry, save none and keep a
+#     ccache entry of their own (<job>-ccache-<image tag>-<commit>, saved
 #     only on a push to master without an exact hit); prune-caches runs only
 #     on a push to master, runs no docker, needs every job that saves a cache
 #     and is the one job with actions: write;
@@ -43,10 +43,11 @@
 #     fails on any other result and on empty, malformed or missing input;
 #   - the workflow's jobs are plain keys at two spaces under jobs:, the last
 #     top-level key; the workflow holds no continue-on-error; all-jobs-passed
-#     needs every other job, runs always and is written as expected. Planted
-#     copies of the workflow, each with one change, must fail their named
-#     check;
-#   - the workflow has 18 jobs.
+#     needs every other job, runs always and is written as expected; exactly
+#     one step of one job runs this script, with no if: on the step or the
+#     job. Planted copies of the workflow, each with one change, must fail
+#     their named check;
+#   - the workflow has 17 jobs.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -531,16 +532,16 @@ master_push="github.event_name == 'push' && github.ref == 'refs/heads/master'"
 # cache_checks <workflow>: the checks of the workflow's caches.
 cache_checks() {
     local recs job n m i id ok key kind image dir want fs_key fs_paths saves combined restores savers needed
-    local -A dkind=([build-ubuntu-1604]=release [build-ubuntu-1604-low-difficulty]=release [build-ubuntu-2204]=release
-                    [build-windows]=release [build-macos]=release [unit-tests]=unit-tests [functional-tests]=functional-tests)
-    local -A ckind=([build-ubuntu-1604]=release [build-ubuntu-1604-low-difficulty]=low-difficulty [build-ubuntu-2204]=release
-                    [build-windows]=release [build-macos]=release [unit-tests]=unit-tests [functional-tests]=functional-tests)
-    local build_jobs=(build-ubuntu-1604 build-ubuntu-1604-low-difficulty build-ubuntu-2204 build-windows build-macos)
+    local -A dkind=([build-low-difficulty]=release [build-ubuntu-2204]=release
+                    [build-windows]=release [build-macos]=release [functional-tests]=functional-tests)
+    local -A ckind=([build-low-difficulty]=low-difficulty [build-ubuntu-2204]=release
+                    [build-windows]=release [build-macos]=release [functional-tests]=functional-tests)
+    local build_jobs=(build-ubuntu-2204 build-low-difficulty build-windows build-macos)
     local restore_jobs=(fuzz-corpus functional-tests-asan unit-tests-asan unit-tests-tsan coverage-unit coverage-functional-1
                         coverage-functional-2)
     # Jobs that restore the functional-tests depends entry and keep a ccache
     # entry of their own kind, named after the job.
-    local own_ccache_jobs=(warnings)
+    local own_ccache_jobs=(unit-tests warnings)
     recs=$(cache_records "$1")
     # field <job> <n> <field>: the values of a field of the job's n-th cache step.
     field() { awk -F'\t' -v j="$1" -v n="$2" -v f="$3" '$1 == "C" && $2 == j && $3 == n && $4 == f { print $5 }' <<< "$recs"; }
@@ -700,12 +701,12 @@ cache_checks() {
     ok=1
     # The depends restore and the depends save of both jobs.
     for i in step_id saves_of; do
-        n=$("$i" build-ubuntu-1604 depends); m=$("$i" build-ubuntu-1604-low-difficulty depends)
+        n=$("$i" build-ubuntu-2204 depends); m=$("$i" build-low-difficulty depends)
         [[ -n "$n" && -n "$m" &&
-           "$(field build-ubuntu-1604 "$n" key)" == "$(field build-ubuntu-1604-low-difficulty "$m" key)" &&
-           "$(field build-ubuntu-1604 "$n" path)" == "$(field build-ubuntu-1604-low-difficulty "$m" path)" ]] || ok=0
+           "$(field build-ubuntu-2204 "$n" key)" == "$(field build-low-difficulty "$m" key)" &&
+           "$(field build-ubuntu-2204 "$n" path)" == "$(field build-low-difficulty "$m" path)" ]] || ok=0
     done
-    check "build-ubuntu-1604-low-difficulty: the depends entry is that of build-ubuntu-1604" test "$ok" = 1
+    check "build-low-difficulty: the depends entry is that of build-ubuntu-2204" test "$ok" = 1
 
     # prune-caches: the job that deletes cache entries.
     job=$(job_text_of "$1" prune-caches)
@@ -768,6 +769,32 @@ aggregate_checks() {
     text=$(job_text_of "$1" all-jobs-passed | awk '{ t = $0; sub(/^[ \t]+/, "", t) } t == "" || t ~ /^#/ { next }
                                                    inneeds && /^      - / { next } { inneeds = ($0 == "    needs:"); print }')
     check "all-jobs-passed is written as expected" test "$text" = "$aggregate_job"
+    check "$tag_tests_step" test "$(tag_test_steps "$1")" = "$tag_tests_job"$'\t\t'
+}
+
+tag_tests_step="one step of one job runs test-image-tag.sh, with no if: on the step or the job"
+tag_tests_job=build-ubuntu-2204
+# tag_test_steps <workflow>: one line per step that runs this script (a
+# command line of the step, not a comment, that names it): the job, the
+# step's if: and the job's if: (wherever it stands in the job),
+# tab-separated, printed at the end of the job.
+tag_test_steps() {
+    awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function after_colon(s) { return trim(substr(s, index(s, ":") + 1)) }
+    function end_step() { if (hit) sifs[++ns] = sif; hit = 0; sif = "" }
+    function end_job(   i) { end_step(); for (i = 1; i <= ns; i++) printf "%s\t%s\t%s\n", job, sifs[i], jif; ns = 0 }
+    /^jobs:[ ]*$/ { on = 1; next }
+    !on { next }
+    /^  [A-Za-z0-9_-]+:[ ]*$/ { end_job(); job = trim($0); sub(/:$/, "", job); jif = ""; insteps = 0; next }
+    /^    [^ #]/ { end_step(); insteps = ($0 ~ /^    steps:/); if ($0 ~ /^    if:/) jif = after_colon($0); next }
+    !insteps { next }
+    /^      - / { end_step(); line = "        " substr($0, 9) } !/^      - / { line = $0 }
+    trim(line) ~ /^#/ { next }
+    line ~ /^        if:/ { sif = after_colon(line) }
+    line ~ /(^|[ \t:|])(\.\/)?ci\/containers\/test-image-tag\.sh([ \t;]|$)/ { hit = 1 }
+    END { end_job() }
+    ' "$1"
 }
 
 echo "== the workflow's jobs and all-jobs-passed =="
@@ -789,7 +816,7 @@ plant() {
 plant "build-windows: the cache save runs only on a push to master" build-windows \
     "/steps\.ccache\.outputs\.cache-hit/s/ && github\.event_name == 'push' && [^&]* && / \&\& /"
 plant "unit-tests: the cache save runs only on a push to master" unit-tests \
-    "/if: .*steps\.depends\.outputs\.cache-hit/d"
+    "/steps\.ccache\.outputs\.cache-hit/s/ && github\.event_name == 'push' && [^&]* && / \&\& /"
 plant "build-ubuntu-2204: the cache save runs only on a push to master" build-ubuntu-2204 \
     "/steps\.depends\.outputs\.cache-hit/s/&& \(github\.event_name == 'push' && [^&]*\) &&/\&\& !(\1) \&\&/"
 plant "functional-tests-asan: the cache save runs only on a push to master" functional-tests-asan \
@@ -802,11 +829,11 @@ plant "functional-tests: the depends save is skipped on an exact restore" functi
     "s/ && steps\.depends\.outputs\.cache-hit != 'true'//"
 plant "build-macos: the depends key holds the image tag" build-macos \
     "/KEY_DEPENDS=/s/\$image_key/\$IMAGE/"
-plant "build-ubuntu-1604: the depends key holds the image tag" build-ubuntu-1604 \
+plant "build-ubuntu-2204: the depends key holds the image tag" build-ubuntu-2204 \
     "s/^\( *\)image_key=\(.*\)$/\1echo \"KEY_IMAGE=\2\" >> \"\$GITHUB_ENV\"/; /KEY_DEPENDS=/s/\$image_key/\$KEY_IMAGE/"
-plant "build-ubuntu-1604-low-difficulty: the cache restore is skipped on a tag push" build-ubuntu-1604-low-difficulty \
+plant "build-low-difficulty: the cache restore is skipped on a tag push" build-low-difficulty \
     "/^        id: ccache$/{n;d}"
-plant "build-ubuntu-1604: the cache restore downloads nothing on a push to master" build-ubuntu-1604 \
+plant "build-low-difficulty: the cache restore downloads nothing on a push to master" build-low-difficulty \
     "/^        id: ccache$/,/^      - /{/^ *lookup-only:/d}"
 plant "build-ubuntu-2204: the cache restore downloads nothing on a push to master" build-ubuntu-2204 \
     "/^        id: depends$/,/^      - /s/^\( *lookup-only:\).*/\1 true/"
@@ -816,11 +843,11 @@ plant "only the build jobs' cache restores set lookup-only" unit-tests \
     "/^          key: \${{ env\.KEY_DEPENDS }}$/a\          lookup-only: \${{ $master_push }}"
 plant "fuzz-corpus: restores the functional-tests depends entry and nothing else" fuzz-corpus \
     "s|/depends-built-tests$|/depends-built|"
-plant "build-ubuntu-1604-low-difficulty: the depends entry is that of build-ubuntu-1604" build-ubuntu-1604-low-difficulty \
+plant "build-low-difficulty: the depends entry is that of build-ubuntu-2204" build-low-difficulty \
     "s|/depends-built$|/depends-built-tests|"
-plant "build-ubuntu-1604-low-difficulty: the depends entry is that of build-ubuntu-1604" build-ubuntu-1604-low-difficulty \
+plant "build-low-difficulty: the depends entry is that of build-ubuntu-2204" build-low-difficulty \
     "s/release-depends-/low-difficulty-depends-/"
-plant "prune-caches is the one job with actions: write" build-ubuntu-1604 \
+plant "prune-caches is the one job with actions: write" build-ubuntu-2204 \
     "/^      contents: read$/a\      actions: write"
 plant "prune-caches runs only on a push to master and runs no docker" prune-caches \
     "s/^    if: .*/    if: \${{ !cancelled() }}/"
@@ -834,6 +861,16 @@ plant "warnings: saves no depends entry" warnings \
     "s/key: \${{ steps\.ccache\.outputs\.cache-primary-key }}/key: \${{ steps.depends.outputs.cache-primary-key }}/"
 plant "warnings: saves the ccache entry only, skipped on an exact restore" warnings \
     "s/ && steps\.ccache\.outputs\.cache-hit != 'true'//"
+plant "unit-tests: runs the ubuntu.22.04 image" unit-tests "s/^      IMAGE: ubuntu\.22\.04$/      IMAGE: windows/"
+plant "unit-tests: restores the functional-tests depends entry" unit-tests "s/functional-tests-depends-/unit-tests-depends-/"
+plant "unit-tests: saves no depends entry" unit-tests \
+    "s/key: \${{ steps\.ccache\.outputs\.cache-primary-key }}/key: \${{ steps.depends.outputs.cache-primary-key }}/"
+plant "$tag_tests_step" build-ubuntu-2204 "/^      - name: image tag tests$/,/^        run: ci\/containers\/test-image-tag\.sh$/d"
+plant "$tag_tests_step" build-ubuntu-2204 "/^      - name: image tag tests$/a\        if: \${{ github.event_name == 'push' }}"
+plant "$tag_tests_step" build-ubuntu-2204 "/^    timeout-minutes: 60$/a\    if: \${{ github.event_name == 'push' }}"
+# A job if: after the job's steps, on its last line.
+plant "$tag_tests_step" build-ubuntu-2204 \
+    "/^          name: yacoin-cli-ubuntu-22\.04$/{n;n;s/$/\n    if: \${{ github.event_name == 'push' }}/}"
 new_job='  new-job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo'
 plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - unit-tests$/d"
 plant "all-jobs-passed needs every other job and nothing else" fuzz-corpus "/^  fuzz-corpus:$/i\\$new_job"
@@ -858,7 +895,7 @@ plant "$layout:   hidden-job:  # x" fuzz-corpus "/^  fuzz-corpus:$/i\\$continued
 
 # A job added or removed is a deliberate change of this number.
 jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END { print n + 0 }' "$wf")
-check "${wf#"$ROOT"/}: 18 jobs ($jobs)" test "$jobs" = 18
+check "${wf#"$ROOT"/}: 17 jobs ($jobs)" test "$jobs" = 17
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
 for wf in "$ROOT"/.github/workflows/*.yml; do

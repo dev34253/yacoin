@@ -67,7 +67,6 @@ with this checkout mounted:
 ```sh
 ./dev.sh container unit-tests                # ubuntu.22.04 image: test_bitcoin, all suites in parallel, then bench_yacoin once (short)
 ./dev.sh container functional-tests          # ubuntu.22.04 image: mainnet build, the functional tests on regtest, 4 in parallel
-./dev.sh container ubuntu.16.04 unit-tests   # the same in another image
 ./dev.sh container unit-tests-asan           # all unit test suites under ASan/LSan/UBSan (see AddressSanitizer below)
 ./dev.sh container unit-tests-tsan           # all unit test suites under ThreadSanitizer (see ThreadSanitizer below)
 ./dev.sh container fuzz-corpus               # the fuzz binary (clang), every input of the fuzz corpus once (doc/fuzzing.md)
@@ -75,15 +74,14 @@ with this checkout mounted:
 SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit-tests-asan: UBSan only (address: ASan and LSan only)
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
 ./dev.sh container warnings                  # ubuntu.22.04 image: build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json
-./dev.sh container ubuntu.16.04 build-low-difficulty  # low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
+./dev.sh container build-low-difficulty      # low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
 ./dev.sh container build                     # release build, as the CI release jobs (see below)
 ./dev.sh container windows                   # Windows release build; macos for macOS
 ```
 
-Images: `ubuntu.16.04`, `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu images: `build` (default), `build-low-difficulty`,
-`unit-tests`, `functional-tests`, and the 22.04-only `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit`,
-`cov-functional` and `warnings`; `windows` and
-`macos` only build.
+Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image: `build` (default), `build-low-difficulty`,
+`unit-tests`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit`,
+`cov-functional` and `warnings`; `windows` and `macos` only build.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
   in `build/docker-<image>/depends/`. Unit test logs are in `build/docker-<image>/unit-tests/unit-test-logs/`, functional test data in
@@ -92,7 +90,7 @@ Images: `ubuntu.16.04`, `ubuntu.22.04` (default), `windows`, `macos`. Modes of t
 - The `build` mode does what the CI release jobs do: depends with Qt into `depends/<host>/` in the checkout (not into the
   shared cache of `./dev.sh depends`), configure in the source tree, and `make install` into `release-root/`. `build-low-difficulty` does the same with
   `--enable-low-difficulty-for-development` and then runs all unit test suites of that build's `src/test/test_bitcoin` and the
-  functional test scripts listed in `test/functional/regtest-excluded-scripts`, as the CI job `build-ubuntu-1604-low-difficulty` does;
+  functional test scripts listed in `test/functional/regtest-excluded-scripts`, as the CI job `build-low-difficulty` does;
   their logs are in `build/docker-<image>/build-low-difficulty/unit-test-logs/` and `.../build-low-difficulty/test/tmp/`. Because both
   configure in place, out-of-tree builds (`dev.sh` and the test modes) refuse the tree afterwards until `make distclean`. Run release
   builds in a separate clone, for example `git clone . ../yacoin-release && ../yacoin-release/dev.sh container build`.
@@ -130,7 +128,7 @@ Images: `ubuntu.16.04`, `ubuntu.22.04` (default), `windows`, `macos`. Modes of t
   `FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan`, not exported: `make cov-functional` reads it from the environment
   too. `./dev.sh cov` always runs every script.
 - Options of `ci/containers/run.sh` (`--help`) go before the image, for example `./dev.sh container --no-cache unit-tests`,
-  `--cpus 4` (a CPU limit for the container, as on a CI runner; in the Linux images the default `JOBS` follows it) or `--src <dir>` for another tree.
+  `--cpus 4` (a CPU limit for the container, as on a CI runner; in the Ubuntu 22.04 image the default `JOBS` follows it) or `--src <dir>` for another tree.
 - CI runs these images, built from `ci/containers/`, under tags that name the files they were built from:
   `ci/containers/image-tag.sh <image>` prints the tag (`ghcr.io/dev34253/yacoin-build:<image>-<hash>`). Images built on `master` are
   published under it, so `docker pull "$(ci/containers/image-tag.sh ubuntu.22.04)"` gets the image CI uses for this checkout once
@@ -155,12 +153,12 @@ Images: `ubuntu.16.04`, `ubuntu.22.04` (default), `windows`, `macos`. Modes of t
 
 The unit tests run on the mainnet build (`./dev.sh unit`) and must pass on the
 low-difficulty build as well: CI runs them on both (the `unit-tests` job and
-the `build-ubuntu-1604-low-difficulty` job). A test that uses mainnet-only
+the `build-low-difficulty` job). A test that uses mainnet-only
 data, such as checkpoints or the genesis block, needs its own part for that
 build. The functional tests run on the mainnet build, on regtest, except
 those listed in `test/functional/regtest-excluded-scripts`, which run on the
 low-difficulty build (see [Functional tests](#functional-tests)).
-`./dev.sh container ubuntu.16.04 build-low-difficulty` runs the unit tests
+`./dev.sh container build-low-difficulty` runs the unit tests
 and the listed functional tests on the low-difficulty build locally, in the
 image of that CI job.
 
@@ -424,6 +422,9 @@ the output.
 
 ### Functional tests
 
+The functional test framework is supported on Python 3.10 or later (the
+version in the CI image); older versions are not tested.
+
 `./dev.sh ftest` runs the scripts on the `dev` build, on regtest, but those
 listed in `test/functional/regtest-excluded-scripts` (scripts named on the
 command line run as given), `FTEST_JOBS` in parallel (default 4;
@@ -488,7 +489,7 @@ build (`functional-tests`, `functional-tests-asan`, `cov-functional`) run
 `test_runner.py --chain=regtest`, but the scripts listed in
 `test/functional/regtest-excluded-scripts` (one script name per line, with
 the reason in a comment above it; `--exclude-file`). The `build-low-difficulty`
-mode, and with it the CI job `build-ubuntu-1604-low-difficulty`, runs the
+mode, and with it the CI job `build-low-difficulty`, runs the
 listed scripts on its build (`test_runner.py --include-file`: only the scripts
 of a list, in its format). A script that is not listed also
 runs directly against a `dev` build: `test/functional/<script> --configfile=build/dev/test/config.ini`.
@@ -668,9 +669,8 @@ Each line says when and on which state of `master` it was measured.
 
 - Unit tests (CI `unit-tests` job, 2026-11-24, `master` e7be4d31): 95 of 95
   suites pass.
-- Unit tests on the low-difficulty build (CI
-  `build-ubuntu-1604-low-difficulty` job, 2026-11-24, `master` e7be4d31): 95
-  of 95 suites pass.
+- Unit tests on the low-difficulty build (CI, 2026-11-24, `master` e7be4d31):
+  95 of 95 suites pass.
 - Functional tests (CI `functional-tests` job, 2026-11-24, `master` e7be4d31):
   117 of 117 test runs pass, none skipped (a script run with arguments counts
   separately).

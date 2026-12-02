@@ -6,7 +6,7 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 
 | File | What it is |
 |---|---|
-| `Dockerfile.<image>` | One image each: `ubuntu.16.04`, `ubuntu.22.04`, `windows`, `macos` |
+| `Dockerfile.<image>` | One image each: `ubuntu.22.04`, `windows`, `macos` |
 | `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, and the Windows and macOS release builds |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, and of `all-jobs-passed.sh` |
@@ -22,7 +22,7 @@ ci/containers/check.sh                          # all images: lint, tag, static,
 ci/containers/check.sh --steps lint             # the lint of the scripts and workflows, as CI runs it
 ci/containers/image-tag.sh ubuntu.22.04         # the tag CI runs the ubuntu.22.04 image under
 ci/containers/check.sh --steps cache windows    # slow: two builds with one cache
-ci/containers/parity.sh ubuntu.22.04            # parity with the image CI uses, then build, unit-tests and functional-tests
+ci/containers/parity.sh ubuntu.22.04            # parity with the image CI uses, then build, unit-tests, functional-tests and build-low-difficulty
 ```
 
 `run.sh` tags the images with a name of the clone's own, `yacoin-build-local-<directory name>-<checksum of its physical path>:<image>`
@@ -42,7 +42,6 @@ the files it wrote back to the caller afterwards.
 ## Available Build Environments
 
 ### Ubuntu Builds
-- `Dockerfile.ubuntu.16.04` - Ubuntu 16.04 build environment
 - `Dockerfile.ubuntu.22.04` - Ubuntu 22.04 build environment, with lcov 2.6 for the coverage modes (from the release tarball of
   [linux-test-project/lcov](https://github.com/linux-test-project/lcov/releases), checked against its SHA-256; Ubuntu 22.04 ships 1.14),
   and clang 14 with libFuzzer and LLVM 14 (`llvm-symbolizer`) from Ubuntu's archive for the `fuzz-corpus` mode
@@ -74,7 +73,7 @@ Both build the image and run the mode in it; `--no-image-build` runs the existin
 
 ## Linux image modes, jobs and cache
 
-The Linux images (`Dockerfile.ubuntu.*`) share `entrypoint.sh`. It takes an
+The Linux image (`Dockerfile.ubuntu.22.04`) runs `entrypoint.sh`. It takes an
 optional mode as its argument:
 
 | Mode | What it does |
@@ -107,9 +106,8 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
   `/src/build/docker-<image>/<mode>`, which is recreated on every run, and
   refuse a tree that was configured in place (run `make distclean` there).
 - The test modes install depends without Qt into their own prefix,
-  `/src/build/docker-<image>/depends`, so they never replace the depends a
-  host build (`dev.sh`) or another image uses. The release build modes
-  (`build`, `build-low-difficulty`) install into the usual
+  `/src/build/docker-<image>/depends`, apart from the release build modes
+  (`build`, `build-low-difficulty`), which install into the usual
   `/src/depends/x86_64-pc-linux-gnu` and share their depends packages and
   ccache directory in `/cache`.
 - Run one container per source tree at a time: modes share the tree's
@@ -152,7 +150,7 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
 
 The cross images (`Dockerfile.windows`, `Dockerfile.macos`) do one thing, the
 release build (depends, configure, make, `make install` into
-`/src/release-root`), and take no mode argument. Like the Linux images, they
+`/src/release-root`), and take no mode argument. Like the Ubuntu 22.04 image, they
 keep built depends packages, depends source tarballs and ccache data in
 `/cache` if a directory is mounted there (under `/cache/windows` or
 `/cache/macos`), print the cache statistics at the end of every run, and stop
@@ -162,9 +160,6 @@ at the first failing step. The macOS image also keeps its SDK file there (see
 ```bash
 docker run -v /path/to/yacoin:/src -v /path/to/cache:/cache "$(ci/containers/image-tag.sh windows)"
 ```
-
-Ubuntu 16.04 is end of life. The 16.04 image is built because the release
-matrix uses it.
 
 ## macOS Build Notes
 
@@ -222,8 +217,8 @@ How a job gets its image:
    `image-tag.sh --inputs <image>` lists them, and the job log shows them. Any change to these files gives a new tag; other files here
    (the scripts, this README) do not.
 2. The job asks the GitHub Container Registry whether the tag exists (`registry-state.sh` in the action: the registry API, so "missing"
-   and "error" are told apart) and pulls it if so. The release job of each image (`build-ubuntu-1604`, `build-ubuntu-2204`,
-   `build-windows`, `build-macos`) logs in first with the job's token (`packages: write`); the other jobs ask anonymously, which needs
+   and "error" are told apart) and pulls it if so. The release job of each image (`build-ubuntu-2204`, `build-windows`,
+   `build-macos`) logs in first with the job's token (`packages: write`); the other jobs ask anonymously, which needs
    the package to be public.
 3. If the tag is missing, the job builds the image with `docker buildx`. The layer cache is the tag `<image>-buildcache` in the same
    registry repository (`ghcr.io/<owner>/yacoin-build:<image>-buildcache`, `mode=max`); every build reads it, and a failed read (no cache
@@ -239,20 +234,20 @@ The workflows and the action pin every published action they use (`actions/check
 `check.sh lint` checks that every `uses:` under `.github/` does. The registry login is `docker login`.
 
 Nothing outside this repository changes what CI builds with: a tag names the files it was built from, and a new image definition is a
-reviewed change here. `check.sh` (step `tag`, also `test-image-tag.sh` on its own, which `build-ubuntu-1604` runs first) checks the tags
+reviewed change here. `check.sh` (step `tag`, also `test-image-tag.sh` on its own, which `build-ubuntu-2204` runs first) checks the tags
 and that every `docker run` in the workflow runs a tagged image of this directory.
 
-The unit tests run in four jobs: `unit-tests` on the mainnet build, `build-ubuntu-1604-low-difficulty` (the `build-low-difficulty`
-mode) on the low-difficulty build, so a test that only passes with the mainnet parameters fails in CI, and `unit-tests-asan` and
-`unit-tests-tsan` (the modes of the same names of the Ubuntu 22.04 image) on the mainnet build, under AddressSanitizer, LeakSanitizer
-and UBSan and under ThreadSanitizer. `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
+The unit tests run in four jobs of the Ubuntu 22.04 image, each running the mode of the same name: `unit-tests` on the mainnet build,
+`build-low-difficulty` on the low-difficulty build, so a test that only passes with the mainnet parameters fails in CI, and
+`unit-tests-asan` and `unit-tests-tsan` on the mainnet build, under AddressSanitizer, LeakSanitizer and UBSan and under
+ThreadSanitizer. `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
 AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `test_bitcoin` with its sanitizer only and runs every
 suite. Both legs read the same left-out lists. Each job uploads its unit test logs when it fails (`unit-test-logs`,
 `unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, kept 14 days).
 
 The functional tests run in two jobs on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
 same name) under AddressSanitizer, LeakSanitizer and UBSan. The scripts listed in `test/functional/regtest-excluded-scripts` run in
-`build-ubuntu-1604-low-difficulty` instead, on its build, after its unit tests; it uploads the logs of its failed scripts when one
+`build-low-difficulty` instead, on its build, after its unit tests; it uploads the logs of its failed scripts when one
 fails (`functional-test-logs-low-difficulty`, kept 14 days). `functional-tests-asan` runs as two legs of a matrix, each building `yacoind`
 and `yacoin-cli` and running one shard of the scripts (`FTEST_SHARD=<leg>/<number of legs>`); a script's shard follows from its
 position in the runner's list, so the legs together run every script once and a new script needs no workflow change. Each job uploads
@@ -274,27 +269,27 @@ locations of every class above its value or without one, and the tables go to th
 value in `contrib/devtools/warning-counts.json`, or with no value there, fails the job; a class with fewer gets a note, and the pull request
 that lowers a count lowers its value in the same change. A value rises only in a pull request of its own for a toolchain change (a compiler
 or library version, or the warning flags) that adds locations without a code change, with the old and the new count of each class in its
-description. `test-image-tag.sh` checks that the job runs its mode with ccache on and its caches (below), and that the workflow has 18 jobs.
+description. `test-image-tag.sh` checks that the job runs its mode with ccache on and its caches (below), and that the workflow has 17 jobs.
 
 The jobs also keep the depends packages, depends sources and ccache in the GitHub Actions cache: a ccache entry per job kind and image, and
-a depends entry per depends kind and image (the low-difficulty job shares the 16.04 release job's); the kinds are `release`,
-`low-difficulty`, `unit-tests`, `functional-tests` and `warnings` (a ccache entry only). The depends entry holds the depends packages and
+a depends entry per depends kind and image (the low-difficulty job shares the 22.04 release job's); the kinds are `release`,
+`functional-tests` and, with a ccache entry only, `low-difficulty`, `unit-tests` and `warnings`. The depends entry holds the depends packages and
 sources, keyed `<kind>-depends-<image>-<tag hash>-<depends hash>` (the content hash in the image tag and a hash of the depends definitions,
 `depends/packages/*.mk`, `patches/`, `Makefile`, `funcs.mk`, `hosts/*.mk` and `builders/*.mk`), and is restored by that exact key only.
 The ccache entry is keyed `<kind>-ccache-<image>-<tag hash>-<commit>`; a restoring run takes the newest entry of its kind and image tag. The
 ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` and `functional-tests` and to 500 MB in `warnings`
 (`CCACHE_MAXSIZE`).
-`build-ubuntu-1604-low-difficulty` uses the `release` depends entry of `ubuntu.16.04` (the same packages) and a ccache entry of its own.
+`build-low-difficulty` uses the `release` depends entry of `ubuntu.22.04` (the same packages) and a ccache entry of its own.
 Only pushes to `master` save the entries, each one whose key is missing; after the saving jobs, `prune-caches` keeps the newest entry
-per kind, image, entry type and cache version and deletes the others. On a push to `master` the build jobs (`build-ubuntu-1604`,
-`build-ubuntu-1604-low-difficulty`, `build-ubuntu-2204`, `build-windows`, `build-macos`) only look up their keys (`lookup-only`) and
+per kind, image, entry type and cache version and deletes the others. On a push to `master` the build jobs (`build-ubuntu-2204`,
+`build-low-difficulty`, `build-windows`, `build-macos`) only look up their keys (`lookup-only`) and
 build without a restored cache; they save the entries pull request runs restore. On a tag push they start without a cache. The other
 jobs with a cache step restore on every run. The coverage jobs (`coverage-unit`, `coverage-functional-1`, `coverage-functional-2`) and
 the sanitizer jobs (`unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`), every leg included, restore the
 `functional-tests-depends-…` entry (the same image, packages and prefix) and never save one; they build with ccache off, since their
-`-O0` or sanitizer objects never match the cached ones. `warnings` restores the newest `warnings` ccache entry on every run, saves it only
-on a push to `master` when the key is missing, restores the `functional-tests` depends entry and saves none; it uploads no artifact. It
-has an entry of its own.
+`-O0` or sanitizer objects never match the cached ones. `unit-tests` and `warnings` each restore the newest ccache entry of their own kind
+on every run, save it only on a push to `master` when the key is missing, restore the `functional-tests` depends entry and save none;
+`warnings` uploads no artifact.
 `test-image-tag.sh` checks these keys, paths and conditions, that only the build jobs' restores set `lookup-only`, and that
 `prune-caches` runs only on a push to `master`, runs no docker, needs every job that saves a cache and is the one job with
 `actions: write`; planted copies of the workflow, each with one change, must fail their named check. `coverage-functional-1` and `-2`
