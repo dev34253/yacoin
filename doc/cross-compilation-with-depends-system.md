@@ -41,7 +41,7 @@ Build yacoind and yacoin-qt
 make -j 4
 ```
 
-Check the executables with `contrib/devtools/symbol-check.py`: every glibc symbol version they need is 2.35 or older, every gcc runtime library (`libgcc_s`) symbol version 4.3.0 or older, they need no libstdc++ symbols (libstdc++ is linked statically), only the allowed shared libraries, and the system's dynamic loader. The check prints a line `<file>: OK` for each executable that passes and fails otherwise
+Check the executables with `contrib/devtools/symbol-check.py`: every glibc symbol version they need is 2.35 or older, every gcc runtime library (`libgcc_s`) symbol version 4.3.0 or older, they need no libstdc++ symbols (libstdc++ is linked statically), only the allowed shared libraries, and the system's dynamic loader. The check prints a line `<file>: OK` for each executable that passes and fails otherwise:
 ```
 make -C src check-symbols
 ```
