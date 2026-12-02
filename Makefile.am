@@ -275,7 +275,7 @@ cov-functional:
 	nice -n 10 $(COV_CAPTURE) --initial --out functional_baseline.info > functional_baseline.log 2>&1 & pid=$$!; \
 	  trap 'kill $$pid 2>/dev/null' INT TERM HUP; \
 	  status=0; \
-	  test/functional/test_runner.py -j $(FTEST_JOBS) $(FTEST_SELECT) --timeout-factor=$(FTEST_TIMEOUT_FACTOR) $(FTEST_SHARD_OPT) \
+	  test/functional/test_runner.py -j $(FTEST_JOBS) $(FTEST_SELECT) --extended --timeout-factor=$(FTEST_TIMEOUT_FACTOR) $(FTEST_SHARD_OPT) \
 	    --tmpdirprefix=$(abs_builddir)/test/tmp > functional_test.log 2>&1 || status=1; \
 	  echo $$status > functional_test.status; \
 	  wait $$pid || { cat functional_baseline.log >&2; exit 1; }
