@@ -44,9 +44,10 @@ These rules apply to every contributor, human or coding agent.
   (no block changes validity) or a rule change. It carries a replay result
   ([`contrib/replay/README.md`](contrib/replay/README.md#replay-of-a-pull-request)) and merges only with a green `replay` status on its
   reviewed head commit; a rule change also needs the owner's approval.
-- A new or upgraded dependency has its upstream signature or hash checked. Each `depends/` recipe pins the SHA-256 hash of its source, which
-  every download is checked against; [`ci/depends-sources.sh`](ci/depends-sources.sh) checks that every source can still be downloaded over
-  https and that the mirror's copy matches that hash.
+- A new or upgraded dependency has its source checked before its hash is pinned, as [`depends/packages.md`](depends/packages.md) describes:
+  against the upstream signature or published hash, or, where upstream publishes neither, against an independent source. Each `depends/`
+  recipe pins the SHA-256 hash of its source, which every download is checked against; [`ci/depends-sources.sh`](ci/depends-sources.sh)
+  checks that every source can still be downloaded over https and that the mirror's copy matches that hash.
 - Files in this repository describe only the current state: no task ids, no planned work, no history of where files came from. That
   belongs in commit messages.
 - This repository is public: do not describe security findings in commits, pull requests or code comments. Report a vulnerability
