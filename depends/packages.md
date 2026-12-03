@@ -23,6 +23,11 @@ Each package is required to define at least these variables:
     $(package)_sha256_hash:
     The sha256 hash of the upstream file
 
+Before a new or changed hash is pinned, the file is checked against what its upstream project publishes: the project's detached signature of
+the file, verified with a key whose fingerprint the project publishes, or, where the project signs none, the hash it publishes for the file.
+Where the project publishes neither, the file is compared with an independent source instead, such as the hash another project's recipe pins
+for the same file or a distribution's signed source package of the same release.
+
 Every source file must also be on the mirror that `FALLBACK_DOWNLOAD_PATH` names, under the name it gets in `SOURCES_PATH`
 (`$(package)_file_name` and the names in `$(package)_extra_sources`, not `$(package)_download_file`); `ci/depends-sources.sh` checks this.
 The mirror also holds `SHA256SUMS`, the checksums of all its files; the check fetches it first to see that the mirror answers.

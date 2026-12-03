@@ -458,8 +458,8 @@ jobs:
             build/docker-*/fuzz-corpus/config.log
           retention-days: 14
   build-low-difficulty:
-    # The release build of build-ubuntu-2204 (depends, glibc back-compat,
-    # static libstdc++) with --enable-low-difficulty-for-development, which
+    # The release build of build-ubuntu-2204 (depends, static libstdc++, the
+    # symbol check) with --enable-low-difficulty-for-development, which
     # relaxes the mainnet proof-of-work limits for miner end-to-end tests:
     # the build-low-difficulty mode of the image, which then runs all unit
     # test suites of that build, so a test that only passes with the mainnet

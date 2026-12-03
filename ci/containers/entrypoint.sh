@@ -5,8 +5,10 @@
 #   docker run -v <yacoin>:/src [-v <cache>:/cache] [-e JOBS=n] IMAGE [MODE]
 #
 # Modes:
-#   build             release build (default): depends, configure with glibc
-#                     back-compat, make, make install into /src/release-root
+#   build             release build (default): depends, configure, make, the
+#                     symbol check of the programs (make -C src check-symbols;
+#                     a failure stops the mode), make install into
+#                     /src/release-root
 #   build-low-difficulty
 #                     the release build with --enable-low-difficulty-for-development,
 #                     then all unit test suites of its test_bitcoin in parallel
@@ -267,10 +269,9 @@ grep -qx "$SRC" <<< "$safe_dirs" ||
     git config --global --add safe.directory "$SRC"
 
 # The release builds install depends into the tree's usual prefix. The test
-# modes install a no-Qt depends into a prefix of their own, per
-# image, so they never replace the libraries a host build (dev.sh) or another
-# image's build is linked against. (x86_64_linux_prefix is the depends make
-# variable for this host's install prefix.)
+# modes install a no-Qt depends into a prefix of their own, per image, so they
+# never replace the release builds' depends in the tree. (x86_64_linux_prefix
+# is the depends make variable for this host's install prefix.)
 depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
 # depends keeps one cached tarball per package and deletes the others when it
 # caches a new one, so the release and test builds get separate cache dirs.
@@ -337,10 +338,13 @@ export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
 
 if (( release )); then
     echo "== Building yacoin =="
-    flags=(--enable-glibc-back-compat --enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/)
+    flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/)
     [[ "$MODE" != build-low-difficulty ]] || flags+=(--enable-low-difficulty-for-development)
     ./configure "${flags[@]}"
     make -j"$JOBS"
+    # contrib/devtools/symbol-check.py on every program; it prints its own
+    # heading.
+    make -C src check-symbols
     make install DESTDIR="$SRC/release-root"
     if [[ "$MODE" == build-low-difficulty ]]; then
         # The unit tests also have to pass with the low-difficulty

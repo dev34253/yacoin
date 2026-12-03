@@ -72,7 +72,9 @@
 #           Dockerfile, no other line and no .sources file), the modes
 #           that run tests stop early on a tree without the scripts,
 #           targets and files they need, the Linux release build modes
-#           (build, build-low-difficulty), the sanitizer modes
+#           (build, build-low-difficulty; without --enable-glibc-back-compat,
+#           and they run "make -C src check-symbols" after make and before
+#           make install and fail when it fails), the sanitizer modes
 #           (unit-tests-asan, unit-tests-tsan, functional-tests-asan) and the
 #           coverage modes (cov-unit, cov-functional; 22.04 image) configure
 #           with their flags (unit-tests-asan also with SANITIZE=address and
@@ -1310,12 +1312,36 @@ step_smoke() {
             want_low=0 has_low=0
             [[ $mode != build-low-difficulty ]] || want_low=1
             [[ " $args " != *" --enable-low-difficulty-for-development "* ]] || has_low=1
-            if [[ " $args " == *" --enable-glibc-back-compat "* && " $args " == *" LDFLAGS=-static-libstdc++ "* &&
+            if [[ " $args " != *" --enable-glibc-back-compat "* && " $args " == *" --enable-reduce-exports "* &&
+                  " $args " == *" LDFLAGS=-static-libstdc++ "* && " $args " == *" --prefix=/ "* &&
                   $want_low == "$has_low" ]]; then
                 pass "smoke: $image: $mode configures with: $args"
             else
                 tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode configure arguments: $args"
             fi
+        done
+        # The release build modes run make, then "make -C src check-symbols",
+        # then make install, and fail when the check fails, before make
+        # install and the tests.
+        local steps
+        for mode in build build-low-difficulty; do
+            make_unit_stub "$stub" "$tag" 0
+            docker run --rm -v "$stub:/src" "$tag" "$mode" > "$work/out.txt" 2>&1 && status=0 || status=$?
+            steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
+            steps=${steps//$'\n'/ }
+            if [[ $status == 0 && "$steps" == "all check-symbols install" ]]; then
+                pass "smoke: $image: $mode runs: $steps"
+            else
+                tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode (exit status $status) runs: $steps"
+            fi
+            make_unit_stub "$stub" "$tag" 0 0 5
+            expect_status 2 "smoke: $image: $mode fails when the symbol check fails" \
+                docker run --rm -v "$stub:/src" "$tag" "$mode"
+            steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
+            steps=${steps//$'\n'/ }
+            [[ "$steps" == "all check-symbols" ]] ||
+                fail "smoke: $image: $mode with a failing symbol check runs: $steps"
+            [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests after a failing symbol check"
         done
         # build-low-difficulty runs every unit test suite of the test_bitcoin
         # it built in the tree, JOBS at a time, logs to its own directory,
@@ -2066,18 +2092,23 @@ make_tests_stub() {
     chmod +x "$d/configure"
 }
 
-# A stub source tree for build-low-difficulty: depends, autogen.sh, configure,
-# make and make install are no-ops, src/test/test_bitcoin exists,
-# contrib/devtools/run-unit-suites.sh records its arguments in
+# A stub source tree for the release build modes (build,
+# build-low-difficulty): depends and autogen.sh are no-ops, configure records
+# its arguments in /src/configure-args, make, "make -C src check-symbols" and
+# make install append "all", "check-symbols" and "install" to /src/steps (the
+# check then exits with <symbols status>, default 0), src/test/test_bitcoin
+# exists, contrib/devtools/run-unit-suites.sh records its arguments in
 # /src/suites-args and exits with <status>, and
 # test/functional/test_runner.py records its arguments in /src/runner-args
 # and exits with <runner status> (default 0).
-# make_unit_stub <dir> <tag> <status> [runner status]
+# make_unit_stub <dir> <tag> <status> [runner status] [symbols status]
 make_unit_stub() {
     local d="$1" tag="$2"
     make_configure_stub "$d" "$tag"
     # shellcheck disable=SC2016 # expanded by the stub
-    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'printf "all:\ninstall:\n" > Makefile' > "$d/configure"
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' \
+        'printf "all:\n\t@echo all >> /src/steps\ninstall:\n\t@echo install >> /src/steps\n" > Makefile' \
+        'printf "check-symbols:\n\t@echo check-symbols >> /src/steps\n\t@exit '"${5:-0}"'\n" > src/Makefile' > "$d/configure"
     mkdir -p "$d/src/test"
     printf '#!/bin/sh\nexit 1\n' > "$d/src/test/test_bitcoin"
     # shellcheck disable=SC2016 # expanded by the stub
