@@ -456,6 +456,120 @@ BOOST_AUTO_TEST_CASE(util_IsHexNumber)
 
 }
 
+static void CheckSplit(const std::string& str, const std::string& separators, const std::vector<std::string>& expected)
+{
+    const std::vector<std::string> tokens = SplitString(str, separators);
+    BOOST_CHECK_EQUAL_COLLECTIONS(tokens.begin(), tokens.end(), expected.begin(), expected.end());
+}
+
+BOOST_AUTO_TEST_CASE(util_SplitString)
+{
+    CheckSplit("", ",", {""});
+    CheckSplit("abc", ",", {"abc"});
+    CheckSplit(",a", ",", {"", "a"});
+    CheckSplit("a,", ",", {"a", ""});
+    CheckSplit("a::b", ":", {"a", "", "b"});
+    CheckSplit("u:s$h", ":$", {"u", "s", "h"});
+    CheckSplit("u:s$$h", ":$", {"u", "s", "", "h"});
+    CheckSplit(":$:", ":$", {"", "", "", ""});
+    CheckSplit("a b\tc\n\nd", " \t\n", {"a", "b", "c", "", "d"});
+    CheckSplit("a,b", "", {"a,b"});
+}
+
+BOOST_AUTO_TEST_CASE(util_TrimString)
+{
+    BOOST_CHECK_EQUAL(TrimString(""), "");
+    for (const char c : {' ', '\t', '\n', '\v', '\f', '\r'}) {
+        const std::string space(1, c);
+        BOOST_CHECK_EQUAL(TrimString(space), "");
+        BOOST_CHECK_EQUAL(TrimString(space + "x" + space), "x");
+    }
+    BOOST_CHECK_EQUAL(TrimString(" \t\n\v\f\r"), "");
+    BOOST_CHECK_EQUAL(TrimString(" \t a b\t\nc \r\n"), "a b\t\nc");
+    BOOST_CHECK_EQUAL(TrimString("abc"), "abc");
+    BOOST_CHECK_EQUAL(TrimString("\xa0" "x" "\xa0"), "\xa0" "x" "\xa0");
+    BOOST_CHECK_EQUAL(TrimString(" \xff "), "\xff");
+}
+
+BOOST_AUTO_TEST_CASE(util_ToLower_ToUpper_IsDigit)
+{
+    BOOST_CHECK_EQUAL(ToLower("YaCoin AZaz"), "yacoin azaz");
+    BOOST_CHECK_EQUAL(ToUpper("YaCoin AZaz"), "YACOIN AZAZ");
+    BOOST_CHECK_EQUAL(ToLower("0123456789 @[`{-_:/"), "0123456789 @[`{-_:/");
+    BOOST_CHECK_EQUAL(ToUpper("0123456789 @[`{-_:/"), "0123456789 @[`{-_:/");
+    BOOST_CHECK_EQUAL(ToLower("\xc4\xe4\xff"), "\xc4\xe4\xff");
+    BOOST_CHECK_EQUAL(ToUpper("\xc4\xe4\xff"), "\xc4\xe4\xff");
+    BOOST_CHECK_EQUAL(ToLower(""), "");
+    BOOST_CHECK_EQUAL(ToUpper(""), "");
+
+    for (char c = '0'; c <= '9'; ++c) {
+        BOOST_CHECK(IsDigit(c));
+    }
+    for (const char c : {'/', ':', 'a', 'A', ' ', '\0', '\xb2'}) {
+        BOOST_CHECK(!IsDigit(c));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(util_StartsWith_EndsWith)
+{
+    BOOST_CHECK(StartsWith("abc", ""));
+    BOOST_CHECK(StartsWith("", ""));
+    BOOST_CHECK(EndsWith("abc", ""));
+    BOOST_CHECK(EndsWith("", ""));
+    BOOST_CHECK(!StartsWith("ab", "abc"));
+    BOOST_CHECK(!EndsWith("bc", "abc"));
+    BOOST_CHECK(StartsWith("abc", "abc"));
+    BOOST_CHECK(EndsWith("abc", "abc"));
+    BOOST_CHECK(StartsWith("abc", "ab"));
+    BOOST_CHECK(EndsWith("abc", "bc"));
+    BOOST_CHECK(!StartsWith("abc", "b"));
+    BOOST_CHECK(!EndsWith("abc", "b"));
+    BOOST_CHECK(!StartsWith("abc", "ABC"));
+    BOOST_CHECK(StartsWith("[]", "["));
+    BOOST_CHECK(EndsWith("[]", "]"));
+
+    BOOST_CHECK(StartsWithCaseInsensitive("YaCoin:x", "yacoin:"));
+    BOOST_CHECK(StartsWithCaseInsensitive("yacoin:x", "YACOIN:"));
+    BOOST_CHECK(StartsWithCaseInsensitive("yacoin:", "yacoin:"));
+    BOOST_CHECK(StartsWithCaseInsensitive("x", ""));
+    BOOST_CHECK(!StartsWithCaseInsensitive("YaCoin", "yacoin:"));
+    BOOST_CHECK(!StartsWithCaseInsensitive("bitcoin:x", "yacoin:"));
+    BOOST_CHECK(!StartsWithCaseInsensitive("@[", "`{"));
+    BOOST_CHECK(StartsWithCaseInsensitive("\xc4x", "\xc4"));
+    BOOST_CHECK(!StartsWithCaseInsensitive("\xe4x", "\xc4"));
+}
+
+static std::string ReplacedAll(std::string str, const std::string& search, const std::string& substitute)
+{
+    ReplaceAll(str, search, substitute);
+    return str;
+}
+
+static std::string ReplacedFirst(std::string str, const std::string& search, const std::string& substitute)
+{
+    ReplaceFirst(str, search, substitute);
+    return str;
+}
+
+BOOST_AUTO_TEST_CASE(util_ReplaceAll_ReplaceFirst)
+{
+    BOOST_CHECK_EQUAL(ReplacedAll("abc", "x", "y"), "abc");
+    BOOST_CHECK_EQUAL(ReplacedAll("aaa", "aa", "b"), "ba");
+    BOOST_CHECK_EQUAL(ReplacedAll("a\"b\"", "\"", "\\\""), "a\\\"b\\\"");
+    BOOST_CHECK_EQUAL(ReplacedAll("%s %s", "%s", "x%sx"), "x%sx x%sx");
+    BOOST_CHECK_EQUAL(ReplacedAll("", "a", "b"), "");
+    BOOST_CHECK_EQUAL(ReplacedAll("abc", "", "x"), "abc");
+    BOOST_CHECK_EQUAL(ReplacedAll("abc", "abc", ""), "");
+
+    BOOST_CHECK_EQUAL(ReplacedFirst("OP_ADD OP_ADD", "OP_", ""), "ADD OP_ADD");
+    BOOST_CHECK_EQUAL(ReplacedFirst("x OP_ADD", "OP_", ""), "x ADD");
+    BOOST_CHECK_EQUAL(ReplacedFirst("aaa", "aa", "b"), "ba");
+    BOOST_CHECK_EQUAL(ReplacedFirst("aXa", "a", "aa"), "aaXa");
+    BOOST_CHECK_EQUAL(ReplacedFirst("abc", "x", "y"), "abc");
+    BOOST_CHECK_EQUAL(ReplacedFirst("", "a", "b"), "");
+    BOOST_CHECK_EQUAL(ReplacedFirst("abc", "", "x"), "abc");
+}
+
 BOOST_AUTO_TEST_CASE(util_seed_insecure_rand)
 {
     SeedInsecureRand(true);

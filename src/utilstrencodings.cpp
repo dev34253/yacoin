@@ -8,6 +8,7 @@
 
 #include "tinyformat.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <errno.h>
@@ -726,3 +727,71 @@ bool ParseFixedPoint(const std::string &val, int decimals, int64_t *amount_out)
     return true;
 }
 
+namespace {
+const char* const ASCII_WHITESPACE = " \f\n\r\t\v";
+char ToLowerASCII(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+char ToUpperASCII(char c) { return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c; }
+} // namespace
+
+std::vector<std::string> SplitString(const std::string& str, const std::string& separators)
+{
+    std::vector<std::string> tokens;
+    std::string::size_type start = 0, pos;
+    while ((pos = str.find_first_of(separators, start)) != std::string::npos) {
+        tokens.push_back(str.substr(start, pos - start));
+        start = pos + 1;
+    }
+    tokens.push_back(str.substr(start));
+    return tokens;
+}
+
+std::string TrimString(const std::string& str)
+{
+    const std::string::size_type front = str.find_first_not_of(ASCII_WHITESPACE);
+    if (front == std::string::npos) return std::string();
+    return str.substr(front, str.find_last_not_of(ASCII_WHITESPACE) - front + 1);
+}
+
+std::string ToLower(const std::string& str)
+{
+    std::string result(str);
+    std::transform(result.begin(), result.end(), result.begin(), ToLowerASCII);
+    return result;
+}
+
+std::string ToUpper(const std::string& str)
+{
+    std::string result(str);
+    std::transform(result.begin(), result.end(), result.begin(), ToUpperASCII);
+    return result;
+}
+
+bool StartsWith(const std::string& str, const std::string& prefix)
+{
+    return str.size() >= prefix.size() && str.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool EndsWith(const std::string& str, const std::string& suffix)
+{
+    return str.size() >= suffix.size() && str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool StartsWithCaseInsensitive(const std::string& str, const std::string& prefix)
+{
+    return str.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), str.begin(),
+                                                     [](char a, char b) { return ToLowerASCII(a) == ToLowerASCII(b); });
+}
+
+void ReplaceAll(std::string& in_out, const std::string& search, const std::string& substitute)
+{
+    if (search.empty()) return;
+    for (std::string::size_type pos = 0; (pos = in_out.find(search, pos)) != std::string::npos; pos += substitute.size()) {
+        in_out.replace(pos, search.size(), substitute);
+    }
+}
+
+void ReplaceFirst(std::string& in_out, const std::string& search, const std::string& substitute)
+{
+    const std::string::size_type pos = in_out.find(search);
+    if (!search.empty() && pos != std::string::npos) in_out.replace(pos, search.size(), substitute);
+}
