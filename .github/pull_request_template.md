@@ -21,7 +21,7 @@ Task: `<id>`
 - Replay (consensus-critical only): <!-- mode (full / full in two parts / snapshot), replayed commit, result (identical, or first
   differing height and check), `replay` status; or "n/a" -->
 - `known_failure` markers removed: <!-- list or "none" -->
-- New or upgraded dependency: no / yes (upstream signature or hash checked)
+- New or upgraded dependency: no / yes (source checked as `depends/packages.md` describes)
 - Removes a user-visible feature, option or RPC: no / yes (decision record and release note linked)
 - Documents in the planning repository that this change makes wrong: none / updated in the same task (list them)
 - Owner approval needed: yes / no

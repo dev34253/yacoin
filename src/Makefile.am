@@ -491,9 +491,13 @@ clean-local:
 	  $(CPPFLAGS) $(AM_CXXFLAGS) $(QT_INCLUDES) $(AM_CXXFLAGS) $(PIE_FLAGS) $(CXXFLAGS) -c -o $@ $<
 
 check-symbols: $(bin_PROGRAMS)
-if GLIBC_BACK_COMPAT
-	@echo "Checking glibc back compat..."
-	$(AM_V_at) READELF=$(READELF) CPPFILT=$(CPPFILT) $(top_srcdir)/contrib/devtools/symbol-check.py < $(bin_PROGRAMS)
+if TARGET_LINUX
+	$(AM_V_at) set -- $(bin_PROGRAMS); if test $$# -gt 0; then \
+	  echo "Checking the symbol versions and libraries of the programs..."; \
+	  READELF="$(READELF)" CPPFILT="$(CPPFILT)" $(PYTHON) $(top_srcdir)/contrib/devtools/symbol-check.py "$$@"; \
+	fi
+else
+	@echo "check-symbols checks Linux programs only"
 endif
 
 check-security: $(bin_PROGRAMS)
