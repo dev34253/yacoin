@@ -18,7 +18,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include <boost/algorithm/string.hpp>
 #include <boost/program_options/errors.hpp>
 #include <boost/test/unit_test.hpp>
 
@@ -1249,11 +1248,11 @@ BOOST_FIXTURE_TEST_CASE(util_LogCategories, LogStateSetup)
 
     // Every listed name parses to its own single bit
     std::vector<std::string> names;
-    boost::split(names, list, boost::is_any_of(","));
+    names = SplitString(list, ",");
     BOOST_REQUIRE_EQUAL(names.size(), 21U);
     uint32_t all = 0;
     for (std::string& name : names) {
-        boost::trim(name);
+        name = TrimString(name);
         BOOST_REQUIRE(GetLogCategory(&flag, &name));
         BOOST_CHECK(flag != 0 && (flag & (flag - 1)) == 0);
         BOOST_CHECK((all & flag) == 0);

@@ -14,6 +14,7 @@
 #include "serialize.h"
 #include "sync.h"
 #include "util.h"
+#include "utilstrencodings.h"
 #include "utiltime.h"
 #include "wallet/wallet.h"
 
@@ -30,12 +31,10 @@
 
 #include <boost/version.hpp>
 #include <boost/filesystem.hpp>
-#include <boost/algorithm/string.hpp>
 
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/lexical_cast.hpp>
 #include <boost/variant/get.hpp>
-#include <boost/algorithm/string.hpp>
 
 using namespace boost;
 
@@ -963,7 +962,7 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
            }
 
            std::vector<std::string> vstr;
-           boost::split(vstr, line, boost::is_any_of(" "));
+           vstr = SplitString(line, " ");
            if (vstr.size() < 2)
                continue;
            CBitcoinSecret vchSecret;
@@ -978,17 +977,17 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
            std::string strLabel;
            bool fLabel = true;
            for (unsigned int nStr = 2; nStr < vstr.size(); nStr++) {
-               if (boost::algorithm::starts_with(vstr[nStr], "#"))
+               if (StartsWith(vstr[nStr], "#"))
                    break;
                if (vstr[nStr] == "change=1")
                    fLabel = false;
                if (vstr[nStr] == "reserve=1")
                    fLabel = false;
-               if (boost::algorithm::starts_with(vstr[nStr], "label=")) {
+               if (StartsWith(vstr[nStr], "label=")) {
                    strLabel = DecodeDumpString(vstr[nStr].substr(6));
                    fLabel = true;
                }
-               if (boost::algorithm::starts_with(vstr[nStr], "redeemscript=")) {
+               if (StartsWith(vstr[nStr], "redeemscript=")) {
                    std::vector<unsigned char> innerData = ParseHex(vstr[nStr].substr(13));
                    scriptP2SH.assign(innerData.begin(), innerData.end());
                }

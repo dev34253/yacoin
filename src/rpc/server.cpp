@@ -18,9 +18,6 @@
 
 #include <boost/bind/bind.hpp>
 #include <boost/signals2/signal.hpp>
-#include <boost/algorithm/string/case_conv.hpp> // for to_upper()
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
 
 #include <memory> // for unique_ptr
 #include <unordered_map>
@@ -232,7 +229,7 @@ std::string CRPCTable::help(const std::string& strCommand, const JSONRPCRequest&
                         strRet += "\n";
                     category = pcmd->category;
                     std::string firstLetter = category.substr(0,1);
-                    boost::to_upper(firstLetter);
+                    firstLetter = ToUpper(firstLetter);
                     strRet += "== " + firstLetter + category.substr(1) + " ==\n";
                 }
             }
@@ -510,7 +507,7 @@ static inline JSONRPCRequest transformNamedArguments(const JSONRPCRequest& in, c
     int hole = 0;
     for (const std::string &argNamePattern: argNames) {
         std::vector<std::string> vargNames;
-        boost::algorithm::split(vargNames, argNamePattern, boost::algorithm::is_any_of("|"));
+        vargNames = SplitString(argNamePattern, "|");
         auto fr = argsIn.end();
         for (const std::string & argName : vargNames) {
             fr = argsIn.find(argName);
