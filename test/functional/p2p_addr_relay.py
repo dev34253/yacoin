@@ -29,7 +29,6 @@ local addresses or onion service to advertise) and never dial the addresses they
 -seednode connection is still made).
 """
 
-import os
 import time
 
 from test_framework.messages import (

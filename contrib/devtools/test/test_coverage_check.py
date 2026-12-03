@@ -9,7 +9,6 @@ import io
 import json
 import os
 import tempfile
-import textwrap
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
