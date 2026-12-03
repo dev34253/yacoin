@@ -81,6 +81,7 @@ optional mode as its argument:
 | `build` (default) | Release build: depends, configure (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/`), make, the symbol check (`make -C src check-symbols`: `contrib/devtools/symbol-check.py` on every program; a failure stops the mode), `make install` into `/src/release-root` |
 | `build-low-difficulty` | The release build with `--enable-low-difficulty-for-development` (mainnet proof-of-work limits relaxed, for miner tests), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-low-difficulty/unit-test-logs`), then the functional test scripts listed in `/src/test/functional/regtest-excluded-scripts` on that build, `FTEST_JOBS` (default 4) in parallel (`test_runner.py --include-file`; data and logs in `/src/build/docker-<image>/build-low-difficulty/test/tmp`); a listed name that is not a script of the runner fails the mode |
 | `unit-tests` | Builds `test_bitcoin` and `bench_yacoin` (`--enable-bench`, mainnet consensus), runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`), then prints the CPU model and runs every benchmark once in a short mode (`bench_yacoin -time=0.01`); a failed benchmark fails the mode. See `doc/benchmarking.md` |
+| `no-wallet` | `unit-tests` with `--disable-wallet`, also building `yacoind` and `yacoin-cli`; then prints the `-version` line and the option groups of `-help`, and runs `feature_help.py` and `rpc_help.py` on this build (`test_runner.py --chain=regtest`); a missing binary or a failed script fails the mode |
 | `unit-tests-asan` | `unit-tests` under AddressSanitizer, LeakSanitizer and UBSan, with the sanitizer flags of `dev.sh`'s `asan` variant (`-fsanitize=address,undefined -fno-sanitize-recover=undefined`, `--with-asm=no`, mainnet consensus) and `-g1` instead of `-g`: `-g1` keeps symbolized stack traces with file and line; the generated code is the same as with `-g` (objects compared after `objcopy --strip-debug`). `SANITIZE=address` builds with AddressSanitizer and LeakSanitizer only, `SANITIZE=undefined` with UBSan only (`-fsanitize=undefined -fno-sanitize-recover=undefined`); unset, with both; any other value stops the mode before the build. The suites run with `ASAN_OPTIONS=detect_leaks=1`, `LSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/lsan` and `UBSAN_OPTIONS=print_stacktrace=1`, so any report that is not suppressed fails its suite and the mode. The test cases listed in `/src/test/sanitizer_suppressions/asan-excluded-cases` are left out of every suite (`run-unit-suites.sh --exclude-cases`), as by `./dev.sh asan`, whatever `SANITIZE` says. Ubuntu 22.04 image only; the others refuse it |
 | `unit-tests-tsan` | `unit-tests` under ThreadSanitizer (`-fsanitize=thread -fno-omit-frame-pointer`, mainnet consensus); the suites run with `TSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/tsan:halt_on_error=0:second_deadlock_stack=1` and address randomisation off (`setarch -R`), so any report that is not suppressed fails its suite and the mode. Needs `docker run --security-opt seccomp=unconfined`, see below. Ubuntu 22.04 image only; the others refuse it |
 | `fuzz-corpus` | Builds the libFuzzer binary `src/test/fuzz/fuzz` with clang 14 (`--enable-fuzz --with-asm=no`, mainnet consensus) under AddressSanitizer, LeakSanitizer and UBSan (the sanitizer flags of `unit-tests-asan`, and `-no-pie`: clang 14's AddressSanitizer runtime fails at random at start in a position-independent executable on current kernels), then runs every input of `/src/test/fuzz/corpus/<target>/` once through its target (`contrib/devtools/run-fuzz-corpus.py`, logs in `/src/build/docker-<image>/fuzz-corpus/fuzz-corpus-logs`) with `ASAN_OPTIONS=detect_leaks=1` and `UBSAN_OPTIONS=print_stacktrace=1`; any report fails the mode. It never fuzzes; see `doc/fuzzing.md`. Ubuntu 22.04 image only; the others refuse it |
@@ -200,7 +201,7 @@ the archives and the Ubuntu 22.04 base image. It prints both versions, and befor
 expected result: an archive with another SHA-256, a shellcheck warning and a note, workflow errors, and a `grep -q` at the end of a pipe
 in copies of `dev.sh` and `run-unit-suites.sh`.
 
-The lint runs right after the checkout in `unit-tests`, a short job that runs on every pull request commit and push.
+The lint runs right after the checkout in `unit-tests`, a job that runs on every pull request commit and push.
 
 ## GitHub Actions
 
@@ -242,7 +243,7 @@ The unit tests run in four jobs of the Ubuntu 22.04 image, each running the mode
 `unit-tests-asan` and `unit-tests-tsan` on the mainnet build, under AddressSanitizer, LeakSanitizer and UBSan and under
 ThreadSanitizer. `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
 AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `test_bitcoin` with its sanitizer only and runs every
-suite. Both legs read the same left-out lists. Each job uploads its unit test logs when it fails (`unit-test-logs`,
+suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step. Each job uploads its unit test logs when it fails (`unit-test-logs`, with the logs of the `no-wallet` step's functional test scripts,
 `unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, kept 14 days).
 
 The functional tests run in two jobs on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
@@ -277,8 +278,8 @@ a depends entry per depends kind and image (the low-difficulty job shares the 22
 sources, keyed `<kind>-depends-<image>-<tag hash>-<depends hash>` (the content hash in the image tag and a hash of the depends definitions,
 `depends/packages/*.mk`, `patches/`, `Makefile`, `funcs.mk`, `hosts/*.mk` and `builders/*.mk`), and is restored by that exact key only.
 The ccache entry is keyed `<kind>-ccache-<image>-<tag hash>-<commit>`; a restoring run takes the newest entry of its kind and image tag. The
-ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` and `functional-tests` and to 500 MB in `warnings`
-(`CCACHE_MAXSIZE`).
+ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` (both its modes together) and `functional-tests` and to 500 MB in
+`warnings` (`CCACHE_MAXSIZE`).
 `build-low-difficulty` uses the `release` depends entry of `ubuntu.22.04` (the same packages) and a ccache entry of its own.
 Only pushes to `master` save the entries, each one whose key is missing; after the saving jobs, `prune-caches` keeps the newest entry
 per kind, image, entry type and cache version and deletes the others. On a push to `master` the build jobs (`build-ubuntu-2204`,

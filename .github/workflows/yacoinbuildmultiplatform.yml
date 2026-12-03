@@ -182,13 +182,15 @@ jobs:
     # The lint of the CI scripts and workflows (check.sh lint), then the
     # mainnet consensus build of test_bitcoin and bench_yacoin, every unit
     # test suite in parallel, then every benchmark once in a short mode
-    # (unit-tests mode of the yacoin-build image). Restores the
+    # (unit-tests mode of the yacoin-build image), then the same for the
+    # build without the wallet, with feature_help.py and rpc_help.py on it
+    # (no-wallet mode; one ccache entry holds both builds). Restores the
     # functional-tests job's depends entry (same image, same no-Qt packages
     # and prefix) and saves none; keeps the ccache in /cache between runs, in
     # a ccache entry of its own, which only master pushes save, so PR runs
     # can't evict it.
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       IMAGE: ubuntu.22.04
     steps:
@@ -239,12 +241,22 @@ jobs:
           docker run --rm --init --name unit-tests -v "$GITHUB_WORKSPACE":/src -v "$UNIT_CACHE":/cache \
             -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=1G \
             "$IMAGE_TAG" unit-tests
-      - name: stop the container and make the cache readable for saving
+      - name: build without the wallet and run its unit tests and two functional test scripts
+        timeout-minutes: 30
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          docker run --rm --init --name no-wallet -v "$GITHUB_WORKSPACE":/src -v "$UNIT_CACHE":/cache \
+            -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=1G \
+            "$IMAGE_TAG" no-wallet
+      - name: stop the container and make the cache readable for saving and the logs for uploading
         if: always()
         run: |
           # A step timeout may kill docker run without stopping the container.
-          docker rm -f unit-tests 2>/dev/null || true
+          docker rm -f unit-tests no-wallet 2>/dev/null || true
+          # The nodes write their datadirs with umask 077 as root.
           sudo chown -R "$(id -u):$(id -g)" "$UNIT_CACHE"
+          if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.ccache.outputs.cache-hit != 'true' }}
         with:
@@ -257,6 +269,10 @@ jobs:
           path: |
             build/docker-*/unit-tests/unit-test-logs/
             build/docker-*/unit-tests/config.log
+            build/docker-*/no-wallet/unit-test-logs/
+            build/docker-*/no-wallet/config.log
+            build/docker-*/no-wallet/test/tmp/test_runner_*/**/*.log
+            build/docker-*/no-wallet/test/tmp/test_runner_*/**/std*/*
           retention-days: 14
   unit-tests-asan:
     # Every unit test suite under AddressSanitizer with LeakSanitizer and

@@ -100,3 +100,7 @@ Unreleased
 - 32-bit builds (i686 Linux, 32-bit Windows, 32-bit ARM and other 32-bit hosts) are no longer supported.
   `configure` stops at once for 32-bit host triplets such as `i686-pc-linux-gnu`, `i686-w64-mingw32`,
   `arm-linux-gnueabihf` and `mipsel-linux-gnu`, and for a C++ compiler that builds 32-bit code.
+- A build configured with `--disable-wallet` compiles and links `yacoind`, `yacoin-cli`, `test_bitcoin` and, with
+  `--enable-bench`, `bench_yacoin`; it still needs the Berkeley DB headers. Such a build has no wallet options, and the
+  RPCs whose code calls the wallet are not compiled in it: the wallet's RPCs, `getwork`, `issue`, `transfer`,
+  `transferfromaddress`, `reissue` and `listmytokens`. Mining with `-gen` or `setgenerate` needs a build with the wallet.

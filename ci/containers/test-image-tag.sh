@@ -15,9 +15,11 @@
 #     ccache config to the entrypoints;
 #   - only the docker runs of the unit-tests-tsan mode turn Docker's seccomp
 #     filter off (the mode needs it, see entrypoint.sh), and they do;
+#   - every job that runs docker has exactly one image step, and no other job
+#     has one;
 #   - the sanitizer jobs run their modes (unit-tests-asan, unit-tests-tsan,
 #     fuzz-corpus, functional-tests-asan), with ccache off; the warnings job
-#     runs its mode with ccache on;
+#     runs its mode with ccache on; a job runs the no-wallet mode;
 #   - unit-tests-asan runs one leg per sanitizer (SANITIZE),
 #     functional-tests-asan and the coverage-functional-<n> jobs one shard
 #     each (FTEST_SHARD), and coverage-report merges every shard;
@@ -234,7 +236,7 @@ done
 # The sanitizer jobs run their modes.
 wf="$ROOT/.github/workflows/yacoinbuildmultiplatform.yml"
 joined=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$wf")
-for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan warnings; do
+for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan warnings no-wallet; do
     check "${wf#"$ROOT"/}: a docker run of the $mode mode" \
         grep -qE '^[[:space:]]*docker run .*"\$IMAGE_TAG"[[:space:]]+'"$mode"'[[:space:]]*$' <<< "$joined"
 done
@@ -800,6 +802,18 @@ tag_test_steps() {
 echo "== the workflow's jobs and all-jobs-passed =="
 aggregate_checks "$wf"
 
+# image_step_checks <workflow>: each job that runs docker, or has an image
+# step, has exactly one image step and runs docker.
+image_step_checks() {
+    local job runs steps
+    while IFS=$'\t' read -r job runs steps; do
+        check "$job: one image step, and it runs docker" \
+            test "$steps:$(( runs > 0 ))" = 1:1
+    done < <(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { j = $1; sub(/:$/, "", j); order[++n] = j; next }
+                  on && /^[[:space:]]*docker run / { r[j]++ } on && /uses: \.\/\.github\/actions\/yacoin-build-image/ { s[j]++ }
+                  END { for (i = 1; i <= n; i++) if (r[order[i]] + s[order[i]]) print order[i] "\t" r[order[i]] + 0 "\t" s[order[i]] + 0 }' "$1")
+}
+
 # plant <check> <job> <sed script>: a copy of the workflow with the script
 # applied to one job's lines must fail <check>.
 plant() {
@@ -810,9 +824,13 @@ plant() {
     if [[ -z "$range" ]]; then fail "planted ($want): the workflow has no job $job"; return; fi
     sed -e "$range{" -e "$script" -e "}" "$wf" > "$copy"
     if cmp -s "$wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
-    out=$(cache_checks "$copy"; aggregate_checks "$copy") || true
+    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy") || true
     check "planted copy of $job fails: $want" grep -qxF "FAIL  $want" <<< "$out"
 }
+plant "unit-tests: one image step, and it runs docker" unit-tests \
+    's|^        uses: ./.github/actions/yacoin-build-image$|&\n      - name: image again\n        uses: ./.github/actions/yacoin-build-image|'
+plant "build-windows: one image step, and it runs docker" build-windows "/uses: .\/.github\/actions\/yacoin-build-image/d"
+plant "build-macos: one image step, and it runs docker" build-macos "/^[[:space:]]*docker run /d"
 plant "build-windows: the cache save runs only on a push to master" build-windows \
     "/steps\.ccache\.outputs\.cache-hit/s/ && github\.event_name == 'push' && [^&]* && / \&\& /"
 plant "unit-tests: the cache save runs only on a push to master" unit-tests \
@@ -898,11 +916,7 @@ jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END {
 check "${wf#"$ROOT"/}: 17 jobs ($jobs)" test "$jobs" = 17
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
-for wf in "$ROOT"/.github/workflows/*.yml; do
-    jobs=$(grep -cE '^[[:space:]]*docker run ' "$wf" || true)
-    steps=$(grep -c 'uses: ./.github/actions/yacoin-build-image' "$wf" || true)
-    check "${wf#"$ROOT"/}: one image step per job that runs docker ($steps for $jobs)" test "$jobs" = "$steps"
-done
+for wf in "$ROOT"/.github/workflows/*.yml; do image_step_checks "$wf"; done
 
 echo "== ${#failures[@]} failure(s) =="
 if (( ${#failures[@]} )); then printf '  %s\n' "${failures[@]}"; exit 1; fi
