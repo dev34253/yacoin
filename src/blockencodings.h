@@ -3,8 +3,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef YACOIN_BLOCK_ENCODINGS_H
-#define YACOIN_BLOCK_ENCODINGS_H
+#ifndef YACOIN_BLOCKENCODINGS_H
+#define YACOIN_BLOCKENCODINGS_H
 
 #include "primitives/block.h"
 #include "serialize.h"
