@@ -25,7 +25,7 @@ checkout, which all checkouts and worktrees of the repository share (see [Shared
 | `depends/<key>/x86_64-pc-linux-gnu/` | Built dependencies (the install prefix; shared by all variants) |
 | `depends/<key>/built/`, `depends/<key>/work/` | depends' package cache and work area |
 | `container/<key>/` | The cache of `./dev.sh container` (depends packages, depends sources and ccache, per image), one per set of depends inputs |
-| `lint/` | The release archives of shellcheck and actionlint that `ci/containers/check.sh --steps lint` uses |
+| `lint/` | The release archives of shellcheck, actionlint and ruff that `ci/containers/check.sh --steps lint` uses |
 
 ## One-time setup
 
@@ -136,11 +136,13 @@ Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image:
 - `ci/containers/README.md` describes the images, how CI builds and publishes them, the image checks (`check.sh`) and the comparison
   with the images CI uses (`parity.sh`).
 - Lint: `ci/containers/check.sh --steps lint` checks the CI and developer shell scripts (`dev.sh` among them) with `bash -n`,
-  shellcheck 0.11.0 at `--severity=warning` and the pipe check, and the workflows with actionlint 1.7.12. The tools run in the pinned
-  Ubuntu 22.04 base, so local and CI runs use the same versions; the archives are checked against pinned SHA-256 hashes before use. It
-  needs Docker and curl; the first run downloads the archives and the Ubuntu 22.04 base image. The lint runs right after the checkout in
+  shellcheck 0.11.0 at `--severity=warning` and the pipe check, the workflows with actionlint 1.7.12, the include guards, `using
+  namespace` and Boost includes of `src/` with `contrib/devtools/lint-tree.py`, and the Python files of `test/functional/` and
+  `contrib/` with ruff 0.17.5. The tools run in the pinned Ubuntu 22.04 base, so local and CI runs use the same versions; the archives
+  are checked against pinned SHA-256 hashes before use. It needs Docker, curl, git and Python 3.10 or newer; the first run downloads
+  the archives and the Ubuntu 22.04 base image. The lint runs right after the checkout in
   `unit-tests`, a short job that runs on every pull request commit and push. The scripts and checks are listed in
-  `ci/containers/README.md` (Lint).
+  `ci/containers/README.md` (Lint), with the allow file and how to lower the recorded Boost value.
 
 ## Build variants
 
