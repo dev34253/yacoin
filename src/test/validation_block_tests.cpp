@@ -258,6 +258,17 @@ public:
     BrokenPos& operator=(const BrokenPos&) = delete;
 };
 
+/** Records the number of slots of the mempool's NotifyEntryRemoved signal at each BlockConnected */
+struct SlotCountAtBlockConnected : public CValidationInterface {
+    std::vector<size_t> counts;
+    SlotCountAtBlockConnected() { RegisterValidationInterface(this); }
+    ~SlotCountAtBlockConnected() { UnregisterValidationInterface(this); }
+    void BlockConnected(const std::shared_ptr<const CBlock>&, const CBlockIndex*, const std::vector<CTransactionRef>&) override
+    {
+        counts.push_back(mempool.NotifyEntryRemoved.num_slots());
+    }
+};
+
 /** Restores the reissue maps of the token layer when it goes out of scope */
 struct ReissueMapsGuard {
     const std::map<uint256, std::string> savedTx = mapReissuedTx;
@@ -1034,6 +1045,45 @@ BOOST_AUTO_TEST_CASE(activate_best_chain_shutdown_requested)
     BOOST_CHECK(Submit(BuildBlock({})));
     BOOST_CHECK(ShutdownRequested());
     BOOST_CHECK_EQUAL(Tip()->nHeight, pindexStart->nHeight + 3);
+}
+
+/* In each pass of its loop, ActivateBestChain connects a ConnectTrace to the mempool's NotifyEntryRemoved
+ * signal and disconnects it when the pass ends, after the BlockConnected notifications. The disconnect finds
+ * its slot by comparing the bound function object, so both must bind the same member, object and placeholders. */
+BOOST_AUTO_TEST_CASE(activate_best_chain_keeps_mempool_signal_slots)
+{
+    const size_t before = mempool.NotifyEntryRemoved.num_slots();
+    const std::vector<size_t> once{before + 1};
+    SlotCountAtBlockConnected listener;
+
+    // One block connected
+    CreateAndProcessBlock({}, scriptPubKey);
+    BOOST_CHECK_EQUAL_COLLECTIONS(listener.counts.begin(), listener.counts.end(), once.begin(), once.end());
+    BOOST_CHECK_EQUAL(mempool.NotifyEntryRemoved.num_slots(), before);
+
+    // Nothing to connect
+    listener.counts.clear();
+    {
+        CValidationState state;
+        BOOST_CHECK(ActivateBestChain(state, Params()));
+    }
+    BOOST_CHECK(listener.counts.empty());
+    BOOST_CHECK_EQUAL(mempool.NotifyEntryRemoved.num_slots(), before);
+
+    // A block that fails while being connected
+    CBlockIndex* pindexStart = Tip();
+    CBlock block = BuildBlock({});
+    block.vtx[0].vout[0].nValue += 1;
+    Solve(block);
+    BOOST_CHECK(!Submit(block));
+    BOOST_CHECK(Tip() == pindexStart);
+    BOOST_CHECK(listener.counts.empty());
+    BOOST_CHECK_EQUAL(mempool.NotifyEntryRemoved.num_slots(), before);
+
+    // A further block connected
+    CreateAndProcessBlock({}, scriptPubKey);
+    BOOST_CHECK_EQUAL_COLLECTIONS(listener.counts.begin(), listener.counts.end(), once.begin(), once.end());
+    BOOST_CHECK_EQUAL(mempool.NotifyEntryRemoved.num_slots(), before);
 }
 
 /* The tip's undo data can't be read: InvalidateBlock fails in DisconnectBlock with the
