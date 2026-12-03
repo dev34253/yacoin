@@ -7,3 +7,4 @@ src/scrypt.h include-guard
 src/tokens/tokendb.h include-guard
 src/tokens/tokens.h include-guard
 src/tokens/tokentypes.h include-guard
+src/nosuchfile.h include-guard
