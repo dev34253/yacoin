@@ -72,6 +72,33 @@ BOOST_AUTO_TEST_CASE(netbase_properties)
 
 }
 
+BOOST_AUTO_TEST_CASE(netbase_parsenetwork)
+{
+    BOOST_CHECK_EQUAL(ParseNetwork("ipv4"), NET_IPV4);
+    BOOST_CHECK_EQUAL(ParseNetwork("IPv4"), NET_IPV4);
+    BOOST_CHECK_EQUAL(ParseNetwork("ipv6"), NET_IPV6);
+    BOOST_CHECK_EQUAL(ParseNetwork("IPV6"), NET_IPV6);
+    BOOST_CHECK_EQUAL(ParseNetwork("tor"), NET_TOR);
+    BOOST_CHECK_EQUAL(ParseNetwork("Tor"), NET_TOR);
+    BOOST_CHECK_EQUAL(ParseNetwork("onion"), NET_TOR);
+    BOOST_CHECK_EQUAL(ParseNetwork("ONION"), NET_TOR);
+    BOOST_CHECK_EQUAL(ParseNetwork(""), NET_UNROUTABLE);
+    BOOST_CHECK_EQUAL(ParseNetwork("ipv5"), NET_UNROUTABLE);
+}
+
+BOOST_AUTO_TEST_CASE(netbase_lookuphost_brackets)
+{
+    CNetAddr bracketed, plain, addr;
+    BOOST_CHECK(LookupHost("[2001:db8::1]", bracketed, false));
+    BOOST_CHECK(LookupHost("2001:db8::1", plain, false));
+    BOOST_CHECK(bracketed == plain);
+    BOOST_CHECK(bracketed.IsIPv6());
+
+    BOOST_CHECK(!LookupHost("[2001:db8::1", addr, false));
+    BOOST_CHECK(!LookupHost("2001:db8::1]", addr, false));
+    BOOST_CHECK(!LookupHost("[]", addr, false));
+}
+
 bool static TestSplitHost(std::string test, std::string host, int port)
 {
     std::string hostOut;

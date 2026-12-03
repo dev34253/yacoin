@@ -14,6 +14,10 @@
   parameter interaction and no Tor control starts.
 - An unparsable -torcontrol: the address error and the failed connection
   attempt are logged; the node still serves RPC and stops cleanly.
+- A local control port that offers the HASHEDPASSWORD and COOKIE methods
+  and refuses the password: with -torpassword holding a double quote, both
+  methods are logged, the password is sent with the double quote escaped,
+  the failed authentication is logged, and the node stops cleanly.
 
 The framework's nodes run without Tor control because a node stopped before
 its Tor control thread has entered its event loop can hang in shutdown. This
@@ -25,6 +29,7 @@ from inside that loop.
 import os
 import re
 import socket
+import threading
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -109,6 +114,26 @@ class TorControlTest(BitcoinTestFramework):
         self.stop_node(0)
         assert "tor: Thread interrupt" in self.debug_log(start)
 
+        self.log.info("Password authentication: the double quote is sent escaped")
+        control = FakeTorControl()
+        try:
+            start = self.log_size()
+            self.start_node(0, [BIND, "-debug=tor", "-torcontrol=127.0.0.1:%d" % control.port, '-torpassword=pass"word'])
+            # Logged from inside the thread's event loop, after the reply to
+            # the authentication command.
+            wait_until(lambda: "tor: Authentication failed" in self.debug_log(start), timeout=30)
+            log = self.debug_log(start)
+            # The methods are logged in the order of a set: check each one.
+            assert "tor: Supported authentication method: HASHEDPASSWORD" in log
+            assert "tor: Supported authentication method: COOKIE" in log
+            assert "tor: Using HASHEDPASSWORD authentication" in log
+            assert_equal(node.getblockcount(), 0)
+            self.stop_node(0)
+            assert "tor: Thread interrupt" in self.debug_log(start)
+        finally:
+            control.close()
+        assert_equal(control.commands, ['PROTOCOLINFO 1', 'AUTHENTICATE "pass\\"word"'])
+
     def debug_log(self, start=0):
         """debug.log from byte offset start on."""
         with open(self.nodes[0].debug_log_path, 'rb') as f:
@@ -121,6 +146,63 @@ class TorControlTest(BitcoinTestFramework):
     def tor_lines(self, log):
         """The Tor control lines: its own and its thread's start and exit."""
         return [l for l in log.splitlines() if re.search(r"(^| )tor: |torcontrol thread", l)]
+
+
+class FakeTorControl:
+    """A Tor control port on 127.0.0.1 for one connection: it answers
+    PROTOCOLINFO with the methods HASHEDPASSWORD and COOKIE, refuses
+    AUTHENTICATE, keeps the connection open and records every command."""
+
+    def __init__(self):
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.listener.settimeout(60)
+        self.port = self.listener.getsockname()[1]
+        self.commands = []
+        self.conn = None
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        try:
+            conn, _ = self.listener.accept()
+        except OSError:
+            return
+        self.conn = conn
+        with conn:
+            buf = b""
+            while True:
+                try:
+                    data = conn.recv(4096)
+                except OSError:
+                    return
+                if not data:
+                    return
+                buf += data
+                while b"\r\n" in buf:
+                    line, buf = buf.split(b"\r\n", 1)
+                    command = line.decode('utf-8')
+                    self.commands.append(command)
+                    if command.startswith("PROTOCOLINFO"):
+                        conn.sendall(b"250-PROTOCOLINFO 1\r\n250-AUTH METHODS=HASHEDPASSWORD,COOKIE\r\n250 OK\r\n")
+                    elif command.startswith("AUTHENTICATE"):
+                        conn.sendall(b"515 Authentication failed\r\n")
+                    else:
+                        conn.sendall(b"510 Unrecognized command\r\n")
+
+    def close(self):
+        """Stop accepting, shut down a connection that is still open and wait
+        until the thread has ended."""
+        for sock in (self.listener, self.conn):
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        self.listener.close()
+        self.thread.join(timeout=60)
+        assert not self.thread.is_alive()
 
 
 if __name__ == '__main__':

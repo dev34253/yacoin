@@ -104,6 +104,10 @@ BOOST_AUTO_TEST_CASE(stringarg)
     BOOST_CHECK_EQUAL(gArgs.GetArg("-foo", ""), "eleven");
     BOOST_CHECK_EQUAL(gArgs.GetArg("-foo", "eleven"), "eleven");
 
+    // Two spaces between two options
+    ResetArgs("-foo=eleven  -bar=twelve");
+    BOOST_CHECK_EQUAL(gArgs.GetArg("-foo", ""), "eleven");
+    BOOST_CHECK_EQUAL(gArgs.GetArg("-bar", ""), "twelve");
 }
 
 BOOST_AUTO_TEST_CASE(intarg)

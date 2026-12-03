@@ -207,6 +207,16 @@ BOOST_AUTO_TEST_CASE(rpcauth)
     CheckUnauthorized(Post(GETBLOCKCOUNT, "/", "alice"));
 }
 
+BOOST_AUTO_TEST_CASE(rpcauth_value_with_four_fields_is_not_used)
+{
+    // A value with three separators, two of them adjacent, splits into four fields and is not used.
+    std::string value = RPCAuthValue("carol", "a1b2c3", "carol's password");
+    value.insert(value.find('$'), "$");
+    BOOST_REQUIRE(StartServer({"-rpcauth=" + value}));
+
+    CheckUnauthorized(Post(GETBLOCKCOUNT, "/", "carol:carol's password"));
+}
+
 BOOST_AUTO_TEST_CASE(cookie_file_authenticates)
 {
     const fs::path cookiePath = GetDataDir() / "httprpc_tests.cookie";

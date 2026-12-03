@@ -1195,6 +1195,37 @@ BOOST_AUTO_TEST_CASE(script_FindAndDelete)
     BOOST_CHECK(s == expect);
 }
 
+BOOST_AUTO_TEST_CASE(script_ParseScript_words)
+{
+    // Tabs, newlines and several spaces separate words as one space does
+    const CScript single = ParseScript("1 2 ADD 3 EQUAL");
+    BOOST_CHECK(single == CScript() << OP_1 << OP_2 << OP_ADD << OP_3 << OP_EQUAL);
+    BOOST_CHECK(ParseScript("1\t2\nADD   3 \t\n EQUAL") == single);
+    BOOST_CHECK(ParseScript(" \t\n1 2 ADD 3 EQUAL\n\t ") == single);
+    BOOST_CHECK(ParseScript("") == CScript());
+    BOOST_CHECK(ParseScript(" \t\n") == CScript());
+
+    BOOST_CHECK(ParseScript("ADD") == ParseScript("OP_ADD"));
+    BOOST_CHECK(ParseScript("OP_ADD") == CScript() << OP_ADD);
+
+    // Numbers; "-" alone is the number 0
+    BOOST_CHECK(ParseScript("-") == ParseScript("0"));
+    BOOST_CHECK(ParseScript("-") == CScript() << int64_t(0));
+    BOOST_CHECK(ParseScript("-1") == CScript() << OP_1NEGATE);
+    BOOST_CHECK(ParseScript("1000") == CScript() << int64_t(1000));
+
+    // Quoted strings are pushed, 0x words inserted as they are
+    BOOST_CHECK(ParseScript("''") == CScript() << std::vector<unsigned char>());
+    const std::vector<unsigned char> ab{'a', 'b'};
+    BOOST_CHECK(ParseScript("'ab'") == CScript() << ab);
+    const std::vector<unsigned char> raw{0x4c};
+    BOOST_CHECK(ParseScript("0x4c") == CScript(raw.begin(), raw.end()));
+
+    BOOST_CHECK_THROW(ParseScript("0x"), std::runtime_error);
+    // a word that is no opcode
+    BOOST_CHECK_THROW(ParseScript("NOSUCHWORD"), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(script_HasValidOps)
 {
     // Exercise the HasValidOps functionality
