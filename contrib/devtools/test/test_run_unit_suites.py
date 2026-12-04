@@ -5,11 +5,11 @@ The test binary is a fake: a shell script that lists suites for
 and exits with the given status. A run marked "colour" prints its stderr in
 colour unless --color_output=no is given, whatever the environment says. A
 run marked "xml" prints that stderr instead when BOOST_TEST_OUTPUT_FORMAT is
-set, whatever the options say, as Boost 1.64 does. A run with "cases" prints
+set, whatever the options say, as Boost 1.92 does. A run with "cases" prints
 an "Entering test case" line for each of its cases that no
---run_test=!<selector>/<case> option leaves out, as Boost 1.64 applies such
+--run_test=!<selector>/<case> option leaves out, as Boost 1.92 applies such
 disabling filters after the selector; when that leaves none of its cases,
-it prints Boost 1.64's setup error on stderr and exits 200. Every call also
+it prints Boost 1.92's setup error on stderr and exits 200. Every call also
 records the BOOST_TEST_* variables it was started with.
 
 Run: python3 -I -m unittest discover -s contrib/devtools/test
@@ -35,7 +35,7 @@ XML_REPORT = '<TestResult><TestSuite name="Bitcoin Test Suite" result="passed"/>
 ENTERING = "Entering test module \"Bitcoin Test Suite\"\n" \
            "test/x.cpp(10): Entering test suite \"{0}\"\n" \
            "test/x.cpp(12): Entering test case \"{0}_case\"\n"
-# What Boost 1.64 prints on stderr, exiting with 200, when no test case of
+# What Boost 1.92 prints on stderr, exiting with 200, when no test case of
 # the selection is left to run
 SETUP_ERROR = "Test setup error: no test cases matching filter or all test cases were disabled"
 # --list_content of the suites with several cases (the fake prints it on
@@ -258,7 +258,7 @@ class RunUnitSuitesTest(unittest.TestCase):
         self.assertEqual(self.summary(), ["PASS a_tests"])
 
     def test_output_format_in_the_environment_does_not_fail_a_suite(self):
-        # In Boost 1.64 BOOST_TEST_OUTPUT_FORMAT overrides --report_format;
+        # In Boost 1.92 BOOST_TEST_OUTPUT_FORMAT overrides --report_format;
         # the runner starts the binary without it.
         self.write_bin({"a_tests": dict(passing(), xml=XML_REPORT)})
         result = self.run_runner(env={"BOOST_TEST_OUTPUT_FORMAT": "XML"})
