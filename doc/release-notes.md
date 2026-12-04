@@ -62,6 +62,10 @@ Unreleased
   versions are not supported.
 - Windows: the binaries are built for Windows 10 or later (64-bit); earlier Windows versions are not supported.
 - macOS: the binaries need macOS 11 or later; earlier macOS versions are not supported.
+- Linux: `backupwallet` and the GUI's *Backup Wallet* onto an existing file give that file the wallet file's
+  permissions; when that file belongs to another user and the node can write to it but not change its permissions, the
+  backup is written but the call fails. Onto an existing target that is neither a regular file nor a directory (such as
+  `/dev/null` or a named pipe) they fail. A backup into a directory works as before.
 
 ### Build changes
 
@@ -104,3 +108,6 @@ Unreleased
   `--enable-bench`, `bench_yacoin`; it still needs the Berkeley DB headers. Such a build has no wallet options, and the
   RPCs whose code calls the wallet are not compiled in it: the wallet's RPCs, `getwork`, `issue`, `transfer`,
   `transferfromaddress`, `reissue` and `listmytokens`. Mining with `-gen` or `setgenerate` needs a build with the wallet.
+- depends builds Boost 1.92.0 and no Boost.System library (Boost.System is header-only).
+- `configure` needs Boost 1.64.0 or later and stops when it finds no Boost or an older one. With a Boost that ships no
+  `boost_system` library (such as 1.92) it links none; when the library is present it is linked as before.
