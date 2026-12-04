@@ -15,7 +15,6 @@
 """
 
 import json
-import os
 import threading
 
 from test_framework.authproxy import JSONRPCException

@@ -13,7 +13,10 @@ src/data/*
 src/*.exe
 src/yacoin
 src/yacoind
-src/test_yacoin
+src/yacoin-cli
+src/test/test_bitcoin
+src/test/fuzz/fuzz
+src/bench/bench_yacoin
 src/build.h
 .*.swp
 *.*~*

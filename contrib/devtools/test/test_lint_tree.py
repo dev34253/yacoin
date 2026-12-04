@@ -1,0 +1,427 @@
+"""Tests of contrib/devtools/lint-tree.py.
+
+Each test builds a small git work tree in a temporary directory (git runs
+only there) and runs the script's main() on it. The ruff output lines are in
+the format ruff 0.17.5 prints with --output-format concise.
+
+Run: python3 -I -m unittest discover -s contrib/devtools/test
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(os.path.dirname(HERE), "lint-tree.py")
+
+ALLOW = "contrib/devtools/lint-allow.txt"
+ALLOW_HEADER = "# One exception per line: file and rule. An entry whose file does not exist fails the lint step.\n"
+RUFF_CONFIG = 'target-version = "py310"\n\n[lint]\nselect = ["F401", "F821"]\n'
+WIDGET = "src/example/widget.h"
+WIDGET_GUARD = "BITCOIN_EXAMPLE_WIDGET_H"
+WANT_WIDGET = "want BITCOIN_EXAMPLE_WIDGET_H or YACOIN_EXAMPLE_WIDGET_H"
+NOT_NEEDED = "not needed (the rule reports nothing for this file)"
+VENDORED = ("src/leveldb/", "src/secp256k1/", "src/univalue/", "src/crypto/ctaes/", "src/scrypt-jane/")
+
+_module = None
+
+
+def lint():
+    global _module
+    if _module is None:
+        spec = importlib.util.spec_from_file_location("lint_tree", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _module = module
+    return _module
+
+
+def guarded(name, body="", define=None):
+    return "#ifndef %s\n#define %s\n%s#endif // %s\n" % (name, define or name, body, name)
+
+
+def git_env(home):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=home, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+class LintTreeTest(unittest.TestCase):
+    def tree(self, files, allow=(), boost=0, untracked=None, config=RUFF_CONFIG):
+        """A git work tree with files (path: text), the allow file's entries,
+        the recorded Boost value and the ruff configuration; untracked files
+        are written after git add."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        data = {ALLOW: ALLOW_HEADER + "".join(line + "\n" for line in allow),
+                "contrib/devtools/lint-counts.json": json.dumps({"boost-includes": boost}) + "\n"}
+        if config is not None:
+            data["contrib/devtools/lint-ruff.toml"] = config
+        data.update(files)
+        for path, text in data.items():
+            self.write(root, path, text)
+        env = git_env(root)
+        subprocess.run(["git", "-C", root, "init", "-q"], check=True, env=env)
+        subprocess.run(["git", "-C", root, "add", "-A"], check=True, env=env)
+        for path, text in (untracked or {}).items():
+            self.write(root, path, text)
+        return root
+
+    def write(self, root, path, text):
+        full = os.path.join(root, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w", encoding="utf8") as f:
+            f.write(text)
+
+    def run_lint(self, root, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = lint().main(["--root", root] + list(args))
+        return status, out.getvalue().splitlines()
+
+    def check(self, files, **kwargs):
+        return self.run_lint(self.tree(files, **kwargs), "check")
+
+    def fails(self, lines):
+        return [line[5:] for line in lines if line.startswith("FAIL ")]
+
+    def assert_only_fail(self, result, text):
+        status, lines = result
+        self.assertEqual(status, 1, lines)
+        self.assertEqual(self.fails(lines), [text])
+
+    def assert_clean(self, result):
+        status, lines = result
+        self.assertEqual((status, self.fails(lines)), (0, []), lines)
+
+
+class IncludeGuardTest(LintTreeTest):
+    def test_bitcoin_prefix_passes(self):
+        status, lines = self.check({WIDGET: guarded(WIDGET_GUARD)})
+        self.assert_clean((status, lines))
+        self.assertIn("PASS include guards in the path form in 1 headers under src/ (0 in the allow file)", lines)
+
+    def test_yacoin_prefix_passes(self):
+        self.assert_clean(self.check({"src/sample.h": guarded("YACOIN_SAMPLE_H")}))
+
+    def test_define_with_a_value_passes(self):
+        self.assert_clean(self.check({WIDGET: "#ifndef %s\n#define %s 1\n#endif\n" % (WIDGET_GUARD, WIDGET_GUARD)}))
+
+    def test_guard_after_a_cplusplus_check_passes(self):
+        text = "#ifndef __cplusplus\n#error This header needs C++\n#endif\n\n" + guarded(WIDGET_GUARD)
+        self.assert_clean(self.check({WIDGET: text}))
+
+    def test_comments_before_the_guard_pass(self):
+        text = "// Copyright\n/* #ifndef OTHER_H\n   #define OTHER_H */\n" + guarded(WIDGET_GUARD)
+        self.assert_clean(self.check({WIDGET: text}))
+
+    def test_other_characters_of_the_path_become_underscores(self):
+        self.assert_clean(self.check({"src/example/wide-widget.h": guarded("BITCOIN_EXAMPLE_WIDE_WIDGET_H")}))
+
+    def test_wrong_path_part_fails(self):
+        self.assert_only_fail(self.check({WIDGET: guarded("BITCOIN_EXAMPLE_GADGET_H")}),
+                              "%s: include guard BITCOIN_EXAMPLE_GADGET_H, %s" % (WIDGET, WANT_WIDGET))
+
+    def test_other_prefix_fails(self):
+        self.assert_only_fail(self.check({WIDGET: guarded("PROJECT_EXAMPLE_WIDGET_H")}),
+                              "%s: include guard PROJECT_EXAMPLE_WIDGET_H, %s" % (WIDGET, WANT_WIDGET))
+
+    def test_underscores_around_the_name_fail(self):
+        self.assert_only_fail(self.check({WIDGET: guarded("_BITCOIN_EXAMPLE_WIDGET_H_")}),
+                              "%s: include guard _BITCOIN_EXAMPLE_WIDGET_H_, %s" % (WIDGET, WANT_WIDGET))
+
+    def test_missing_guard_fails(self):
+        self.assert_only_fail(self.check({WIDGET: "int f();\n"}), "%s: no include guard, %s" % (WIDGET, WANT_WIDGET))
+
+    def test_ifndef_and_define_of_different_names_fail(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD, define="BITCOIN_EXAMPLE_GADGET_H")}),
+                              "%s: no include guard, %s" % (WIDGET, WANT_WIDGET))
+
+    def test_pragma_once_alone_fails(self):
+        self.assert_only_fail(self.check({WIDGET: "#pragma once\nint f();\n"}),
+                              "%s: no include guard, %s" % (WIDGET, WANT_WIDGET))
+
+    def test_include_before_the_guard_fails(self):
+        self.assert_only_fail(self.check({WIDGET: "#include <string>\n" + guarded(WIDGET_GUARD)}),
+                              "%s: no include guard, %s" % (WIDGET, WANT_WIDGET))
+
+    def test_two_headers_with_one_guard_fail_naming_both(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD), "src/example_widget.h": guarded(WIDGET_GUARD)}),
+                              "include guard %s in more than one header: %s src/example_widget.h" % (WIDGET_GUARD, WIDGET))
+
+    def test_vendored_headers_and_tinyformat_are_skipped(self):
+        files = {d + "example.h": "int f();\n" for d in VENDORED}
+        files["src/tinyformat.h"] = "int g();\n"
+        files[WIDGET] = guarded(WIDGET_GUARD)
+        status, lines = self.check(files)
+        self.assert_clean((status, lines))
+        self.assertIn("PASS include guards in the path form in 1 headers under src/ (0 in the allow file)", lines)
+
+    def test_header_with_an_allow_entry_is_skipped(self):
+        status, lines = self.check({WIDGET: guarded("EXAMPLE_H")}, allow=[WIDGET + " include-guard"])
+        self.assert_clean((status, lines))
+        self.assertIn("PASS include guards in the path form in 1 headers under src/ (1 in the allow file)", lines)
+
+    def test_untracked_header_is_not_checked(self):
+        self.assert_clean(self.check({WIDGET: guarded(WIDGET_GUARD)}, untracked={"src/example/gadget.h": "int f();\n"}))
+
+    def test_tracked_header_missing_from_the_work_tree_fails(self):
+        root = self.tree({WIDGET: guarded(WIDGET_GUARD), "src/example/gadget.h": guarded("BITCOIN_EXAMPLE_GADGET_H")})
+        os.remove(os.path.join(root, "src/example/gadget.h"))
+        self.assert_only_fail(self.run_lint(root, "check"),
+                              "src/example/gadget.h: tracked by git but missing from the work tree")
+
+
+class UsingNamespaceTest(LintTreeTest):
+    def test_in_a_header_fails_with_file_and_line(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD, "\nusing namespace std;\n")}),
+                              "%s:4: using namespace in a header" % WIDGET)
+
+    def test_in_a_cpp_file_passes(self):
+        self.assert_clean(self.check({WIDGET: guarded(WIDGET_GUARD), "src/example/widget.cpp": "using namespace std;\n"}))
+
+    def test_in_comments_and_strings_of_a_header_passes(self):
+        body = ('// using namespace std;\n/* a comment\n   using namespace std;\n*/\n'
+                'const char* s = "using namespace std;";\n')
+        status, lines = self.check({WIDGET: guarded(WIDGET_GUARD, body)})
+        self.assert_clean((status, lines))
+        self.assertIn("PASS no using namespace in 1 headers under src/", lines)
+
+    def test_unclosed_quote_ends_at_the_end_of_its_line(self):
+        text = "#ifndef __cplusplus\n#error This header isn't for C\n#endif\n" + guarded(WIDGET_GUARD, "using namespace std;\n")
+        self.assert_only_fail(self.check({WIDGET: text}), "%s:6: using namespace in a header" % WIDGET)
+
+    def test_header_with_an_allow_entry_is_skipped(self):
+        self.assert_clean(self.check({WIDGET: guarded(WIDGET_GUARD, "using namespace std;\n")},
+                                     allow=[WIDGET + " using-namespace"]))
+
+
+class BoostTest(LintTreeTest):
+    def files(self, n):
+        return {WIDGET: guarded(WIDGET_GUARD),
+                "src/example/widget.cpp": "".join("#include <boost/example%d.hpp>\n" % i for i in range(n))}
+
+    def test_count_equal_to_the_recorded_value_passes(self):
+        status, lines = self.check(self.files(2), boost=2)
+        self.assert_clean((status, lines))
+        self.assertIn("PASS 2 Boost includes under src/ (recorded 2)", lines)
+
+    def test_one_more_fails(self):
+        self.assert_only_fail(self.check(self.files(3), boost=2),
+                              "3 Boost includes under src/, above the recorded 2 (contrib/devtools/lint-counts.json)")
+
+    def test_one_fewer_passes_and_says_the_value_can_be_lowered(self):
+        status, lines = self.check(self.files(1), boost=2)
+        self.assert_clean((status, lines))
+        self.assertIn("PASS 1 Boost includes under src/ (recorded 2); the recorded value in "
+                      "contrib/devtools/lint-counts.json can be lowered to 1", lines)
+
+    def test_what_counts(self):
+        files = self.files(0)
+        files["src/example/widget.cpp"] = ('#include "boost/example.hpp"\n  #  include <boost/other.hpp>\n'
+                                           '//#include <boost/commented.hpp>\n/*\n#include <boost/in_comment.hpp>\n*/\n')
+        files["src/example/widget.mm"] = "#include <boost/example.hpp>\n"
+        files["src/leveldb/example.cpp"] = "#include <boost/example.hpp>\n"
+        files["src/example/notes.py"] = "#include <boost/example.hpp>\n"
+        files["src/Makefile.am"] = "#include <boost/example.hpp>\n"
+        status, lines = self.check(files, boost=3)
+        self.assert_clean((status, lines))
+        self.assertIn("PASS 3 Boost includes under src/ (recorded 3)", lines)
+
+    def test_malformed_values_file_fails(self):
+        root = self.tree(self.files(0))
+        self.write(root, "contrib/devtools/lint-counts.json", '{"boost-includes": "many"}\n')
+        self.assert_only_fail(self.run_lint(root, "check"),
+                              'contrib/devtools/lint-counts.json: want {"boost-includes": <count>}')
+
+
+class AllowFileTest(LintTreeTest):
+    def test_comments_and_blank_lines_are_accepted(self):
+        self.assert_clean(self.check({WIDGET: guarded("EXAMPLE_H")}, allow=["", "# a comment", WIDGET + " include-guard"]))
+
+    def test_entry_for_a_missing_file_fails_naming_the_line(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD)}, allow=["src/nosuchfile.h include-guard"]),
+                              "%s:2: src/nosuchfile.h include-guard: no such file" % ALLOW)
+
+    def test_unknown_rule_fails(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD)}, allow=[WIDGET + " nosuchrule"]),
+                              "%s:2: %s nosuchrule: unknown rule (include-guard, using-namespace, F401, F821)"
+                              % (ALLOW, WIDGET))
+
+    def test_line_with_one_field_fails(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD)}, allow=[WIDGET]),
+                              "%s:2: %s: want a file and a rule" % (ALLOW, WIDGET))
+
+    def test_line_with_three_fields_fails(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD)}, allow=[WIDGET + " include-guard extra"]),
+                              "%s:2: %s include-guard extra: want a file and a rule" % (ALLOW, WIDGET))
+
+    def test_duplicate_entry_fails(self):
+        entry = WIDGET + " include-guard"
+        self.assert_only_fail(self.check({WIDGET: guarded("EXAMPLE_H")}, allow=[entry, entry]),
+                              "%s:3: %s: repeats line 2" % (ALLOW, entry))
+
+    def test_guard_entry_for_a_header_that_passes_is_not_needed(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD)}, allow=[WIDGET + " include-guard"]),
+                              "%s:2: %s include-guard: %s" % (ALLOW, WIDGET, NOT_NEEDED))
+
+    def test_using_namespace_entry_for_a_header_without_one_is_not_needed(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD)}, allow=[WIDGET + " using-namespace"]),
+                              "%s:2: %s using-namespace: %s" % (ALLOW, WIDGET, NOT_NEEDED))
+
+    def test_guard_entry_for_a_python_file_is_not_needed(self):
+        self.assert_only_fail(self.check({WIDGET: guarded(WIDGET_GUARD), "contrib/example.py": "pass\n"},
+                                         allow=["contrib/example.py include-guard"]),
+                              "%s:2: contrib/example.py include-guard: %s" % (ALLOW, NOT_NEEDED))
+
+    def test_missing_allow_file_fails(self):
+        root = self.tree({WIDGET: guarded(WIDGET_GUARD)})
+        os.remove(os.path.join(root, ALLOW))
+        status, lines = self.run_lint(root, "check")
+        self.assertEqual(status, 1)
+        self.assertIn("%s: no such file" % ALLOW, self.fails(lines))
+
+    def test_missing_ruff_configuration_fails(self):
+        for config in (None, "[lint]\n"):
+            status, lines = self.check({WIDGET: guarded(WIDGET_GUARD)}, config=config)
+            self.assertEqual(status, 1)
+            self.assertIn("contrib/devtools/lint-ruff.toml: no such file or no select list", self.fails(lines))
+
+
+class PythonFilesTest(LintTreeTest):
+    def python_files(self, files, untracked=None):
+        root = self.tree(files, untracked=untracked)
+        out = os.path.join(root, "files")
+        status, lines = self.run_lint(root, "python-files", out)
+        listed = None
+        if os.path.exists(out):
+            with open(out, "rb") as f:
+                data = f.read()
+            self.assertTrue(data == b"" or data.endswith(b"\0"))
+            listed = data.decode().split("\0")[:-1]
+        return status, lines, listed
+
+    def test_selection(self):
+        status, lines, listed = self.python_files({
+            "test/functional/example.py": "pass\n",
+            "contrib/example/example.py": "pass\n",
+            "contrib/example/example-tool": "#!/usr/bin/env python3\npass\n",
+            "contrib/example/example-shell": "#!/bin/sh\ntrue\n",
+            "contrib/example/README": "Python\n",
+            "share/example.py": "pass\n",
+            "src/example.py": "pass\n",
+        }, untracked={"contrib/example/untracked.py": "pass\n"})
+        self.assertEqual((status, self.fails(lines)), (0, []))
+        self.assertEqual(listed, ["contrib/example/example-tool", "contrib/example/example.py", "test/functional/example.py"])
+        self.assertIn("PASS 3 Python files under test/functional/ and contrib/", lines)
+
+    def test_non_utf8_first_line_is_read(self):
+        root = self.tree({"contrib/example.py": "pass\n"})
+        with open(os.path.join(root, "contrib/example-data"), "wb") as f:
+            f.write(b"\xff\xfe\x00binary\n")
+        subprocess.run(["git", "-C", root, "add", "-A"], check=True, env=git_env(root))
+        out = os.path.join(root, "files")
+        status, lines = self.run_lint(root, "python-files", out)
+        self.assertEqual((status, self.fails(lines)), (0, []))
+
+    def test_empty_set_fails(self):
+        status, lines, _ = self.python_files({"share/example.py": "pass\n"})
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["no Python files under test/functional/ and contrib/"])
+
+    def test_tracked_file_missing_from_the_work_tree_fails(self):
+        root = self.tree({"contrib/example.py": "pass\n", "contrib/other.py": "pass\n"})
+        os.remove(os.path.join(root, "contrib/other.py"))
+        self.assert_only_fail(self.run_lint(root, "python-files", os.path.join(root, "files")),
+                              "contrib/other.py: tracked by git but missing from the work tree")
+
+
+UNDEFINED = "test/functional/undefined.py:1:7: F821 Undefined name `no_such_name`"
+UNUSED = "test/functional/unused.py:1:8: F401 [*] `os` imported but unused"
+SYNTAX = "test/functional/syntax.py:1:7: invalid-syntax: Expected a parameter or the end of the parameter list"
+PY_FILES = {"test/functional/undefined.py": "print(no_such_name)\n", "test/functional/unused.py": "import os\n",
+            "test/functional/syntax.py": "def f(:\n    pass\n"}
+
+
+class RuffOutputTest(LintTreeTest):
+    def ruff_output(self, output, status, allow=()):
+        root = self.tree(PY_FILES, allow=allow)
+        self.write(root, "ruff.out", "".join(line + "\n" for line in output))
+        return self.run_lint(root, "ruff-output", os.path.join(root, "ruff.out"), str(status))
+
+    def test_no_findings_pass(self):
+        status, lines = self.ruff_output([], 0)
+        self.assert_clean((status, lines))
+        self.assertEqual(lines, ["PASS ruff (F401, F821 and syntax errors): no finding outside the allow file"])
+
+    def test_findings_fail(self):
+        status, lines = self.ruff_output([UNDEFINED, UNUSED, SYNTAX], 1)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["ruff: " + UNDEFINED, "ruff: " + UNUSED, "ruff: " + SYNTAX])
+
+    def test_finding_with_an_allow_entry_passes(self):
+        status, lines = self.ruff_output([UNUSED], 1, allow=["test/functional/unused.py F401"])
+        self.assert_clean((status, lines))
+        self.assertEqual(lines, ["PASS ruff (F401, F821 and syntax errors): no finding outside the allow file "
+                                 "(1 allowed)"])
+
+    def test_entry_for_another_rule_does_not_allow_a_finding(self):
+        status, lines = self.ruff_output([UNUSED], 1, allow=["test/functional/unused.py F821"])
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["ruff: " + UNUSED,
+                                             "%s:2: test/functional/unused.py F821: %s" % (ALLOW, NOT_NEEDED)])
+
+    def test_syntax_error_fails_whatever_the_allow_file_says(self):
+        status, lines = self.ruff_output([SYNTAX], 1, allow=["test/functional/syntax.py F821"])
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["ruff: " + SYNTAX,
+                                             "%s:2: test/functional/syntax.py F821: %s" % (ALLOW, NOT_NEEDED)])
+
+    def test_python_entry_without_a_finding_is_not_needed(self):
+        self.assert_only_fail(self.ruff_output([], 0, allow=["test/functional/unused.py F401"]),
+                              "%s:2: test/functional/unused.py F401: %s" % (ALLOW, NOT_NEEDED))
+
+    def test_error_status_fails_with_the_output(self):
+        output = ["ruff failed", "  Cause: Unknown rule selector `nosuchrule` in `select`"]
+        status, lines = self.ruff_output(output, 2)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["ruff (status 2): ruff failed",
+                                             "ruff (status 2):   Cause: Unknown rule selector `nosuchrule` in `select`"])
+
+    def test_line_that_is_no_finding_fails(self):
+        status, lines = self.ruff_output([UNUSED, "warning: something else"], 1)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["ruff: " + UNUSED, "ruff: unexpected output: warning: something else"])
+
+    def test_status_1_without_a_finding_fails(self):
+        self.assert_only_fail(self.ruff_output([], 1), "ruff: status 1 without a finding")
+
+    def test_status_0_with_a_finding_fails(self):
+        status, lines = self.ruff_output([UNDEFINED], 0)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["ruff: " + UNDEFINED, "ruff: status 0 with a finding"])
+
+
+class CommandLineTest(LintTreeTest):
+    def test_the_script_runs_as_a_program(self):
+        root = self.tree({WIDGET: guarded(WIDGET_GUARD)})
+        result = subprocess.run(["python3", "-I", "-B", SCRIPT, "--root", root, "check"], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertIn("PASS 0 Boost includes under src/ (recorded 0)", result.stdout.splitlines())
+
+    def test_not_a_git_work_tree_fails(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        status, lines = self.run_lint(tmp.name, "check")
+        self.assertEqual(status, 1)
+        self.assertTrue(self.fails(lines)[0].startswith("git ls-files: "), lines)
+
+
+if __name__ == "__main__":
+    unittest.main()

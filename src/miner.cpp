@@ -624,7 +624,7 @@ void FormatHashBuffers_64bit_nTime(char* pblock, char* pmidstate, char* pdata,
   memcpy(pdata, &tmp.block, 128);
   memcpy(phash1, &tmp.hash1, 64);
 }
-
+#ifdef ENABLE_WALLET
 bool CheckWork(CBlock* pblock, CWallet& wallet, CReserveKey& reservekey) {
   uint256 hashBlock = pblock->GetHash();
   uint256 hashTarget = CBigNum().SetCompact(pblock->nBits).getuint256();
@@ -678,7 +678,7 @@ bool CheckWork(CBlock* pblock, CWallet& wallet, CReserveKey& reservekey) {
 
   return true;
 }
-
+#endif
 //_____________________________________________________________________________
 //_____________________________________________________________________________
 //_____________________________________________________________________________
@@ -697,7 +697,7 @@ bool check_for_stop_mining(CBlockIndex* pindexPrev) {
   }
   return false;
 }
-
+#ifdef ENABLE_WALLET
 //_____________________________________________________________________________
 static void YacoinMiner() // here fProofOfStake is always false
 {
@@ -859,7 +859,7 @@ static void YacoinMiner() // here fProofOfStake is always false
 
     LogPrintf("YacoinMiner stopped for proof-of-work\n");
 }
-
+#endif
 int GenerateYacoins(bool fGenerate, int nThreads, int nblocks)
 {
     static boost::thread_group* minerThreads = NULL;
@@ -890,12 +890,12 @@ int GenerateYacoins(bool fGenerate, int nThreads, int nblocks)
     nMiningTimeStart = GetTimeMicros();
     nHashesDone = 0;
     nHashesPerSec = 0;
-
+#ifdef ENABLE_WALLET
     LogPrintf("Starting %d YacoinMiner thread%s\n", nThreads, (1 < nThreads) ? "s" : "");
     for (int i = 0; i < nThreads; i++){
         minerThreads->create_thread(&YacoinMiner);
     }
-
+#endif
     while (nBlocksToGenerate > 0) {
       Sleep(nMillisecondsPerSecond);
     }

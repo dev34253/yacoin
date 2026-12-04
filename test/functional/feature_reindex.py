@@ -20,7 +20,6 @@ outputs, address index, tokens), and checks that it is unchanged after:
   deleted, checking every block's hash.
 """
 
-import os
 import shutil
 import signal
 

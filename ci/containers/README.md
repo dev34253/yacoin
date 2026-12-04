@@ -12,14 +12,14 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, and of `all-jobs-passed.sh` |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
-| `check.sh` | The image checks: lint of the CI and developer scripts and the workflows (see [Lint](#lint)), image tags, digest pins, `dev.sh`'s shared cache (no Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
+| `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), image tags, digest pins, `dev.sh`'s shared cache (no Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone |
 
 ```bash
 ./dev.sh container unit-tests                  # ubuntu.22.04 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
 ci/containers/check.sh                          # all images: lint, tag, static, devsh, build, smoke, ccache
-ci/containers/check.sh --steps lint             # the lint of the scripts and workflows, as CI runs it
+ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
 ci/containers/image-tag.sh ubuntu.22.04         # the tag CI runs the ubuntu.22.04 image under
 ci/containers/check.sh --steps cache windows    # slow: two builds with one cache
 ci/containers/parity.sh ubuntu.22.04            # parity with the image CI uses, then build, unit-tests, functional-tests and build-low-difficulty
@@ -78,9 +78,10 @@ optional mode as its argument:
 
 | Mode | What it does |
 |---|---|
-| `build` (default) | Release build: depends, configure with glibc back-compat, make, `make install` into `/src/release-root` |
+| `build` (default) | Release build: depends, configure (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/`), make, the symbol check (`make -C src check-symbols`: `contrib/devtools/symbol-check.py` on every program; a failure stops the mode), `make install` into `/src/release-root` |
 | `build-low-difficulty` | The release build with `--enable-low-difficulty-for-development` (mainnet proof-of-work limits relaxed, for miner tests), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-low-difficulty/unit-test-logs`), then the functional test scripts listed in `/src/test/functional/regtest-excluded-scripts` on that build, `FTEST_JOBS` (default 4) in parallel (`test_runner.py --include-file`; data and logs in `/src/build/docker-<image>/build-low-difficulty/test/tmp`); a listed name that is not a script of the runner fails the mode |
 | `unit-tests` | Builds `test_bitcoin` and `bench_yacoin` (`--enable-bench`, mainnet consensus), runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`), then prints the CPU model and runs every benchmark once in a short mode (`bench_yacoin -time=0.01`); a failed benchmark fails the mode. See `doc/benchmarking.md` |
+| `no-wallet` | `unit-tests` with `--disable-wallet`, also building `yacoind` and `yacoin-cli`; then prints the `-version` line and the option groups of `-help`, and runs `feature_help.py` and `rpc_help.py` on this build (`test_runner.py --chain=regtest`); a missing binary or a failed script fails the mode |
 | `unit-tests-asan` | `unit-tests` under AddressSanitizer, LeakSanitizer and UBSan, with the sanitizer flags of `dev.sh`'s `asan` variant (`-fsanitize=address,undefined -fno-sanitize-recover=undefined`, `--with-asm=no`, mainnet consensus) and `-g1` instead of `-g`: `-g1` keeps symbolized stack traces with file and line; the generated code is the same as with `-g` (objects compared after `objcopy --strip-debug`). `SANITIZE=address` builds with AddressSanitizer and LeakSanitizer only, `SANITIZE=undefined` with UBSan only (`-fsanitize=undefined -fno-sanitize-recover=undefined`); unset, with both; any other value stops the mode before the build. The suites run with `ASAN_OPTIONS=detect_leaks=1`, `LSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/lsan` and `UBSAN_OPTIONS=print_stacktrace=1`, so any report that is not suppressed fails its suite and the mode. The test cases listed in `/src/test/sanitizer_suppressions/asan-excluded-cases` are left out of every suite (`run-unit-suites.sh --exclude-cases`), as by `./dev.sh asan`, whatever `SANITIZE` says. Ubuntu 22.04 image only; the others refuse it |
 | `unit-tests-tsan` | `unit-tests` under ThreadSanitizer (`-fsanitize=thread -fno-omit-frame-pointer`, mainnet consensus); the suites run with `TSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/tsan:halt_on_error=0:second_deadlock_stack=1` and address randomisation off (`setarch -R`), so any report that is not suppressed fails its suite and the mode. Needs `docker run --security-opt seccomp=unconfined`, see below. Ubuntu 22.04 image only; the others refuse it |
 | `fuzz-corpus` | Builds the libFuzzer binary `src/test/fuzz/fuzz` with clang 14 (`--enable-fuzz --with-asm=no`, mainnet consensus) under AddressSanitizer, LeakSanitizer and UBSan (the sanitizer flags of `unit-tests-asan`, and `-no-pie`: clang 14's AddressSanitizer runtime fails at random at start in a position-independent executable on current kernels), then runs every input of `/src/test/fuzz/corpus/<target>/` once through its target (`contrib/devtools/run-fuzz-corpus.py`, logs in `/src/build/docker-<image>/fuzz-corpus/fuzz-corpus-logs`) with `ASAN_OPTIONS=detect_leaks=1` and `UBSAN_OPTIONS=print_stacktrace=1`; any report fails the mode. It never fuzzes; see `doc/fuzzing.md`. Ubuntu 22.04 image only; the others refuse it |
@@ -184,23 +185,38 @@ with `NO_QT=1` and configure runs with `--without-gui`, as Qt does not build wit
 
 ## Lint
 
-`check.sh --steps lint` checks the shell scripts that build and test the tree, and the workflows:
+`check.sh --steps lint` checks the shell scripts that build and test the tree, the workflows and the sources:
 
 - the scripts of this directory, `dev.sh`, `contrib/devtools/run-unit-suites.sh`, `contrib/devtools/coverage-capture.sh`,
   `ci/depends-sources.sh` and the image action's `registry-state.sh` (`LINT_SCRIPTS` in `check.sh`): `bash -n`, shellcheck 0.11.0
   (`-x --severity=warning`), and no `grep -q` at the end of a pipe (under `pipefail` a match can read as no match);
 - `.github/workflows/*.yml`: actionlint 1.7.12, which also runs shellcheck on the `run:` scripts at the same severity;
 - every `uses:` under `.github/`: a local action or a published action by full commit SHA with its version in a comment (see
-  [GitHub Actions](#github-actions)).
+  [GitHub Actions](#github-actions));
+- the headers under `src/` outside `src/leveldb/`, `src/secp256k1/`, `src/univalue/`, `src/crypto/ctaes/`, `src/scrypt-jane/` and
+  `src/tinyformat.h` (`contrib/devtools/lint-tree.py`): an include guard in the path form, `#ifndef` and `#define` of
+  `BITCOIN_<PATH>_H` or `YACOIN_<PATH>_H` (`<PATH>` the path below `src/` in upper case, every other character as `_`; a leading
+  `#ifndef __cplusplus` block may come first), no guard in two headers, and no `using namespace`;
+- the Boost includes (active `#include` lines naming `boost/`, in `<>` or `""`) of the C and C++ files under `src/` outside those
+  directories: at most the value in `contrib/devtools/lint-counts.json`. The step prints the count and the value; when the count is
+  lower, it says the value can be lowered, and a change that removes Boost includes lowers it to the count;
+- the Python files under `test/functional/` and `contrib/` (`.py`, and scripts without an extension whose `#!` line names
+  `python`): ruff 0.17.5, from its release archive, checked against the SHA-256 in `check.sh` before use, like shellcheck and
+  actionlint, with the rule set of `contrib/devtools/lint-ruff.toml`; syntax errors always fail.
+
+Only files tracked by git are checked. `contrib/devtools/lint-allow.txt` holds the exceptions, one per line: a file and a rule
+(`include-guard`, `using-namespace` or a code of the ruff rule set); `#` starts a comment. An entry whose file does not exist, an
+unknown rule, a repeated entry and an entry the rule no longer needs (the rule reports nothing for the file) fail the step, naming the line.
 
 The tools run in the pinned Ubuntu 22.04 base, so local and CI runs use the same versions; the archives are checked against pinned
-SHA-256 hashes before use. They are the x86_64 release archives of shellcheck and actionlint (on another architecture Docker needs
-x86_64 emulation), kept in `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`). The step needs Docker and curl; the first run downloads
-the archives and the Ubuntu 22.04 base image. It prints both versions, and before the tree it checks planted cases, each with its
-expected result: an archive with another SHA-256, a shellcheck warning and a note, workflow errors, and a `grep -q` at the end of a pipe
-in copies of `dev.sh` and `run-unit-suites.sh`.
+SHA-256 hashes before use. They are the x86_64 release archives of shellcheck, actionlint and ruff (on another architecture Docker
+needs x86_64 emulation), kept in `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`). `lint-tree.py` runs on the host. The step needs
+Docker, curl, git and Python 3.10 or newer; the first run downloads the archives and the Ubuntu 22.04 base image. It prints the three
+versions, and before the tree it checks planted cases, each with its expected result: an archive with another SHA-256, a shellcheck
+warning and a note, workflow errors, a `grep -q` at the end of a pipe in copies of `dev.sh` and `run-unit-suites.sh`, and Python files
+with ruff findings, one allowed; it also runs the tests of `lint-tree.py` (`contrib/devtools/test/test_lint_tree.py`).
 
-The lint runs right after the checkout in `unit-tests`, a short job that runs on every pull request commit and push.
+The lint runs right after the checkout in `unit-tests`, a job that runs on every pull request commit and push.
 
 ## GitHub Actions
 
@@ -242,7 +258,7 @@ The unit tests run in four jobs of the Ubuntu 22.04 image, each running the mode
 `unit-tests-asan` and `unit-tests-tsan` on the mainnet build, under AddressSanitizer, LeakSanitizer and UBSan and under
 ThreadSanitizer. `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
 AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `test_bitcoin` with its sanitizer only and runs every
-suite. Both legs read the same left-out lists. Each job uploads its unit test logs when it fails (`unit-test-logs`,
+suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step. Each job uploads its unit test logs when it fails (`unit-test-logs`, with the logs of the `no-wallet` step's functional test scripts,
 `unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, kept 14 days).
 
 The functional tests run in two jobs on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
@@ -277,8 +293,8 @@ a depends entry per depends kind and image (the low-difficulty job shares the 22
 sources, keyed `<kind>-depends-<image>-<tag hash>-<depends hash>` (the content hash in the image tag and a hash of the depends definitions,
 `depends/packages/*.mk`, `patches/`, `Makefile`, `funcs.mk`, `hosts/*.mk` and `builders/*.mk`), and is restored by that exact key only.
 The ccache entry is keyed `<kind>-ccache-<image>-<tag hash>-<commit>`; a restoring run takes the newest entry of its kind and image tag. The
-ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` and `functional-tests` and to 500 MB in `warnings`
-(`CCACHE_MAXSIZE`).
+ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` (both its modes together) and `functional-tests` and to 500 MB in
+`warnings` (`CCACHE_MAXSIZE`).
 `build-low-difficulty` uses the `release` depends entry of `ubuntu.22.04` (the same packages) and a ccache entry of its own.
 Only pushes to `master` save the entries, each one whose key is missing; after the saving jobs, `prune-caches` keeps the newest entry
 per kind, image, entry type and cache version and deletes the others. On a push to `master` the build jobs (`build-ubuntu-2204`,

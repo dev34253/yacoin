@@ -283,7 +283,7 @@ UniValue getmininginfo(const JSONRPCRequest& request)
     obj.push_back( Pair( "Difficulty Interval", (uint64_t)nDifficultyInterval ) );
     return obj;
 }
-
+#ifdef ENABLE_WALLET
 UniValue getwork(const JSONRPCRequest& request)
 {
     CWallet* const pwallet = GetWalletForJSONRPCRequest(request);
@@ -516,7 +516,7 @@ UniValue getwork(const JSONRPCRequest& request)
         return CheckWork(&pblock, *pwallet, reservekey);
     }
 }
-
+#endif
 // NOTE: Assumes a conclusive result; if result is inconclusive, it must be handled by caller
 static UniValue BIP22ValidationResult(const CValidationState& state)
 {
@@ -953,7 +953,9 @@ static const CRPCCommand commands[] =
     { "mining",             "gethashespersec",        &gethashespersec,        true,   {} },
     { "mining",             "getmininginfo",          &getmininginfo,          true,  {} },
     { "mining",             "getsubsidy",             &getsubsidy,             true,  {"ntarget"} },
+#ifdef ENABLE_WALLET
     { "mining",             "getwork",                &getwork,                true,  {"data"} },
+#endif
     { "mining",             "getblocktemplate",       &getblocktemplate,       true,  {"template_request"} },
     { "mining",             "submitblock",            &submitblock,            true,  {"hexdata","dummy"} },
 

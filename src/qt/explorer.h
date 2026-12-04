@@ -1,5 +1,5 @@
-#ifndef EXPLORER_H
-#define EXPLORER_H
+#ifndef YACOIN_QT_EXPLORER_H
+#define YACOIN_QT_EXPLORER_H
 // this insures that explorer.h is included only once
 #include "uint256.h"
 #include "platformstyle.h"
@@ -226,4 +226,4 @@ class TransactionExplorerPage : public QDialog
 };
 //_____________________________________________________________________________
 
-#endif // EXPLORER_H
+#endif // YACOIN_QT_EXPLORER_H

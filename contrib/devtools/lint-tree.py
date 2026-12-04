@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Source checks of the lint step (ci/containers/README.md, "Lint"); only files tracked by git count.
+
+Usage: lint-tree.py --root DIR check | python-files OUT | ruff-output FILE STATUS
+
+Prints PASS and FAIL lines; exits 1 after a FAIL line.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+ALLOW = "contrib/devtools/lint-allow.txt"
+COUNTS = "contrib/devtools/lint-counts.json"
+RUFF_CONFIG = "contrib/devtools/lint-ruff.toml"
+VENDORED = ("src/leveldb/", "src/secp256k1/", "src/univalue/", "src/crypto/ctaes/", "src/scrypt-jane/")
+CPP_RULES = ("include-guard", "using-namespace")
+NOT_NEEDED = "not needed (the rule reports nothing for this file)"
+# An #include line (kept), a comment, or a string or character literal (a literal ends at the end of its line).
+TOKEN = re.compile(r"""(^[ \t]*#[ \t]*include[ \t]*["<][^\n]*)|//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?""",
+                   re.S | re.M)
+BOOST = re.compile(r'\s*#\s*include\s*[<"]boost/')
+FINDING = re.compile(r"(.+?):\d+:\d+: (invalid-syntax:|[A-Z]+[0-9]+(?: \[\*\])?) ")
+LINES = []
+
+
+def ok(text):
+    LINES.append("PASS " + text)
+
+
+def fail(text):
+    LINES.append("FAIL " + text)
+
+
+def tracked(root, *paths):
+    """The files git tracks under paths that are in the work tree."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--"] + list(paths), env=env, capture_output=True, check=True)
+    files = out.stdout.decode().split("\0")[:-1]
+    for f in files:
+        if not os.path.isfile(os.path.join(root, f)):
+            fail(f + ": tracked by git but missing from the work tree")
+    return [f for f in files if os.path.isfile(os.path.join(root, f))]
+
+
+def code_lines(root, path):
+    """The lines of a C or C++ file, comments and literals blanked."""
+    with open(os.path.join(root, path), encoding="utf8", errors="replace") as f:
+        text = f.read()
+    return TOKEN.sub(lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group()), text).split("\n")
+
+
+def guard(lines):
+    """The name of the #ifndef and #define that are the first two directives
+    after a leading #ifndef __cplusplus block, or None."""
+    directives = [re.sub(r"^#\s*", "#", line.strip()) for line in lines if line.strip().startswith("#")]
+    if directives and re.fullmatch(r"#ifndef\s+__cplusplus", directives[0]):
+        ends = [i for i, d in enumerate(directives) if re.match(r"#endif\b", d)] + [len(directives)]
+        directives = directives[ends[0] + 1:]
+    m = re.fullmatch(r"#ifndef\s+(\w+)", directives[0]) if directives else None
+    if m and len(directives) > 1 and re.fullmatch(r"#define\s+%s(\s.*)?" % m.group(1), directives[1]):
+        return m.group(1)
+    return None
+
+
+def ruff_rules(root):
+    try:
+        with open(os.path.join(root, RUFF_CONFIG), encoding="utf8") as f:
+            m = re.search(r"^select\s*=\s*\[(.*?)\]", f.read(), re.M | re.S)
+    except FileNotFoundError:
+        m = None
+    if not m:
+        fail(RUFF_CONFIG + ": no such file or no select list")
+    return tuple(re.findall(r'"([A-Z]+[0-9]+)"', m.group(1))) if m else ()
+
+
+def read_allow(root, rules, report=True):
+    """{(file, rule): line} of the allow file; reports bad lines when report is set."""
+    entries, bad = {}, []
+    if not os.path.isfile(os.path.join(root, ALLOW)):
+        bad.append(ALLOW + ": no such file")
+    else:
+        with open(os.path.join(root, ALLOW), encoding="utf8") as f:
+            for n, line in enumerate(f, 1):
+                text = line.split("#", 1)[0].strip()
+                key, where = tuple(text.split()), "%s:%d: %s: " % (ALLOW, n, text)
+                if not text:
+                    continue
+                elif len(key) != 2:
+                    bad.append(where + "want a file and a rule")
+                elif key[1] not in rules:
+                    bad.append(where + "unknown rule (%s)" % ", ".join(rules))
+                elif key in entries:
+                    bad.append(where + "repeats line %d" % entries[key])
+                elif not os.path.isfile(os.path.join(root, key[0])):
+                    bad.append(where + "no such file")
+                else:
+                    entries[key] = n
+    for text in bad if report else ():
+        fail(text)
+    return entries
+
+
+def not_needed(entries, rules, used):
+    for (path, rule), n in sorted(entries.items(), key=lambda e: e[1]):
+        if rule in rules and (path, rule) not in used:
+            fail("%s:%d: %s %s: %s" % (ALLOW, n, path, rule, NOT_NEEDED))
+
+
+def check(root):
+    files = tracked(root, "src")
+    entries = read_allow(root, CPP_RULES + ruff_rules(root))
+    sources = [f for f in files if f.endswith((".h", ".hpp", ".c", ".cpp", ".cc", ".mm")) and not f.startswith(VENDORED)]
+    headers = [f for f in sources if f.endswith((".h", ".hpp")) and f != "src/tinyformat.h"]
+    findings, guards, boost = {}, {}, 0
+    for path in sources:
+        lines = code_lines(root, path)
+        boost += sum(1 for line in lines if BOOST.match(line))
+        if path not in headers:
+            continue
+        name, base = guard(lines), re.sub(r"[^A-Z0-9]", "_", path[len("src/"):].upper())
+        if name not in ("BITCOIN_" + base, "YACOIN_" + base):
+            findings[(path, "include-guard")] = ["%s: %s, want BITCOIN_%s or YACOIN_%s" % (
+                path, "include guard " + name if name else "no include guard", base, base)]
+        guards.setdefault(name, []).append(path)
+        using = ["%s:%d: using namespace in a header" % (path, n)
+                 for n, line in enumerate(lines, 1) if re.search(r"\busing\s+namespace\b", line)]
+        if using:
+            findings[(path, "using-namespace")] = using
+    failed = set()
+    for key, texts in sorted(findings.items()):
+        if key not in entries:
+            failed.add(key[1])
+            for text in texts:
+                fail(text)
+    not_needed(entries, CPP_RULES, findings)
+    for name, paths in sorted((n, p) for n, p in guards.items() if n and len(p) > 1):
+        failed.add("include-guard")
+        fail("include guard %s in more than one header: %s" % (name, " ".join(paths)))
+    if "include-guard" not in failed:
+        ok("include guards in the path form in %d headers under src/ (%d in the allow file)"
+           % (len(headers), sum(1 for _, rule in entries if rule == "include-guard")))
+    if "using-namespace" not in failed:
+        ok("no using namespace in %d headers under src/" % len(headers))
+    try:
+        with open(os.path.join(root, COUNTS), encoding="utf8") as f:
+            recorded = json.load(f)["boost-includes"]
+        if type(recorded) is not int or recorded < 0:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        return fail('%s: want {"boost-includes": <count>}' % COUNTS)
+    if boost > recorded:
+        fail("%d Boost includes under src/, above the recorded %d (%s)" % (boost, recorded, COUNTS))
+    else:
+        ok("%d Boost includes under src/ (recorded %d)%s" % (boost, recorded, "; the recorded value in %s can be lowered to %d"
+                                                             % (COUNTS, boost) if boost < recorded else ""))
+
+
+def python_script(root, path):
+    with open(os.path.join(root, path), "rb") as f:
+        line = f.readline()
+    return "." not in os.path.basename(path) and line.startswith(b"#!") and b"python" in line
+
+
+def python_files(root, out):
+    selected = [f for f in tracked(root, "test/functional/", "contrib/") if f.endswith(".py") or python_script(root, f)]
+    with open(out, "wb") as f:
+        f.write(b"".join(path.encode() + b"\0" for path in selected))
+    if selected:
+        ok("%d Python files under test/functional/ and contrib/" % len(selected))
+    else:
+        fail("no Python files under test/functional/ and contrib/")
+
+
+def ruff_output(root, path, status):
+    rules = ruff_rules(root)
+    entries = read_allow(root, CPP_RULES + rules, report=False)
+    with open(path, encoding="utf8", errors="replace") as f:
+        lines = [line for line in f.read().splitlines() if line.strip()]
+    if status not in ("0", "1"):
+        return [fail("ruff (status %s): %s" % (status, line)) for line in lines or ["no output"]]
+    used, count = set(), 0
+    for line in lines:
+        m = FINDING.match(line)
+        key = m and (m.group(1), m.group(2).split()[0].rstrip(":"))
+        count += bool(m)
+        if key in entries:
+            used.add(key)
+        else:
+            fail("ruff: " + line if m else "ruff: unexpected output: " + line)
+    if (status == "1") != bool(count):
+        fail("ruff: status %s %s a finding" % (status, "without" if count == 0 else "with"))
+    not_needed(entries, rules, used)
+    if not any(line.startswith("FAIL ") for line in LINES):
+        ok("ruff (%s and syntax errors): no finding outside the allow file%s"
+           % (", ".join(rules), " (%d allowed)" % len(used) if used else ""))
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    commands = {"check": (check, 3), "python-files": (python_files, 4), "ruff-output": (ruff_output, 5)}
+    if len(argv) < 3 or argv[0] != "--root" or commands.get(argv[2], (0, 0))[1] != len(argv):
+        print(__doc__, file=sys.stderr)
+        return 2
+    del LINES[:]
+    try:
+        commands[argv[2]][0](argv[1], *argv[3:])
+    except subprocess.CalledProcessError as e:
+        fail("git ls-files: " + (e.stderr.decode(errors="replace").strip().splitlines() or ["status %d" % e.returncode])[0])
+    except OSError as e:
+        fail(str(e))
+    if LINES:
+        print("\n".join(LINES))
+    return 1 if any(line.startswith("FAIL ") for line in LINES) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

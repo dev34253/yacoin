@@ -5,8 +5,10 @@
 #   docker run -v <yacoin>:/src [-v <cache>:/cache] [-e JOBS=n] IMAGE [MODE]
 #
 # Modes:
-#   build             release build (default): depends, configure with glibc
-#                     back-compat, make, make install into /src/release-root
+#   build             release build (default): depends, configure, make, the
+#                     symbol check of the programs (make -C src check-symbols;
+#                     a failure stops the mode), make install into
+#                     /src/release-root
 #   build-low-difficulty
 #                     the release build with --enable-low-difficulty-for-development,
 #                     then all unit test suites of its test_bitcoin in parallel
@@ -21,6 +23,11 @@
 #                     --enable-bench), run all unit test suites in parallel,
 #                     then print the CPU model and run every benchmark once in
 #                     its short mode (bench_yacoin -time=0.01)
+#   no-wallet         unit-tests with --disable-wallet, also building yacoind
+#                     and yacoin-cli; then prints the -version line and the
+#                     option groups of -help and runs the functional test
+#                     scripts feature_help.py and rpc_help.py on this build
+#                     (test_runner.py --chain=regtest)
 #   unit-tests-asan   unit-tests under AddressSanitizer, LeakSanitizer and
 #                     UBSan (the sanitizer flags of dev.sh's asan variant,
 #                     with -g1 instead of -g), with the LeakSanitizer
@@ -127,8 +134,8 @@ available_cpus() {
 JOBS="${JOBS:-$(available_cpus)}"
 
 case "$MODE" in
-    build|build-low-difficulty|unit-tests|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings) ;;
-    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings)" >&2; exit 2 ;;
+    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings) ;;
+    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings)" >&2; exit 2 ;;
 esac
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer"
 [[ "${FTEST_JOBS:-4}" =~ ^[1-9][0-9]*$ ]] || die "FTEST_JOBS must be a positive integer"
@@ -151,7 +158,7 @@ if (( ! release )); then
     [[ ! -f "$SRC/config.status" ]] ||
         die "$SRC was configured in place (e.g. by the build mode); run 'make distclean' in it first"
 fi
-if [[ "$MODE" == unit-tests || "$MODE" == unit-tests-asan || "$MODE" == unit-tests-tsan || "$MODE" == build-low-difficulty ]]; then
+if [[ "$MODE" == unit-tests || "$MODE" == no-wallet || "$MODE" == unit-tests-asan || "$MODE" == unit-tests-tsan || "$MODE" == build-low-difficulty ]]; then
     [[ -x contrib/devtools/run-unit-suites.sh ]] ||
         die "this YaCoin tree has no contrib/devtools/run-unit-suites.sh (needs master after PR #114)"
 fi
@@ -179,6 +186,7 @@ case "$MODE" in
     functional-tests) runner_options=(--chain --exclude-file) ;;
     functional-tests-asan) runner_options=(--chain --exclude-file --sanitizer-logs) ;;
     build-low-difficulty) runner_options=(--include-file) ;;
+    no-wallet) runner_options=(--chain) ;;
 esac
 if [[ "$MODE" == functional-tests-asan ]]; then
     [[ "$IMAGE" == ubuntu.22.04 ]] || die "functional-tests-asan runs only in the Ubuntu 22.04 image (this is $IMAGE)"
@@ -261,10 +269,9 @@ grep -qx "$SRC" <<< "$safe_dirs" ||
     git config --global --add safe.directory "$SRC"
 
 # The release builds install depends into the tree's usual prefix. The test
-# modes install a no-Qt depends into a prefix of their own, per
-# image, so they never replace the libraries a host build (dev.sh) or another
-# image's build is linked against. (x86_64_linux_prefix is the depends make
-# variable for this host's install prefix.)
+# modes install a no-Qt depends into a prefix of their own, per image, so they
+# never replace the release builds' depends in the tree. (x86_64_linux_prefix
+# is the depends make variable for this host's install prefix.)
 depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
 # depends keeps one cached tarball per package and deletes the others when it
 # caches a new one, so the release and test builds get separate cache dirs.
@@ -331,10 +338,13 @@ export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
 
 if (( release )); then
     echo "== Building yacoin =="
-    flags=(--enable-glibc-back-compat --enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/)
+    flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/)
     [[ "$MODE" != build-low-difficulty ]] || flags+=(--enable-low-difficulty-for-development)
     ./configure "${flags[@]}"
     make -j"$JOBS"
+    # contrib/devtools/symbol-check.py on every program; it prints its own
+    # heading.
+    make -C src check-symbols
     make install DESTDIR="$SRC/release-root"
     if [[ "$MODE" == build-low-difficulty ]]; then
         # The unit tests also have to pass with the low-difficulty
@@ -360,6 +370,7 @@ else
     flags=(--without-gui --disable-man --enable-ccache)
     case "$MODE" in
         unit-tests) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
+        no-wallet) flags+=(--disable-wallet --enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         unit-tests-asan|functional-tests-asan)
             # The sanitizer flags of dev.sh's asan variant. secp256k1's
             # x86_64 field assembly needs more registers than are left under
@@ -407,9 +418,10 @@ else
     (cd "$builddir" && "$SRC/configure" "${flags[@]}")
     export TMPDIR="$builddir/test/tmp"; mkdir -p "$TMPDIR"
     case "$MODE" in
-        unit-tests|unit-tests-asan|unit-tests-tsan)
+        unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan)
             targets=(test/test_bitcoin)
-            [[ "$MODE" != unit-tests ]] || targets+=(bench/bench_yacoin)
+            [[ "$MODE" != unit-tests && "$MODE" != no-wallet ]] || targets+=(bench/bench_yacoin)
+            [[ "$MODE" != no-wallet ]] || targets+=(yacoind yacoin-cli)
             make -C "$builddir/src" -j"$JOBS" "${targets[@]}"
             for target in "${targets[@]}"; do
                 [[ -x "$builddir/src/$target" ]] || die "the build made no $builddir/src/$target"
@@ -435,13 +447,26 @@ else
             # bash < 4.4.
             ${runner[@]+"${runner[@]}"} contrib/devtools/run-unit-suites.sh ${suites_opts[@]+"${suites_opts[@]}"} \
                 "$builddir/src/test/test_bitcoin" "$builddir/unit-test-logs" "$JOBS"
-            if [[ "$MODE" == unit-tests ]]; then
+            if [[ "$MODE" == unit-tests || "$MODE" == no-wallet ]]; then
                 # Keeps the benchmarks compiling and their result checks
                 # passing; a failed benchmark fails the mode.
                 echo "== Running the benchmarks (bench_yacoin -time=$BENCH_TIME) =="
                 cpu=$(grep -m1 '^model name' /proc/cpuinfo || true)
                 echo "CPU: ${cpu#*: }"
                 "$builddir/src/bench/bench_yacoin" -time="$BENCH_TIME"
+            fi
+            if [[ "$MODE" == no-wallet ]]; then
+                echo "== yacoind -version and the option groups of yacoind -help =="
+                out=$("$builddir/src/yacoind" -version) || die "yacoind -version failed"
+                echo "${out%%$'\n'*}"
+                out=$("$builddir/src/yacoind" -help) || die "yacoind -help failed"
+                grep -E '^[A-Z].*:$' <<< "$out" || true
+                # The scripts' expectations follow the build (test/config.ini);
+                # the runner reads ../config.ini relative to its own path.
+                echo "== Running feature_help.py and rpc_help.py on this build =="
+                mkdir -p "$builddir/test/functional"
+                ln -sf "$SRC/test/functional/test_runner.py" "$builddir/test/functional/test_runner.py"
+                "$builddir/test/functional/test_runner.py" --chain=regtest --tmpdirprefix="$TMPDIR" feature_help.py rpc_help.py
             fi
             ;;
         fuzz-corpus)

@@ -16,7 +16,11 @@
 #           version in a comment (first on planted copies, each with its
 #           expected result: an archive with another SHA-256 refused; a
 #           warning of shellcheck, workflow errors and a grep -q in dev.sh
-#           and run-unit-suites.sh reported; notes passed)
+#           and run-unit-suites.sh reported; notes passed); the checks of
+#           contrib/devtools/lint-tree.py (its tests first) on src/ (include
+#           guards, using namespace in headers, the Boost include count) and
+#           ruff on the Python files of test/functional/ and contrib/ (first
+#           on planted files), less contrib/devtools/lint-allow.txt
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
 #           workflow's use of them, its jobs and caches, and
 #           all-jobs-passed.sh (needs jq)
@@ -72,14 +76,16 @@
 #           Dockerfile, no other line and no .sources file), the modes
 #           that run tests stop early on a tree without the scripts,
 #           targets and files they need, the Linux release build modes
-#           (build, build-low-difficulty), the sanitizer modes
+#           (build, build-low-difficulty; without --enable-glibc-back-compat,
+#           and they run "make -C src check-symbols" after make and before
+#           make install and fail when it fails), the sanitizer modes
 #           (unit-tests-asan, unit-tests-tsan, functional-tests-asan) and the
 #           coverage modes (cov-unit, cov-functional; 22.04 image) configure
 #           with their flags (unit-tests-asan also with SANITIZE=address and
 #           undefined, and rejects other values; -g1 in unit-tests-asan and
 #           functional-tests-asan), the functional modes and cov-functional
 #           configure without the low-difficulty parameters,
-#           build-low-difficulty, unit-tests and the unit
+#           build-low-difficulty, unit-tests, no-wallet and the unit
 #           sanitizer modes run the unit test suites of their build with JOBS
 #           (the sanitizer modes with their runtime options and nothing else
 #           does, unit-tests-tsan with address randomisation off) and fail when
@@ -90,7 +96,9 @@
 #           unit-tests configures with --enable-bench (unit-tests-asan and
 #           unit-tests-tsan without it) and then runs bench_yacoin
 #           -time=0.01 (the others do not)
-#           and fails when it fails or the build made no bench_yacoin,
+#           and fails when it fails or the build made no bench_yacoin (no-wallet
+#           as unit-tests, with --disable-wallet, then runs test_runner.py on
+#           two scripts and fails when it fails or made no yacoind or yacoin-cli),
 #           the sanitizer modes stop on a tree without their suppression
 #           file (unit-tests-asan and functional-tests-asan also without
 #           their lists, functional-tests-asan with a runner without
@@ -139,11 +147,11 @@
 #           macOS image the first downloads the SDK file and the second takes
 #           it from the cache without a download
 #
-# The lint tools come from the release archives of shellcheck and actionlint
-# (SHELLCHECK_URL, ACTIONLINT_URL), kept in $DEV_CACHE/lint (DEV_CACHE as for
-# dev.sh). The tools run in the pinned Ubuntu 22.04 base, so local and CI
-# runs use the same versions; the archives are checked against pinned
-# SHA-256 hashes before use. CHECK_WORKDIR keeps the work files.
+# The lint tools come from the release archives of shellcheck, actionlint and
+# ruff (SHELLCHECK_URL, ACTIONLINT_URL, RUFF_URL), kept in $DEV_CACHE/lint
+# (DEV_CACHE as for dev.sh). The tools run in the pinned Ubuntu 22.04 base,
+# so local and CI runs use the same versions; the archives are checked
+# against pinned SHA-256 hashes before use. CHECK_WORKDIR keeps the work files.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -177,8 +185,8 @@ failures=()
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; failures+=("$*"); }
 
-# The lint tools: release archives of shellcheck and actionlint, checked
-# against these SHA-256 hashes before use.
+# The lint tools: release archives of shellcheck, actionlint and ruff,
+# checked against these SHA-256 hashes before use.
 SHELLCHECK_VERSION=0.11.0
 SHELLCHECK_ARCHIVE=shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.gz
 SHELLCHECK_URL=https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/$SHELLCHECK_ARCHIVE
@@ -187,6 +195,13 @@ ACTIONLINT_VERSION=1.7.12
 ACTIONLINT_ARCHIVE=actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz
 ACTIONLINT_URL=https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/$ACTIONLINT_ARCHIVE
 ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+RUFF_VERSION=0.17.5
+RUFF_ARCHIVE=ruff-x86_64-unknown-linux-musl.tar.gz
+RUFF_URL=https://github.com/astral-sh/ruff/releases/download/$RUFF_VERSION/$RUFF_ARCHIVE
+RUFF_SHA256=dc94b7e225b8910fb6f55298ada32d00e356dbd195a5ffb647847f388cb54f84
+# The source checks and ruff's rule set (contrib/devtools/).
+LINT_TREE=(python3 -I -B "$ROOT/contrib/devtools/lint-tree.py")
+LINT_RUFF=(ruff check --no-cache --config contrib/devtools/lint-ruff.toml --output-format concise -q)
 # The scripts the lint step checks, relative to the repository root.
 LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci/containers/entrypoint.macos.sh
               ci/containers/run.sh ci/containers/parity.sh ci/containers/check.sh ci/containers/image-tag.sh
@@ -211,11 +226,11 @@ archive_ok() {
 # The archives are kept between runs in lint/ of dev.sh's cache.
 lint_cache_dir() { echo "${DEV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/yacoin-dev}/lint"; }
 
-# lint_fetch <dir>: copies the two archives from the cache into <dir>, each
+# lint_fetch <dir>: copies the three archives from the cache into <dir>, each
 # downloaded into the cache first when the cache has no copy with its pinned
 # SHA-256 (a download with another hash is removed). A download gets two
-# tries of at most 40 s each, so both fit in the CI step's timeout. Prints a
-# line for each archive it could not provide and then fails.
+# tries of at most 40 s each, so all three fit in the CI step's timeout.
+# Prints a line for each archive it could not provide and then fails.
 lint_fetch() {
     local dir="$1" cache name url sha tmp out status=0
     cache=$(lint_cache_dir)
@@ -236,6 +251,7 @@ lint_fetch() {
     done <<EOF
 $SHELLCHECK_ARCHIVE $SHELLCHECK_URL $SHELLCHECK_SHA256
 $ACTIONLINT_ARCHIVE $ACTIONLINT_URL $ACTIONLINT_SHA256
+$RUFF_ARCHIVE $RUFF_URL $RUFF_SHA256
 EOF
     return "$status"
 }
@@ -256,22 +272,25 @@ lint_base() {
 
 # lint_tools <archive dir> <tree> <command> [arg...]: runs the command in the
 # pinned Ubuntu 22.04 base with the shellcheck and actionlint of the archives
-# in <archive dir> on PATH, without network, <tree> mounted read-only as the
-# working directory. Both archives are checked against their pinned SHA-256
-# first; when one differs, nothing runs and it returns 2.
+# in <archive dir> on PATH (and ruff, for a ruff command), without network,
+# <tree> mounted read-only as the working directory. The archives are checked
+# against their pinned SHA-256 first; when one differs, nothing runs and it
+# returns 2.
 lint_tools() {
     local archives="$1" tree="$2" base
     shift 2
     if ! archive_ok "$archives/$SHELLCHECK_ARCHIVE" "$SHELLCHECK_SHA256" ||
-       ! archive_ok "$archives/$ACTIONLINT_ARCHIVE" "$ACTIONLINT_SHA256"; then
+       ! archive_ok "$archives/$ACTIONLINT_ARCHIVE" "$ACTIONLINT_SHA256" ||
+       ! archive_ok "$archives/$RUFF_ARCHIVE" "$RUFF_SHA256"; then
         return 2
     fi
     base=$(lint_base) || return 2
     # shellcheck disable=SC2016 # expanded inside the container
     docker run --rm --network none --platform linux/amd64 -v "$archives:/archives:ro" -v "$tree:/w:ro" -w /w "$base" \
-        bash -c 'mkdir /tmp/sc /tmp/al && tar -xzf "/archives/$1" -C /tmp/sc && tar -xzf "/archives/$2" -C /tmp/al &&
-                 PATH="/tmp/sc/shellcheck-v$3:/tmp/al:$PATH" && shift 3 && exec "$@"' \
-        _ "$SHELLCHECK_ARCHIVE" "$ACTIONLINT_ARCHIVE" "$SHELLCHECK_VERSION" "$@"
+        bash -c 'mkdir /tmp/sc /tmp/al /tmp/rf && tar -xzf "/archives/$1" -C /tmp/sc && tar -xzf "/archives/$2" -C /tmp/al &&
+                 { [ "$5" != ruff ] || tar -xzf "/archives/$4" -C /tmp/rf --strip-components=1; } &&
+                 PATH="/tmp/sc/shellcheck-v$3:/tmp/al:/tmp/rf:$PATH" && shift 4 && exec "$@"' \
+        _ "$SHELLCHECK_ARCHIVE" "$ACTIONLINT_ARCHIVE" "$SHELLCHECK_VERSION" "$RUFF_ARCHIVE" "$@"
 }
 
 # lint_pipes <root>: prints "<script>:<line>: <text>" for each grep -q at the
@@ -390,12 +409,12 @@ step_lint() {
     done
     (( missing )) || pass "lint: the ${#LINT_SCRIPTS[@]} scripts of LINT_SCRIPTS exist"
     if ! docker info > /dev/null 2>&1; then
-        fail "lint: docker info fails; shellcheck and actionlint run in a container"
+        fail "lint: docker info fails; shellcheck, actionlint and ruff run in a container"
         tools=0
     fi
     rm -rf "$archives"
     if out=$(lint_fetch "$archives"); then
-        for f in "$SHELLCHECK_ARCHIVE $SHELLCHECK_SHA256" "$ACTIONLINT_ARCHIVE $ACTIONLINT_SHA256"; do
+        for f in "$SHELLCHECK_ARCHIVE $SHELLCHECK_SHA256" "$ACTIONLINT_ARCHIVE $ACTIONLINT_SHA256" "$RUFF_ARCHIVE $RUFF_SHA256"; do
             out=$(archive_ok "$archives/${f% *}" "${f#* }") && pass "lint: ${f% *} has its pinned SHA-256" || fail "lint: $out"
         done
     else
@@ -403,6 +422,7 @@ step_lint() {
     fi
     lint_archive_plant "$SHELLCHECK_ARCHIVE"
     lint_archive_plant "$ACTIONLINT_ARCHIVE"
+    lint_archive_plant "$RUFF_ARCHIVE"
     if (( tools )); then
         lint_tool_cases "$archives"
     fi
@@ -412,9 +432,7 @@ step_lint() {
     for f in "${LINT_SCRIPTS[@]}"; do
         bash -n "$ROOT/$f" && pass "lint: bash -n $f" || fail "lint: bash -n $f"
     done
-    if (( tools )); then
-        lint_tools_on_tree "$archives"
-    fi
+    lint_source "$archives" "$tools"
     out=$(lint_pipes "$ROOT" 2>&1) || true
     if [[ -z "$out" ]]; then
         pass "lint: no grep -q at the end of a pipe in ${#LINT_SCRIPTS[@]} scripts"
@@ -442,6 +460,10 @@ lint_tool_cases() {
     lint_actionlint_plant 6 'SC2034:warning' run-unused-variable.yml '      - run: x=1'
     lint_actionlint_plant 0 'SC2086:info' run-note.yml '      - run: printf "%s\n" $HOME'
     lint_actionlint_plant 0 '' plain.yml '      - run: echo'
+    out=$(lint_tools "$1" "$ROOT" ruff --version 2>&1) || true
+    [[ "$out" == "ruff $RUFF_VERSION" ]] && pass "lint: ruff version $RUFF_VERSION" ||
+        fail "lint: ruff --version gives '$out', want ruff $RUFF_VERSION"
+    lint_ruff_plant "$1"
 }
 
 # lint_tools_on_tree <archive dir>: shellcheck on the scripts of LINT_SCRIPTS
@@ -460,6 +482,72 @@ lint_tools_on_tree() {
         pass "lint: actionlint ${workflows[*]}"
     else
         while IFS= read -r f; do fail "lint: actionlint (status $st): $f"; done <<< "$out"
+    fi
+}
+
+# lint_report <status> <output>: one PASS or FAIL line per line of
+# lint-tree.py's output; a failure without a FAIL line fails with the output.
+lint_report() {
+    local line
+    [[ "$1" == 0 || "$2" == *"FAIL "* ]] || fail "lint: lint-tree.py (status $1): ${2//$'\n'/ | }"
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS "*) pass "lint: ${line#PASS }" ;;
+            "FAIL "*) fail "lint: ${line#FAIL }" ;;
+        esac
+    done <<< "$2"
+}
+
+# lint_python <archive dir> <tree>: ruff on the Python files of the git work
+# tree <tree> (lint-tree.py python-files), its output and status filtered by
+# lint-tree.py ruff-output; prints their PASS and FAIL lines.
+lint_python() {
+    local archives="$1" tree="$2" dir="$work/lint-python" pyfiles=() f st=0
+    rm -rf "$dir"; mkdir -p "$dir"
+    "${LINT_TREE[@]}" --root "$tree" python-files "$dir/files" || return 1
+    while IFS= read -r -d '' f; do pyfiles+=("$f"); done < "$dir/files"
+    (( ${#pyfiles[@]} > 0 )) || { echo "FAIL no Python files to check"; return 1; }
+    lint_tools "$archives" "$tree" "${LINT_RUFF[@]}" "${pyfiles[@]}" > "$dir/ruff" 2>&1 || st=$?
+    "${LINT_TREE[@]}" --root "$tree" ruff-output "$dir/ruff" "$st"
+}
+
+# lint_ruff_plant <archive dir>: lint_python on a git work tree of planted
+# files; it must report exactly the findings in the files without an allow
+# entry, in a script without .py too, and nothing for the clean file.
+lint_ruff_plant() {
+    local dir="$work/lint-plant/ruff" out st=0 want
+    rm -rf "$dir"; mkdir -p "$dir/contrib/devtools" "$dir/test/functional"
+    cp "$ROOT/contrib/devtools/lint-ruff.toml" "$dir/contrib/devtools/"
+    echo 'contrib/allowed.py F401' > "$dir/contrib/devtools/lint-allow.txt"
+    printf 'import os\n' | tee "$dir/contrib/allowed.py" > "$dir/test/functional/unused.py"
+    printf 'import os\n\nprint(os.sep)\n' > "$dir/contrib/clean.py"
+    printf '#!/usr/bin/env python3\nprint(undefined_name)\n' > "$dir/contrib/example-tool"
+    printf 'print(undefined_name)\n' > "$dir/test/functional/undefined.py"
+    printf 'def f(:\n    pass\n' > "$dir/test/functional/syntax.py"
+    git -C "$dir" init -q && git -C "$dir" add -A || { fail "lint: ruff: cannot make the plant tree"; return; }
+    out=$(lint_python "$1" "$dir" 2>&1) || st=$?
+    want=$(printf 'FAIL ruff: %s\n' 'contrib/example-tool:2:7: F821 Undefined name `undefined_name`' \
+        'test/functional/syntax.py:1:7: invalid-syntax: Expected a parameter or the end of the parameter list' \
+        'test/functional/syntax.py:1:8: invalid-syntax: Expected `)`, found newline' \
+        'test/functional/undefined.py:1:7: F821 Undefined name `undefined_name`' \
+        'test/functional/unused.py:1:8: F401 [*] `os` imported but unused')
+    [[ "$st" == 1 && "$out" == "PASS 6 Python files under test/functional/ and contrib/"$'\n'"$want" ]] && pass "lint: ruff: the planted findings fail, the allowed and the clean file pass: ${out//$'\n'/ | }" ||
+        fail "lint: ruff: the plants give status $st, '${out//$'\n'/ | }'"
+}
+
+# lint_source <archive dir> <tools>: the tests of lint-tree.py, its checks
+# of this tree and, when <tools> is 1, ruff on its Python files.
+lint_source() {
+    local out st=0
+    out=$(cd "$ROOT" && python3 -I -B -m unittest discover -s contrib/devtools/test -p test_lint_tree.py 2>&1) || st=$?
+    [[ "$st" == 0 ]] && pass "lint: the tests of lint-tree.py: $(grep '^Ran ' <<< "$out")" ||
+        { echo "$out"; fail "lint: the tests of lint-tree.py fail (status $st)"; }
+    out=$("${LINT_TREE[@]}" --root "$ROOT" check 2>&1) && st=0 || st=$?
+    lint_report "$st" "$out"
+    if (( $2 )); then
+        lint_tools_on_tree "$1"
+        out=$(lint_python "$1" "$ROOT" 2>&1) && st=0 || st=$?
+        lint_report "$st" "$out"
     fi
 }
 
@@ -1036,7 +1124,7 @@ step_devsh() {
     write_stub_docker "$bin/docker"
     local dlog="$work/devsh/docker.log" mode tag
     tag=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag ubuntu.22.04 2>/dev/null) || tag="(no --print-tag)"
-    for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests functional-tests build-low-difficulty warnings; do
+    for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests no-wallet functional-tests build-low-difficulty warnings; do
         rm -f "$dlog"
         PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u LOCAL_REPO "$a/dev.sh" container --no-image-build \
             --no-cache "$mode" > "$work/devsh/a.log" 2>&1 || fail "devsh: container $mode in a"
@@ -1290,9 +1378,10 @@ step_smoke() {
         grep -q 'fuzz-corpus' "$work/out.txt" || fail "smoke: $image: the mode list does not name fuzz-corpus"
         grep -q 'functional-tests-asan' "$work/out.txt" || fail "smoke: $image: the mode list does not name functional-tests-asan"
         grep -q 'warnings' "$work/out.txt" || fail "smoke: $image: the mode list does not name warnings"
+        grep -q 'no-wallet' "$work/out.txt" || fail "smoke: $image: the mode list does not name no-wallet"
         # The modes that run tests must stop early, with a clear message, on
         # a tree without the scripts and targets they need.
-        for mode in unit-tests unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty cov-unit cov-functional warnings; do
+        for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty cov-unit cov-functional warnings; do
             expect_status 1 "smoke: $image: $mode stops on a tree without its scripts" \
                 docker run --rm -v "$fake:/src" "$tag" "$mode"
             grep -q 'error: ' "$work/out.txt" || fail "smoke: $image: $mode gave no 'error: ' message"
@@ -1307,12 +1396,36 @@ step_smoke() {
             want_low=0 has_low=0
             [[ $mode != build-low-difficulty ]] || want_low=1
             [[ " $args " != *" --enable-low-difficulty-for-development "* ]] || has_low=1
-            if [[ " $args " == *" --enable-glibc-back-compat "* && " $args " == *" LDFLAGS=-static-libstdc++ "* &&
+            if [[ " $args " != *" --enable-glibc-back-compat "* && " $args " == *" --enable-reduce-exports "* &&
+                  " $args " == *" LDFLAGS=-static-libstdc++ "* && " $args " == *" --prefix=/ "* &&
                   $want_low == "$has_low" ]]; then
                 pass "smoke: $image: $mode configures with: $args"
             else
                 tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode configure arguments: $args"
             fi
+        done
+        # The release build modes run make, then "make -C src check-symbols",
+        # then make install, and fail when the check fails, before make
+        # install and the tests.
+        local steps
+        for mode in build build-low-difficulty; do
+            make_unit_stub "$stub" "$tag" 0
+            docker run --rm -v "$stub:/src" "$tag" "$mode" > "$work/out.txt" 2>&1 && status=0 || status=$?
+            steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
+            steps=${steps//$'\n'/ }
+            if [[ $status == 0 && "$steps" == "all check-symbols install" ]]; then
+                pass "smoke: $image: $mode runs: $steps"
+            else
+                tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode (exit status $status) runs: $steps"
+            fi
+            make_unit_stub "$stub" "$tag" 0 0 5
+            expect_status 2 "smoke: $image: $mode fails when the symbol check fails" \
+                docker run --rm -v "$stub:/src" "$tag" "$mode"
+            steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
+            steps=${steps//$'\n'/ }
+            [[ "$steps" == "all check-symbols" ]] ||
+                fail "smoke: $image: $mode with a failing symbol check runs: $steps"
+            [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests after a failing symbol check"
         done
         # build-low-difficulty runs every unit test suite of the test_bitcoin
         # it built in the tree, JOBS at a time, logs to its own directory,
@@ -1408,9 +1521,9 @@ step_smoke() {
         # The sanitizer modes run in the 22.04 image only; the others refuse
         # them before the build.
         local unconfined=(--security-opt seccomp=unconfined) opts=()
-        local unit_modes=(unit-tests unit-tests-asan unit-tests-tsan)
+        local unit_modes=(unit-tests no-wallet unit-tests-asan unit-tests-tsan)
         if [[ "$image" != ubuntu.22.04 ]]; then
-            unit_modes=(unit-tests)
+            unit_modes=(unit-tests no-wallet)
             for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan; do
                 opts=()
                 [[ $mode != unit-tests-tsan ]] || opts=("${unconfined[@]}")
@@ -1492,7 +1605,7 @@ step_smoke() {
         # modes set their sanitizers' runtime options (the tree's
         # suppressions), and only they do; unit-tests-tsan runs the suites
         # with address randomisation off.
-        local env_got pers_got want_env bench_got configure_got
+        local env_got pers_got want_env bench_got configure_got runner_got
         for mode in "${unit_modes[@]}"; do
             opts=()
             [[ $mode != unit-tests-tsan ]] || opts=("${unconfined[@]}")
@@ -1517,9 +1630,13 @@ step_smoke() {
             env_got=$(cat "$stub/suites-env" 2>/dev/null || echo "run-unit-suites.sh did not run")
             [[ "$env_got" == "$want_env" ]] && pass "smoke: $image: $mode runs the suites with: $env_got" ||
                 fail "smoke: $image: $mode runs the suites with: $env_got (want $want_env)"
-            # unit-tests, and only it, configures with --enable-bench.
+            # unit-tests and no-wallet, and only they, configure with --enable-bench.
             configure_got=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
-            if [[ $mode == unit-tests ]]; then
+            runner_got=$(cat "$stub/runner-args" 2>/dev/null || echo "test_runner.py did not run")
+            grep -q '^Yacoin version stub$' "$work/out.txt" || runner_got+=" (and printed no version line)"
+            [[ $mode != no-wallet || " $configure_got " == *" --disable-wallet "* ]] ||
+                fail "smoke: $image: $mode configures without --disable-wallet: $configure_got"
+            if [[ $mode == unit-tests || $mode == no-wallet ]]; then
                 [[ " $configure_got " == *" --enable-bench "* ]] &&
                     pass "smoke: $image: $mode configures with --enable-bench" ||
                     fail "smoke: $image: $mode configures without --enable-bench: $configure_got"
@@ -1544,7 +1661,7 @@ step_smoke() {
             # unit-tests, and only it, then runs the benchmarks once in their
             # short mode, after printing the CPU model.
             bench_got=$(cat "$stub/bench-args" 2>/dev/null || echo "bench_yacoin did not run")
-            if [[ $mode == unit-tests ]]; then
+            if [[ $mode == unit-tests || $mode == no-wallet ]]; then
                 if [[ "$bench_got" == "-time=0.01" ]] && grep -q '^CPU: ' "$work/out.txt"; then
                     pass "smoke: $image: $mode prints the CPU model and runs: bench_yacoin $bench_got"
                 else
@@ -1562,6 +1679,21 @@ step_smoke() {
             else
                 [[ "$bench_got" == "bench_yacoin did not run" ]] && pass "smoke: $image: $mode runs no benchmark" ||
                     fail "smoke: $image: $mode runs: bench_yacoin $bench_got"
+            fi
+            # no-wallet then prints the version line and runs the two scripts
+            # on its build; it fails when the runner fails or a binary is missing.
+            if [[ $mode == no-wallet ]]; then
+                [[ "$runner_got" == "--chain=regtest --tmpdirprefix=/src/build/docker-$image/no-wallet/test/tmp feature_help.py rpc_help.py" ]] &&
+                    pass "smoke: $image: $mode prints the version line and runs: test_runner.py $runner_got" ||
+                    fail "smoke: $image: $mode runs: test_runner.py $runner_got"
+                make_tests_stub "$stub" "$tag" 0
+                expect_status 5 "smoke: $image: $mode fails when the functional test runner fails" \
+                    docker run --rm -v "$stub:/src" -e STUB_RUNNER_STATUS=5 "$tag" "$mode"
+                for bin in yacoind yacoin-cli; do
+                    make_tests_stub "$stub" "$tag" 0 "no-$bin"
+                    expect_status 1 "smoke: $image: $mode stops when the build made no $bin" docker run --rm -v "$stub:/src" "$tag" "$mode"
+                    grep -q "error: the build made no .*src/$bin\$" "$work/out.txt" || fail "smoke: $image: $mode without $bin gave no 'error: ' message"
+                done
             fi
             make_tests_stub "$stub" "$tag" 3
             expect_status 3 "smoke: $image: $mode fails when a unit test suite fails" \
@@ -2015,11 +2147,19 @@ make_fuzz_stub() {
 # arguments in /src/suites-args, the sanitizer options it gets in
 # /src/suites-env and its personality in /src/suites-personality, then exits
 # with <status>. bench_yacoin records its arguments in /src/bench-args and
-# exits with STUB_BENCH_STATUS (default 0).
-# make_tests_stub <dir> <tag> <status> [no-binary|no-bench]
+# exits with STUB_BENCH_STATUS (default 0). src/yacoind and src/yacoin-cli
+# (not with "no-<name>") print a version line and two option groups, and
+# test/functional/test_runner.py records its arguments in /src/runner-args and
+# exits with STUB_RUNNER_STATUS (default 0).
+# make_tests_stub <dir> <tag> <status> [no-binary|no-bench|no-yacoind|no-yacoin-cli]
 make_tests_stub() {
-    local d="$1" tag="$2" bin="" bench=""
+    local d="$1" tag="$2" bin="" bench="" nodes="" b
     make_configure_stub "$d" "$tag"
+    for b in yacoind yacoin-cli; do [[ "${4:-}" == "no-$b" ]] || nodes+="cp /src/stub-node src/$b; "; done
+    printf '#!/bin/sh\necho "Yacoin version stub"\nprintf "Options:\\nConnection options:\\n"\n' > "$d/stub-node"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' '# --sanitizer-logs --exclude-file --chain --include-file' 'echo "$@" > /src/runner-args' 'exit ${STUB_RUNNER_STATUS:-0}' > "$d/test/functional/test_runner.py"
+    chmod +x "$d/stub-node" "$d/test/functional/test_runner.py"
     [[ "${4:-}" == no-binary ]] ||
         bin='printf "#!/bin/sh\nexit 1\n" > src/test/test_bitcoin; chmod +x src/test/test_bitcoin'
     [[ "${4:-}" == no-binary || "${4:-}" == no-bench ]] ||
@@ -2027,7 +2167,7 @@ make_tests_stub() {
     # configure runs in the build directory and leaves a src/Makefile there.
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'mkdir -p src/test src/bench' \
-        'printf "test/test_bitcoin bench/bench_yacoin:\n" > src/Makefile' "$bin" "$bench" > "$d/configure"
+        'printf "test/test_bitcoin bench/bench_yacoin yacoind yacoin-cli:\n" > src/Makefile' "$bin" "$bench" "$nodes" > "$d/configure"
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/suites-args' \
         'echo "ASAN_OPTIONS=${ASAN_OPTIONS:-} LSAN_OPTIONS=${LSAN_OPTIONS:-} UBSAN_OPTIONS=${UBSAN_OPTIONS:-} TSAN_OPTIONS=${TSAN_OPTIONS:-}" > /src/suites-env' \
@@ -2036,18 +2176,23 @@ make_tests_stub() {
     chmod +x "$d/configure"
 }
 
-# A stub source tree for build-low-difficulty: depends, autogen.sh, configure,
-# make and make install are no-ops, src/test/test_bitcoin exists,
-# contrib/devtools/run-unit-suites.sh records its arguments in
+# A stub source tree for the release build modes (build,
+# build-low-difficulty): depends and autogen.sh are no-ops, configure records
+# its arguments in /src/configure-args, make, "make -C src check-symbols" and
+# make install append "all", "check-symbols" and "install" to /src/steps (the
+# check then exits with <symbols status>, default 0), src/test/test_bitcoin
+# exists, contrib/devtools/run-unit-suites.sh records its arguments in
 # /src/suites-args and exits with <status>, and
 # test/functional/test_runner.py records its arguments in /src/runner-args
 # and exits with <runner status> (default 0).
-# make_unit_stub <dir> <tag> <status> [runner status]
+# make_unit_stub <dir> <tag> <status> [runner status] [symbols status]
 make_unit_stub() {
     local d="$1" tag="$2"
     make_configure_stub "$d" "$tag"
     # shellcheck disable=SC2016 # expanded by the stub
-    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'printf "all:\ninstall:\n" > Makefile' > "$d/configure"
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' \
+        'printf "all:\n\t@echo all >> /src/steps\ninstall:\n\t@echo install >> /src/steps\n" > Makefile' \
+        'printf "check-symbols:\n\t@echo check-symbols >> /src/steps\n\t@exit '"${5:-0}"'\n" > src/Makefile' > "$d/configure"
     mkdir -p "$d/src/test"
     printf '#!/bin/sh\nexit 1\n' > "$d/src/test/test_bitcoin"
     # shellcheck disable=SC2016 # expanded by the stub

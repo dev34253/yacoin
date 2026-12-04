@@ -4,8 +4,9 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Verify that starting yacoind with -h and --version works as expected.
 
-The help text misses RPC server options and still lists the removed
--rpcssl ones (known failure).
+The help text lists the wallet's two groups and their options exactly
+when the wallet is compiled. It misses RPC server options and still lists
+the removed -rpcssl ones (known failure).
 """
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -16,6 +17,11 @@ SHOULD_BE_LISTED = ['-rpcauth=', '-rpcbind=', '-rpcthreads=', '-alertnotify=']
 # Core lists these only with -help-debug.
 SHOULD_BE_LISTED_DEBUG = ['-rpcworkqueue=', '-rpcservertimeout=', '-testsafemode', '-disablesafemode']
 SHOULD_NOT_BE_LISTED = ['-rpcssl\n', '-rpcsslcertificatechainfile=', '-rpcsslprivatekeyfile=', '-rpcsslciphers=']
+# The wallet's groups and options, listed only in a build with the wallet.
+WALLET_GROUPS = ['Wallet options:', 'Wallet debugging/testing options:']
+WALLET_OPTIONS = ['-disablewallet', '-keypool', '-paytxfee', '-rescan', '-salvagewallet', '-spendzeroconfchange', '-usehd',
+                  '-upgradewallet', '-wallet', '-walletbroadcast', '-walletnotify', '-zapwallettxes', '-dblogsize',
+                  '-flushwallet', '-privdb', '-walletrejectlongchains']
 
 class HelpTest(BitcoinTestFramework):
     def set_test_params(self):
@@ -52,6 +58,13 @@ class HelpTest(BitcoinTestFramework):
         assert b'Options' in output
         self.log.info("Help text received: {} (...)".format(output[0:60]))
         text = output.decode('utf-8')
+        assert 'Connection options:' in text
+
+        self.log.info("The wallet's groups and options are listed exactly when the wallet is compiled")
+        lines = text.split('\n')
+        options = [line.split('=')[0].strip() for line in lines if line.startswith('  -')]
+        wallet = [g for g in WALLET_GROUPS if g in lines] + [o for o in WALLET_OPTIONS if o in options]
+        assert_equal(wallet, WALLET_GROUPS + WALLET_OPTIONS if self.is_wallet_compiled() else [])
         self.nodes[0].start(extra_args=['-h', '-help-debug'])
         debug_text = self.get_node_output(ret_code_expected=0)[0].decode('utf-8')
 
@@ -66,7 +79,7 @@ class HelpTest(BitcoinTestFramework):
         self.nodes[0].start(extra_args=['--version'])
         # Node should exit immediately and output version to stdout.
         output, _ = self.get_node_output(ret_code_expected=0)
-        assert b'version' in output
+        assert output.decode('utf-8').startswith('Yacoin version'), output[0:60]
         self.log.info("Version text received: {} (...)".format(output[0:60]))
         # # Test that arguments not in the help results in an error
         # self.log.info("Start bitcoind with -fakearg to make sure it does not start")
