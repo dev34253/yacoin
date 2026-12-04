@@ -76,14 +76,16 @@
 #           Dockerfile, no other line and no .sources file), the modes
 #           that run tests stop early on a tree without the scripts,
 #           targets and files they need, the Linux release build modes
-#           (build, build-low-difficulty), the sanitizer modes
+#           (build, build-low-difficulty; without --enable-glibc-back-compat,
+#           and they run "make -C src check-symbols" after make and before
+#           make install and fail when it fails), the sanitizer modes
 #           (unit-tests-asan, unit-tests-tsan, functional-tests-asan) and the
 #           coverage modes (cov-unit, cov-functional; 22.04 image) configure
 #           with their flags (unit-tests-asan also with SANITIZE=address and
 #           undefined, and rejects other values; -g1 in unit-tests-asan and
 #           functional-tests-asan), the functional modes and cov-functional
 #           configure without the low-difficulty parameters,
-#           build-low-difficulty, unit-tests and the unit
+#           build-low-difficulty, unit-tests, no-wallet and the unit
 #           sanitizer modes run the unit test suites of their build with JOBS
 #           (the sanitizer modes with their runtime options and nothing else
 #           does, unit-tests-tsan with address randomisation off) and fail when
@@ -94,7 +96,9 @@
 #           unit-tests configures with --enable-bench (unit-tests-asan and
 #           unit-tests-tsan without it) and then runs bench_yacoin
 #           -time=0.01 (the others do not)
-#           and fails when it fails or the build made no bench_yacoin,
+#           and fails when it fails or the build made no bench_yacoin (no-wallet
+#           as unit-tests, with --disable-wallet, then runs test_runner.py on
+#           two scripts and fails when it fails or made no yacoind or yacoin-cli),
 #           the sanitizer modes stop on a tree without their suppression
 #           file (unit-tests-asan and functional-tests-asan also without
 #           their lists, functional-tests-asan with a runner without
@@ -1120,7 +1124,7 @@ step_devsh() {
     write_stub_docker "$bin/docker"
     local dlog="$work/devsh/docker.log" mode tag
     tag=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag ubuntu.22.04 2>/dev/null) || tag="(no --print-tag)"
-    for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests functional-tests build-low-difficulty warnings; do
+    for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests no-wallet functional-tests build-low-difficulty warnings; do
         rm -f "$dlog"
         PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u LOCAL_REPO "$a/dev.sh" container --no-image-build \
             --no-cache "$mode" > "$work/devsh/a.log" 2>&1 || fail "devsh: container $mode in a"
@@ -1374,9 +1378,10 @@ step_smoke() {
         grep -q 'fuzz-corpus' "$work/out.txt" || fail "smoke: $image: the mode list does not name fuzz-corpus"
         grep -q 'functional-tests-asan' "$work/out.txt" || fail "smoke: $image: the mode list does not name functional-tests-asan"
         grep -q 'warnings' "$work/out.txt" || fail "smoke: $image: the mode list does not name warnings"
+        grep -q 'no-wallet' "$work/out.txt" || fail "smoke: $image: the mode list does not name no-wallet"
         # The modes that run tests must stop early, with a clear message, on
         # a tree without the scripts and targets they need.
-        for mode in unit-tests unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty cov-unit cov-functional warnings; do
+        for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty cov-unit cov-functional warnings; do
             expect_status 1 "smoke: $image: $mode stops on a tree without its scripts" \
                 docker run --rm -v "$fake:/src" "$tag" "$mode"
             grep -q 'error: ' "$work/out.txt" || fail "smoke: $image: $mode gave no 'error: ' message"
@@ -1391,12 +1396,36 @@ step_smoke() {
             want_low=0 has_low=0
             [[ $mode != build-low-difficulty ]] || want_low=1
             [[ " $args " != *" --enable-low-difficulty-for-development "* ]] || has_low=1
-            if [[ " $args " == *" --enable-glibc-back-compat "* && " $args " == *" LDFLAGS=-static-libstdc++ "* &&
+            if [[ " $args " != *" --enable-glibc-back-compat "* && " $args " == *" --enable-reduce-exports "* &&
+                  " $args " == *" LDFLAGS=-static-libstdc++ "* && " $args " == *" --prefix=/ "* &&
                   $want_low == "$has_low" ]]; then
                 pass "smoke: $image: $mode configures with: $args"
             else
                 tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode configure arguments: $args"
             fi
+        done
+        # The release build modes run make, then "make -C src check-symbols",
+        # then make install, and fail when the check fails, before make
+        # install and the tests.
+        local steps
+        for mode in build build-low-difficulty; do
+            make_unit_stub "$stub" "$tag" 0
+            docker run --rm -v "$stub:/src" "$tag" "$mode" > "$work/out.txt" 2>&1 && status=0 || status=$?
+            steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
+            steps=${steps//$'\n'/ }
+            if [[ $status == 0 && "$steps" == "all check-symbols install" ]]; then
+                pass "smoke: $image: $mode runs: $steps"
+            else
+                tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode (exit status $status) runs: $steps"
+            fi
+            make_unit_stub "$stub" "$tag" 0 0 5
+            expect_status 2 "smoke: $image: $mode fails when the symbol check fails" \
+                docker run --rm -v "$stub:/src" "$tag" "$mode"
+            steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
+            steps=${steps//$'\n'/ }
+            [[ "$steps" == "all check-symbols" ]] ||
+                fail "smoke: $image: $mode with a failing symbol check runs: $steps"
+            [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests after a failing symbol check"
         done
         # build-low-difficulty runs every unit test suite of the test_bitcoin
         # it built in the tree, JOBS at a time, logs to its own directory,
@@ -1492,9 +1521,9 @@ step_smoke() {
         # The sanitizer modes run in the 22.04 image only; the others refuse
         # them before the build.
         local unconfined=(--security-opt seccomp=unconfined) opts=()
-        local unit_modes=(unit-tests unit-tests-asan unit-tests-tsan)
+        local unit_modes=(unit-tests no-wallet unit-tests-asan unit-tests-tsan)
         if [[ "$image" != ubuntu.22.04 ]]; then
-            unit_modes=(unit-tests)
+            unit_modes=(unit-tests no-wallet)
             for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan; do
                 opts=()
                 [[ $mode != unit-tests-tsan ]] || opts=("${unconfined[@]}")
@@ -1576,7 +1605,7 @@ step_smoke() {
         # modes set their sanitizers' runtime options (the tree's
         # suppressions), and only they do; unit-tests-tsan runs the suites
         # with address randomisation off.
-        local env_got pers_got want_env bench_got configure_got
+        local env_got pers_got want_env bench_got configure_got runner_got
         for mode in "${unit_modes[@]}"; do
             opts=()
             [[ $mode != unit-tests-tsan ]] || opts=("${unconfined[@]}")
@@ -1601,9 +1630,13 @@ step_smoke() {
             env_got=$(cat "$stub/suites-env" 2>/dev/null || echo "run-unit-suites.sh did not run")
             [[ "$env_got" == "$want_env" ]] && pass "smoke: $image: $mode runs the suites with: $env_got" ||
                 fail "smoke: $image: $mode runs the suites with: $env_got (want $want_env)"
-            # unit-tests, and only it, configures with --enable-bench.
+            # unit-tests and no-wallet, and only they, configure with --enable-bench.
             configure_got=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
-            if [[ $mode == unit-tests ]]; then
+            runner_got=$(cat "$stub/runner-args" 2>/dev/null || echo "test_runner.py did not run")
+            grep -q '^Yacoin version stub$' "$work/out.txt" || runner_got+=" (and printed no version line)"
+            [[ $mode != no-wallet || " $configure_got " == *" --disable-wallet "* ]] ||
+                fail "smoke: $image: $mode configures without --disable-wallet: $configure_got"
+            if [[ $mode == unit-tests || $mode == no-wallet ]]; then
                 [[ " $configure_got " == *" --enable-bench "* ]] &&
                     pass "smoke: $image: $mode configures with --enable-bench" ||
                     fail "smoke: $image: $mode configures without --enable-bench: $configure_got"
@@ -1628,7 +1661,7 @@ step_smoke() {
             # unit-tests, and only it, then runs the benchmarks once in their
             # short mode, after printing the CPU model.
             bench_got=$(cat "$stub/bench-args" 2>/dev/null || echo "bench_yacoin did not run")
-            if [[ $mode == unit-tests ]]; then
+            if [[ $mode == unit-tests || $mode == no-wallet ]]; then
                 if [[ "$bench_got" == "-time=0.01" ]] && grep -q '^CPU: ' "$work/out.txt"; then
                     pass "smoke: $image: $mode prints the CPU model and runs: bench_yacoin $bench_got"
                 else
@@ -1646,6 +1679,21 @@ step_smoke() {
             else
                 [[ "$bench_got" == "bench_yacoin did not run" ]] && pass "smoke: $image: $mode runs no benchmark" ||
                     fail "smoke: $image: $mode runs: bench_yacoin $bench_got"
+            fi
+            # no-wallet then prints the version line and runs the two scripts
+            # on its build; it fails when the runner fails or a binary is missing.
+            if [[ $mode == no-wallet ]]; then
+                [[ "$runner_got" == "--chain=regtest --tmpdirprefix=/src/build/docker-$image/no-wallet/test/tmp feature_help.py rpc_help.py" ]] &&
+                    pass "smoke: $image: $mode prints the version line and runs: test_runner.py $runner_got" ||
+                    fail "smoke: $image: $mode runs: test_runner.py $runner_got"
+                make_tests_stub "$stub" "$tag" 0
+                expect_status 5 "smoke: $image: $mode fails when the functional test runner fails" \
+                    docker run --rm -v "$stub:/src" -e STUB_RUNNER_STATUS=5 "$tag" "$mode"
+                for bin in yacoind yacoin-cli; do
+                    make_tests_stub "$stub" "$tag" 0 "no-$bin"
+                    expect_status 1 "smoke: $image: $mode stops when the build made no $bin" docker run --rm -v "$stub:/src" "$tag" "$mode"
+                    grep -q "error: the build made no .*src/$bin\$" "$work/out.txt" || fail "smoke: $image: $mode without $bin gave no 'error: ' message"
+                done
             fi
             make_tests_stub "$stub" "$tag" 3
             expect_status 3 "smoke: $image: $mode fails when a unit test suite fails" \
@@ -2099,11 +2147,19 @@ make_fuzz_stub() {
 # arguments in /src/suites-args, the sanitizer options it gets in
 # /src/suites-env and its personality in /src/suites-personality, then exits
 # with <status>. bench_yacoin records its arguments in /src/bench-args and
-# exits with STUB_BENCH_STATUS (default 0).
-# make_tests_stub <dir> <tag> <status> [no-binary|no-bench]
+# exits with STUB_BENCH_STATUS (default 0). src/yacoind and src/yacoin-cli
+# (not with "no-<name>") print a version line and two option groups, and
+# test/functional/test_runner.py records its arguments in /src/runner-args and
+# exits with STUB_RUNNER_STATUS (default 0).
+# make_tests_stub <dir> <tag> <status> [no-binary|no-bench|no-yacoind|no-yacoin-cli]
 make_tests_stub() {
-    local d="$1" tag="$2" bin="" bench=""
+    local d="$1" tag="$2" bin="" bench="" nodes="" b
     make_configure_stub "$d" "$tag"
+    for b in yacoind yacoin-cli; do [[ "${4:-}" == "no-$b" ]] || nodes+="cp /src/stub-node src/$b; "; done
+    printf '#!/bin/sh\necho "Yacoin version stub"\nprintf "Options:\\nConnection options:\\n"\n' > "$d/stub-node"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' '# --sanitizer-logs --exclude-file --chain --include-file' 'echo "$@" > /src/runner-args' 'exit ${STUB_RUNNER_STATUS:-0}' > "$d/test/functional/test_runner.py"
+    chmod +x "$d/stub-node" "$d/test/functional/test_runner.py"
     [[ "${4:-}" == no-binary ]] ||
         bin='printf "#!/bin/sh\nexit 1\n" > src/test/test_bitcoin; chmod +x src/test/test_bitcoin'
     [[ "${4:-}" == no-binary || "${4:-}" == no-bench ]] ||
@@ -2111,7 +2167,7 @@ make_tests_stub() {
     # configure runs in the build directory and leaves a src/Makefile there.
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'mkdir -p src/test src/bench' \
-        'printf "test/test_bitcoin bench/bench_yacoin:\n" > src/Makefile' "$bin" "$bench" > "$d/configure"
+        'printf "test/test_bitcoin bench/bench_yacoin yacoind yacoin-cli:\n" > src/Makefile' "$bin" "$bench" "$nodes" > "$d/configure"
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/suites-args' \
         'echo "ASAN_OPTIONS=${ASAN_OPTIONS:-} LSAN_OPTIONS=${LSAN_OPTIONS:-} UBSAN_OPTIONS=${UBSAN_OPTIONS:-} TSAN_OPTIONS=${TSAN_OPTIONS:-}" > /src/suites-env' \
@@ -2120,18 +2176,23 @@ make_tests_stub() {
     chmod +x "$d/configure"
 }
 
-# A stub source tree for build-low-difficulty: depends, autogen.sh, configure,
-# make and make install are no-ops, src/test/test_bitcoin exists,
-# contrib/devtools/run-unit-suites.sh records its arguments in
+# A stub source tree for the release build modes (build,
+# build-low-difficulty): depends and autogen.sh are no-ops, configure records
+# its arguments in /src/configure-args, make, "make -C src check-symbols" and
+# make install append "all", "check-symbols" and "install" to /src/steps (the
+# check then exits with <symbols status>, default 0), src/test/test_bitcoin
+# exists, contrib/devtools/run-unit-suites.sh records its arguments in
 # /src/suites-args and exits with <status>, and
 # test/functional/test_runner.py records its arguments in /src/runner-args
 # and exits with <runner status> (default 0).
-# make_unit_stub <dir> <tag> <status> [runner status]
+# make_unit_stub <dir> <tag> <status> [runner status] [symbols status]
 make_unit_stub() {
     local d="$1" tag="$2"
     make_configure_stub "$d" "$tag"
     # shellcheck disable=SC2016 # expanded by the stub
-    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'printf "all:\ninstall:\n" > Makefile' > "$d/configure"
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' \
+        'printf "all:\n\t@echo all >> /src/steps\ninstall:\n\t@echo install >> /src/steps\n" > Makefile' \
+        'printf "check-symbols:\n\t@echo check-symbols >> /src/steps\n\t@exit '"${5:-0}"'\n" > src/Makefile' > "$d/configure"
     mkdir -p "$d/src/test"
     printf '#!/bin/sh\nexit 1\n' > "$d/src/test/test_bitcoin"
     # shellcheck disable=SC2016 # expanded by the stub

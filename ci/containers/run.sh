@@ -14,7 +14,7 @@ Usage: ci/containers/run.sh [options] <image> [mode]
 
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
   mode    ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
-          unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests,
+          no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests,
           functional-tests-asan, cov-unit, cov-functional, warnings
           windows, macos: build (the only mode)
 

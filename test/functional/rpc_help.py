@@ -5,7 +5,9 @@
 """Test the help RPC.
 
 - The categories of help() on a default node, with -disablewallet (no
-  wallet commands at all) and with -addressindex -tokenindex.
+  wallet commands at all) and with -addressindex -tokenindex; the Wallet
+  category, getwalletinfo and listmytokens only in a build with the wallet.
+- gettimechaininfo through yacoin-cli gives the chain regtest.
 - Every listed command's help starts with its name.
 - Hidden commands are not listed but have help.
 - Unknown commands and too many arguments.
@@ -40,12 +42,22 @@ class HelpRpcTest(BitcoinTestFramework):
     def run_test(self):
         node, nowallet, indexed = self.nodes
 
-        self.log.info("Categories")
-        assert_equal(categories(node), BASE_CATEGORIES + ['Wallet'])
+        wallet = bool(self.is_wallet_compiled())
+        self.log.info("Categories (wallet compiled: %s)" % wallet)
+        wallet_category = ['Wallet'] if wallet else []
+        assert_equal(categories(node), BASE_CATEGORIES + wallet_category)
         assert_equal(categories(nowallet), BASE_CATEGORIES)
-        assert_equal(categories(indexed), ['Addressindex'] + BASE_CATEGORIES + ['Wallet'])
+        assert_equal(categories(indexed), ['Addressindex'] + BASE_CATEGORIES + wallet_category)
         assert_equal(nowallet.help('getbalance'), 'help: unknown command: getbalance')
         assert_raises_rpc_error(-32601, "Method not found", nowallet.getbalance)
+
+        self.log.info("The wallet's commands are listed only in a build with the wallet")
+        listed = listed_commands(node)
+        assert 'gettimechaininfo' in listed
+        assert_equal(['getwalletinfo' in listed, 'listmytokens' in listed], [wallet, wallet])
+
+        self.log.info("gettimechaininfo through yacoin-cli")
+        assert_equal(node.cli.gettimechaininfo()['chain'], 'regtest')
 
         self.log.info("Every listed command's help starts with its name")
         commands = listed_commands(indexed)
@@ -59,8 +71,8 @@ class HelpRpcTest(BitcoinTestFramework):
                            expected="not(calculateblockchash == calculateblockhash)")
 
         self.log.info("Hidden commands have help but are not listed")
-        for command in ['setmocktime', 'invalidateblock', 'waitfornewblock', 'waitforblock',
-                        'waitforblockheight', 'logging', 'resendwallettransactions']:
+        hidden = ['setmocktime', 'invalidateblock', 'waitfornewblock', 'waitforblock', 'waitforblockheight', 'logging']
+        for command in hidden + (['resendwallettransactions'] if wallet else []):
             assert command not in commands
             assert node.help(command).startswith(command), command
         for command in ['echo', 'echojson']:

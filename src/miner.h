@@ -205,10 +205,10 @@ void FormatHashBuffers(CBlock* pblock, char* pmidstate, char* pdata,
                        char* phash1);
 void FormatHashBuffers_64bit_nTime(char* pblock, char* pmidstate, char* pdata,
                                    char* phash1);
-
+#ifdef ENABLE_WALLET
 /** Check mined proof-of-work block */
 bool CheckWork(CBlock* pblock, CWallet& wallet, CReserveKey& reservekey);
-
+#endif
 /** Base sha256 mining transform */
 void SHA256Transform(void* pstate, void* pinput, const void* pinit);
 

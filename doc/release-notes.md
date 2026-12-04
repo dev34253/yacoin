@@ -66,6 +66,9 @@ Unreleased
 ### Build changes
 
 - The Linux binaries are built on Ubuntu 22.04 with gcc 11.4.
+- The Linux release build checks its programs with `contrib/devtools/symbol-check.py` (`make -C src check-symbols`): they
+  need no glibc symbol version newer than 2.35 and only the allowed shared libraries. The build is configured without
+  `--enable-glibc-back-compat`.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.
 - The macOS binaries are built on Ubuntu 24.04 with clang 18.1.3 and lld 18.1.3, against the macOS 14.0 SDK of Xcode 15.0.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
@@ -97,3 +100,7 @@ Unreleased
 - 32-bit builds (i686 Linux, 32-bit Windows, 32-bit ARM and other 32-bit hosts) are no longer supported.
   `configure` stops at once for 32-bit host triplets such as `i686-pc-linux-gnu`, `i686-w64-mingw32`,
   `arm-linux-gnueabihf` and `mipsel-linux-gnu`, and for a C++ compiler that builds 32-bit code.
+- A build configured with `--disable-wallet` compiles and links `yacoind`, `yacoin-cli`, `test_bitcoin` and, with
+  `--enable-bench`, `bench_yacoin`; it still needs the Berkeley DB headers. Such a build has no wallet options, and the
+  RPCs whose code calls the wallet are not compiled in it: the wallet's RPCs, `getwork`, `issue`, `transfer`,
+  `transferfromaddress`, `reissue` and `listmytokens`. Mining with `-gen` or `setgenerate` needs a build with the wallet.

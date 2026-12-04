@@ -66,6 +66,7 @@ with this checkout mounted:
 
 ```sh
 ./dev.sh container unit-tests                # ubuntu.22.04 image: test_bitcoin, all suites in parallel, then bench_yacoin once (short)
+./dev.sh container no-wallet                 # the build without the wallet: its unit tests, bench_yacoin, feature_help.py and rpc_help.py
 ./dev.sh container functional-tests          # ubuntu.22.04 image: mainnet build, the functional tests on regtest, 4 in parallel
 ./dev.sh container unit-tests-asan           # all unit test suites under ASan/LSan/UBSan (see AddressSanitizer below)
 ./dev.sh container unit-tests-tsan           # all unit test suites under ThreadSanitizer (see ThreadSanitizer below)
@@ -80,7 +81,7 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ```
 
 Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image: `build` (default), `build-low-difficulty`,
-`unit-tests`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit`,
+`unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit`,
 `cov-functional` and `warnings`; `windows` and `macos` only build.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
@@ -88,7 +89,8 @@ Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image:
   `build/docker-<image>/functional-tests/test/tmp/`. `warnings` writes the build's output to `build/docker-ubuntu.22.04/warnings/build.log`
   and prints the counts of `contrib/devtools/warning-count.py` (see `ci/containers/README.md`).
 - The `build` mode does what the CI release jobs do: depends with Qt into `depends/<host>/` in the checkout (not into the
-  shared cache of `./dev.sh depends`), configure in the source tree, and `make install` into `release-root/`. `build-low-difficulty` does the same with
+  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol check of the programs
+  (`make -C src check-symbols`, see `doc/cross-compilation-with-depends-system.md`), and `make install` into `release-root/`. `build-low-difficulty` does the same with
   `--enable-low-difficulty-for-development` and then runs all unit test suites of that build's `src/test/test_bitcoin` and the
   functional test scripts listed in `test/functional/regtest-excluded-scripts`, as the CI job `build-low-difficulty` does;
   their logs are in `build/docker-<image>/build-low-difficulty/unit-test-logs/` and `.../build-low-difficulty/test/tmp/`. Because both
@@ -141,7 +143,7 @@ Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image:
   `contrib/` with ruff 0.17.5. The tools run in the pinned Ubuntu 22.04 base, so local and CI runs use the same versions; the archives
   are checked against pinned SHA-256 hashes before use. It needs Docker, curl, git and Python 3.10 or newer; the first run downloads
   the archives and the Ubuntu 22.04 base image. The lint runs right after the checkout in
-  `unit-tests`, a short job that runs on every pull request commit and push. The scripts and checks are listed in
+  `unit-tests`, a job that runs on every pull request commit and push. The scripts and checks are listed in
   `ci/containers/README.md` (Lint), with the allow file and how to lower the recorded Boost value.
 
 ## Build variants
