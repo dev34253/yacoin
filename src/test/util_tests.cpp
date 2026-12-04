@@ -139,6 +139,26 @@ BOOST_AUTO_TEST_CASE(util_DateTimeStrFormat_formats)
     BOOST_CHECK_EQUAL(DateTimeStrFormat(-1), "1969-12-31 23:59:59 UTC");
 }
 
+BOOST_AUTO_TEST_CASE(util_DateTimeStrFormat_range)
+{
+    // Dates from 1901-12-13 20:45:51 back and from 2038-01-19 03:14:09 on
+    BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M:%S", -2147483649LL), "1901-12-13 20:45:51");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M:%S", 2147483649LL), "2038-01-19 03:14:09");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M:%S", 4294967295LL), "2106-02-07 06:28:15");
+    // The first and the last second formatted: 1400-01-01 00:00:00 and 9999-12-31 23:59:59
+    BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M:%S", -17987443200LL), "1400-01-01 00:00:00");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat("%a, %d %b %Y %H:%M:%S +0000", -17987443200LL), "Wed, 01 Jan 1400 00:00:00 +0000");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M:%S", 253402300799LL), "9999-12-31 23:59:59");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat("%a, %d %b %Y %H:%M:%S +0000", 253402300799LL), "Fri, 31 Dec 9999 23:59:59 +0000");
+    // Any other time gives an empty string
+    const int64_t outside[] = {std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::min() + 1, -17987443201LL,
+                               253402300800LL, std::numeric_limits<int64_t>::max() - 1, std::numeric_limits<int64_t>::max()};
+    for (const int64_t t : outside) {
+        BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M:%S", t), "");
+        BOOST_CHECK_EQUAL(DateTimeStrFormat(t), "");
+    }
+}
+
 BOOST_AUTO_TEST_CASE(util_time_clocks_agree)
 {
     // GetTimeMillis(), GetTimeMicros() and time() read the system clock: they agree within
@@ -1539,6 +1559,32 @@ BOOST_AUTO_TEST_CASE(util_DecodeDumpTime)
     // 1969-12-31 23:59:59 and 2038-01-19 03:14:07
     BOOST_CHECK_EQUAL(DecodeDumpTime("1969-12-31T23:59:59Z"), -1);
     BOOST_CHECK_EQUAL(DecodeDumpTime("2038-01-19T03:14:07Z"), 2147483647);
+    // Dates from 2038-01-19 03:14:08 up to the year 9999, and from the year 1400
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2038-01-19T03:14:08Z"), 2147483648LL);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2106-02-07T06:28:15Z"), 4294967295LL);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("9999-12-31T23:59:59Z"), 253402300799LL);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("1400-01-01T00:00:00Z"), -17987443200LL);
+    // Words in place of the digits: 0
+    BOOST_CHECK_EQUAL(DecodeDumpTime("+infinity"), 0);
+
+    // EncodeDumpTime and DecodeDumpTime round trip from 1400-01-01 00:00:00 to 9999-12-31 23:59:59
+    const int64_t times[] = {-17987443200LL, -17987443199LL, -2208988800LL, -2147483649LL, -1, 0, 951782400, 1317425777,
+                             2147483647, 2147483648LL, 4294967295LL, 4102444800LL, 253402300798LL, 253402300799LL};
+    for (const int64_t t : times) {
+        BOOST_CHECK_EQUAL(DecodeDumpTime(EncodeDumpTime(t)), t);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(util_DaysFromCivil)
+{
+    BOOST_CHECK_EQUAL(DaysFromCivil(1970, 1, 1), 0);
+    BOOST_CHECK_EQUAL(DaysFromCivil(1969, 12, 31), -1);
+    BOOST_CHECK_EQUAL(DaysFromCivil(2000, 2, 29), 11016);
+    BOOST_CHECK_EQUAL(DaysFromCivil(2000, 3, 1), 11017);
+    BOOST_CHECK_EQUAL(DaysFromCivil(2100, 3, 1), 47541);
+    BOOST_CHECK_EQUAL(DaysFromCivil(1400, 1, 1), -208188);
+    BOOST_CHECK_EQUAL(DaysFromCivil(9999, 12, 31), 2932896);
+    BOOST_CHECK_EQUAL(DaysFromCivil(10000, 1, 1), 2932897);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
