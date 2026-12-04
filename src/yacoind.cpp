@@ -23,7 +23,6 @@
 #include "utilstrencodings.h"
 
 #include <boost/thread.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 #include <stdio.h>
 
 /* Introduction text for doxygen: */
@@ -127,7 +126,7 @@ bool AppInit(int argc, char* argv[])
         // Command-line RPC
         for (int i = 1; i < argc; ++i)
         {
-            if (!IsSwitchChar(argv[i][0]) && !boost::algorithm::istarts_with(argv[i], "yacoin:"))
+            if (!IsSwitchChar(argv[i][0]) && !StartsWithCaseInsensitive(argv[i], "yacoin:"))
             {
                 fCommandLine = true;
             }

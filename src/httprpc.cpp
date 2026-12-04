@@ -17,8 +17,6 @@
 #include "crypto/hmac_sha256.h"
 #include <stdio.h>
 
-#include <boost/algorithm/string.hpp> // boost::trim
-
 /** WWW-Authenticate to present with 401 Unauthorized response */
 static const char* WWW_AUTH_HEADER_DATA = "Basic realm=\"jsonrpc\"";
 
@@ -94,7 +92,7 @@ static bool multiUserAuthorized(std::string strUserPass)
     for (const std::string& strRPCAuth : gArgs.GetArgs("-rpcauth")) {
         //Search for multi-user login/pass "rpcauth" from config
         std::vector<std::string> vFields;
-        boost::split(vFields, strRPCAuth, boost::is_any_of(":$"));
+        vFields = SplitString(strRPCAuth, ":$");
         if (vFields.size() != 3) {
             //Incorrect formatting in config file
             continue;
@@ -129,7 +127,7 @@ static bool RPCAuthorized(const std::string& strAuth, std::string& strAuthUserna
     if (strAuth.substr(0, 6) != "Basic ")
         return false;
     std::string strUserPass64 = strAuth.substr(6);
-    boost::trim(strUserPass64);
+    strUserPass64 = TrimString(strUserPass64);
     std::string strUserPass = DecodeBase64(strUserPass64);
 
     if (strUserPass.find(":") != std::string::npos)

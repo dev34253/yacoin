@@ -31,10 +31,10 @@
 #include "util.h"
 #include "ui_interface.h"
 #include "utilmoneystr.h"
+#include "utilstrencodings.h"
 
 #include <assert.h>
 
-#include <boost/algorithm/string/replace.hpp>
 #include <boost/thread.hpp>
 
 // TACA: OLD LOGIC BEGIN
@@ -1023,7 +1023,7 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
 
     if ( !strCmd.empty())
     {
-        boost::replace_all(strCmd, "%s", wtxIn.GetHash().GetHex());
+        ReplaceAll(strCmd, "%s", wtxIn.GetHash().GetHex());
         boost::thread t(runCommand, strCmd); // thread runs free
     }
 

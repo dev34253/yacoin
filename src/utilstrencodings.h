@@ -150,4 +150,23 @@ bool TimingResistantEqual(const T& a, const T& b)
  */
 bool ParseFixedPoint(const std::string &val, int decimals, int64_t *amount_out);
 
+/** Split str at every character of separators, keeping empty tokens; an empty str gives one empty token. */
+std::vector<std::string> SplitString(const std::string& str, const std::string& separators);
+/** str without leading and trailing ASCII white space (space, \f, \n, \r, \t, \v). */
+std::string TrimString(const std::string& str);
+/** str with the ASCII letters in lower or upper case; every other byte unchanged. */
+std::string ToLower(const std::string& str);
+std::string ToUpper(const std::string& str);
+/** Whether str begins with prefix or ends with suffix; an empty prefix or suffix always matches. */
+bool StartsWith(const std::string& str, const std::string& prefix);
+bool EndsWith(const std::string& str, const std::string& suffix);
+/** StartsWith with the ASCII letters compared without regard to case; other bytes compared as they are. */
+bool StartsWithCaseInsensitive(const std::string& str, const std::string& prefix);
+/** Replace every or the first occurrence of search, from left to right; inserted text is not searched
+ * again, and an empty search changes nothing. */
+void ReplaceAll(std::string& in_out, const std::string& search, const std::string& substitute);
+void ReplaceFirst(std::string& in_out, const std::string& search, const std::string& substitute);
+/** True for the ASCII digits '0'-'9' only. */
+constexpr inline bool IsDigit(char c) { return c >= '0' && c <= '9'; }
+
 #endif // YACOIN_UTILSTRENCODINGS_H

@@ -3,12 +3,12 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "util.h"
+#include "utilstrencodings.h"
 #include "test/test_bitcoin.h"
 
 #include <string>
 #include <vector>
 
-#include <boost/algorithm/string.hpp>
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(getarg_tests, BasicTestingSetup)
@@ -16,8 +16,10 @@ BOOST_FIXTURE_TEST_SUITE(getarg_tests, BasicTestingSetup)
 static void ResetArgs(const std::string& strArg)
 {
     std::vector<std::string> vecArg;
-    if (strArg.size())
-      boost::split(vecArg, strArg, boost::is_space(), boost::token_compress_on);
+    for (const std::string& arg : SplitString(strArg, " \t\n\v\f\r")) {
+        if (!arg.empty())
+            vecArg.push_back(arg);
+    }
 
     // Insert dummy executable name:
     vecArg.insert(vecArg.begin(), "testbitcoin");
@@ -104,6 +106,10 @@ BOOST_AUTO_TEST_CASE(stringarg)
     BOOST_CHECK_EQUAL(gArgs.GetArg("-foo", ""), "eleven");
     BOOST_CHECK_EQUAL(gArgs.GetArg("-foo", "eleven"), "eleven");
 
+    // Two spaces between two options
+    ResetArgs("-foo=eleven  -bar=twelve");
+    BOOST_CHECK_EQUAL(gArgs.GetArg("-foo", ""), "eleven");
+    BOOST_CHECK_EQUAL(gArgs.GetArg("-bar", ""), "twelve");
 }
 
 BOOST_AUTO_TEST_CASE(intarg)

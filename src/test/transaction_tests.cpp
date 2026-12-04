@@ -21,8 +21,6 @@
 #include <map>
 #include <string>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
 #include <boost/test/unit_test.hpp>
 
 typedef std::vector<unsigned char> valtype;
@@ -50,7 +48,7 @@ unsigned int ParseScriptFlags(std::string strFlags)
     }
     unsigned int flags = 0;
     std::vector<std::string> words;
-    boost::algorithm::split(words, strFlags, boost::algorithm::is_any_of(","));
+    words = SplitString(strFlags, ",");
 
     for (std::string word : words)
     {

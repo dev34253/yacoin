@@ -26,6 +26,8 @@ the other checks on the framework's regtest node.
   -printtoconsole.
 - -detachdb, -btcyacprovider and -usdbtcprovider, which no code reads: the
   node starts with them and answers RPC.
+- A trailing argument in the yacoin: URI form with a mixed-case scheme: the
+  node starts and answers RPC.
 - -conf (relative and absolute), the command line winning over the
   file, the first of two values in a file winning, sections, and a
   negated option in the file and on the command line.
@@ -217,6 +219,11 @@ class ConfArgsTest(BitcoinTestFramework):
 
         self.log.info("Options no code reads: -detachdb, -btcyacprovider, -usdbtcprovider")
         self.start_node(0, ['-detachdb', '-btcyacprovider=a', '-usdbtcprovider=b'])
+        assert_equal(node.getblockcount(), count)
+        self.stop_node(0)
+
+        self.log.info("A trailing yacoin: URI argument with a mixed-case scheme")
+        self.start_node(0, ['YaCoin:example'])
         assert_equal(node.getblockcount(), count)
         self.stop_node(0)
 
