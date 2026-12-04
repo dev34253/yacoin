@@ -341,7 +341,7 @@ libyacoin_common_a_SOURCES = \
 
 # util: shared between all executables.
 # This library *must* be included to make sure that the glibc
-# backward-compatibility objects and their sanity checks are linked.
+# sanity checks are linked.
 libyacoin_util_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
 libyacoin_util_a_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
 libyacoin_util_a_SOURCES = \
@@ -362,10 +362,6 @@ libyacoin_util_a_SOURCES = \
   utilstrencodings.cpp \
   utiltime.cpp \
   $(BITCOIN_CORE_H)
-
-if GLIBC_BACK_COMPAT
-libyacoin_util_a_SOURCES += compat/glibc_compat.cpp
-endif
 
 # cli: shared between yacoin-cli and yacoin-qt
 libyacoin_cli_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)
@@ -425,10 +421,6 @@ yacoin_cli_LDADD += $(BOOST_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_LIBS)
 #if BUILD_BITCOIN_LIBS
 #include_HEADERS = script/bitcoinconsensus.h
 #libyacoinconsensus_la_SOURCES = $(crypto_libyacoin_crypto_a_SOURCES) $(libyacoin_consensus_a_SOURCES)
-
-#if GLIBC_BACK_COMPAT
-#  libyacoinconsensus_la_SOURCES += compat/glibc_compat.cpp
-#endif
 
 #libyacoinconsensus_la_LDFLAGS = $(AM_LDFLAGS) -no-undefined $(RELDFLAGS)
 #libyacoinconsensus_la_LIBADD = $(LIBSECP256K1)
