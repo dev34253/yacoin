@@ -3,8 +3,8 @@
 // Copyright (c) 2013 The NovaCoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-#ifndef NOVACOIN_MINER_H
-#define NOVACOIN_MINER_H
+#ifndef BITCOIN_MINER_H
+#define BITCOIN_MINER_H
 
 #ifndef BITCOIN_MAIN_H
 #include "main.h"
@@ -213,4 +213,4 @@ bool CheckWork(CBlock* pblock, CWallet& wallet, CReserveKey& reservekey);
 void SHA256Transform(void* pstate, void* pinput, const void* pinit);
 
 int GenerateYacoins(bool fGenerate, int nThreads, int nblocks = -10);
-#endif  // NOVACOIN_MINER_H
+#endif  // BITCOIN_MINER_H

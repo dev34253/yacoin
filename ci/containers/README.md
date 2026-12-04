@@ -12,14 +12,14 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, and of `all-jobs-passed.sh` |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
-| `check.sh` | The image checks: lint of the CI and developer scripts and the workflows (see [Lint](#lint)), image tags, digest pins, `dev.sh`'s shared cache (no Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
+| `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), image tags, digest pins, `dev.sh`'s shared cache (no Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone |
 
 ```bash
 ./dev.sh container unit-tests                  # ubuntu.22.04 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
 ci/containers/check.sh                          # all images: lint, tag, static, devsh, build, smoke, ccache
-ci/containers/check.sh --steps lint             # the lint of the scripts and workflows, as CI runs it
+ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
 ci/containers/image-tag.sh ubuntu.22.04         # the tag CI runs the ubuntu.22.04 image under
 ci/containers/check.sh --steps cache windows    # slow: two builds with one cache
 ci/containers/parity.sh ubuntu.22.04            # parity with the image CI uses, then build, unit-tests, functional-tests and build-low-difficulty
@@ -185,21 +185,36 @@ with `NO_QT=1` and configure runs with `--without-gui`, as Qt does not build wit
 
 ## Lint
 
-`check.sh --steps lint` checks the shell scripts that build and test the tree, and the workflows:
+`check.sh --steps lint` checks the shell scripts that build and test the tree, the workflows and the sources:
 
 - the scripts of this directory, `dev.sh`, `contrib/devtools/run-unit-suites.sh`, `contrib/devtools/coverage-capture.sh`,
   `ci/depends-sources.sh` and the image action's `registry-state.sh` (`LINT_SCRIPTS` in `check.sh`): `bash -n`, shellcheck 0.11.0
   (`-x --severity=warning`), and no `grep -q` at the end of a pipe (under `pipefail` a match can read as no match);
 - `.github/workflows/*.yml`: actionlint 1.7.12, which also runs shellcheck on the `run:` scripts at the same severity;
 - every `uses:` under `.github/`: a local action or a published action by full commit SHA with its version in a comment (see
-  [GitHub Actions](#github-actions)).
+  [GitHub Actions](#github-actions));
+- the headers under `src/` outside `src/leveldb/`, `src/secp256k1/`, `src/univalue/`, `src/crypto/ctaes/`, `src/scrypt-jane/` and
+  `src/tinyformat.h` (`contrib/devtools/lint-tree.py`): an include guard in the path form, `#ifndef` and `#define` of
+  `BITCOIN_<PATH>_H` or `YACOIN_<PATH>_H` (`<PATH>` the path below `src/` in upper case, every other character as `_`; a leading
+  `#ifndef __cplusplus` block may come first), no guard in two headers, and no `using namespace`;
+- the Boost includes (active `#include` lines naming `boost/`, in `<>` or `""`) of the C and C++ files under `src/` outside those
+  directories: at most the value in `contrib/devtools/lint-counts.json`. The step prints the count and the value; when the count is
+  lower, it says the value can be lowered, and a change that removes Boost includes lowers it to the count;
+- the Python files under `test/functional/` and `contrib/` (`.py`, and scripts without an extension whose `#!` line names
+  `python`): ruff 0.17.5, from its release archive, checked against the SHA-256 in `check.sh` before use, like shellcheck and
+  actionlint, with the rule set of `contrib/devtools/lint-ruff.toml`; syntax errors always fail.
+
+Only files tracked by git are checked. `contrib/devtools/lint-allow.txt` holds the exceptions, one per line: a file and a rule
+(`include-guard`, `using-namespace` or a code of the ruff rule set); `#` starts a comment. An entry whose file does not exist, an
+unknown rule, a repeated entry and an entry the rule no longer needs (the rule reports nothing for the file) fail the step, naming the line.
 
 The tools run in the pinned Ubuntu 22.04 base, so local and CI runs use the same versions; the archives are checked against pinned
-SHA-256 hashes before use. They are the x86_64 release archives of shellcheck and actionlint (on another architecture Docker needs
-x86_64 emulation), kept in `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`). The step needs Docker and curl; the first run downloads
-the archives and the Ubuntu 22.04 base image. It prints both versions, and before the tree it checks planted cases, each with its
-expected result: an archive with another SHA-256, a shellcheck warning and a note, workflow errors, and a `grep -q` at the end of a pipe
-in copies of `dev.sh` and `run-unit-suites.sh`.
+SHA-256 hashes before use. They are the x86_64 release archives of shellcheck, actionlint and ruff (on another architecture Docker
+needs x86_64 emulation), kept in `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`). `lint-tree.py` runs on the host. The step needs
+Docker, curl, git and Python 3.10 or newer; the first run downloads the archives and the Ubuntu 22.04 base image. It prints the three
+versions, and before the tree it checks planted cases, each with its expected result: an archive with another SHA-256, a shellcheck
+warning and a note, workflow errors, a `grep -q` at the end of a pipe in copies of `dev.sh` and `run-unit-suites.sh`, and Python files
+with ruff findings, one allowed; it also runs the tests of `lint-tree.py` (`contrib/devtools/test/test_lint_tree.py`).
 
 The lint runs right after the checkout in `unit-tests`, a job that runs on every pull request commit and push.
 

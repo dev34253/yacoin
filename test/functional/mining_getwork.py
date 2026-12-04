@@ -22,7 +22,6 @@
 - Locked wallet with an empty keypool: the node crashes (known failure R-1).
 """
 
-import copy
 import threading
 
 from test_framework.authproxy import JSONRPCException

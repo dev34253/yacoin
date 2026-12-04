@@ -16,7 +16,11 @@
 #           version in a comment (first on planted copies, each with its
 #           expected result: an archive with another SHA-256 refused; a
 #           warning of shellcheck, workflow errors and a grep -q in dev.sh
-#           and run-unit-suites.sh reported; notes passed)
+#           and run-unit-suites.sh reported; notes passed); the checks of
+#           contrib/devtools/lint-tree.py (its tests first) on src/ (include
+#           guards, using namespace in headers, the Boost include count) and
+#           ruff on the Python files of test/functional/ and contrib/ (first
+#           on planted files), less contrib/devtools/lint-allow.txt
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
 #           workflow's use of them, its jobs and caches, and
 #           all-jobs-passed.sh (needs jq)
@@ -143,11 +147,11 @@
 #           macOS image the first downloads the SDK file and the second takes
 #           it from the cache without a download
 #
-# The lint tools come from the release archives of shellcheck and actionlint
-# (SHELLCHECK_URL, ACTIONLINT_URL), kept in $DEV_CACHE/lint (DEV_CACHE as for
-# dev.sh). The tools run in the pinned Ubuntu 22.04 base, so local and CI
-# runs use the same versions; the archives are checked against pinned
-# SHA-256 hashes before use. CHECK_WORKDIR keeps the work files.
+# The lint tools come from the release archives of shellcheck, actionlint and
+# ruff (SHELLCHECK_URL, ACTIONLINT_URL, RUFF_URL), kept in $DEV_CACHE/lint
+# (DEV_CACHE as for dev.sh). The tools run in the pinned Ubuntu 22.04 base,
+# so local and CI runs use the same versions; the archives are checked
+# against pinned SHA-256 hashes before use. CHECK_WORKDIR keeps the work files.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -181,8 +185,8 @@ failures=()
 pass() { echo "PASS  $*"; }
 fail() { echo "FAIL  $*"; failures+=("$*"); }
 
-# The lint tools: release archives of shellcheck and actionlint, checked
-# against these SHA-256 hashes before use.
+# The lint tools: release archives of shellcheck, actionlint and ruff,
+# checked against these SHA-256 hashes before use.
 SHELLCHECK_VERSION=0.11.0
 SHELLCHECK_ARCHIVE=shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.gz
 SHELLCHECK_URL=https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/$SHELLCHECK_ARCHIVE
@@ -191,6 +195,13 @@ ACTIONLINT_VERSION=1.7.12
 ACTIONLINT_ARCHIVE=actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz
 ACTIONLINT_URL=https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/$ACTIONLINT_ARCHIVE
 ACTIONLINT_SHA256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+RUFF_VERSION=0.17.5
+RUFF_ARCHIVE=ruff-x86_64-unknown-linux-musl.tar.gz
+RUFF_URL=https://github.com/astral-sh/ruff/releases/download/$RUFF_VERSION/$RUFF_ARCHIVE
+RUFF_SHA256=dc94b7e225b8910fb6f55298ada32d00e356dbd195a5ffb647847f388cb54f84
+# The source checks and ruff's rule set (contrib/devtools/).
+LINT_TREE=(python3 -I -B "$ROOT/contrib/devtools/lint-tree.py")
+LINT_RUFF=(ruff check --no-cache --config contrib/devtools/lint-ruff.toml --output-format concise -q)
 # The scripts the lint step checks, relative to the repository root.
 LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci/containers/entrypoint.macos.sh
               ci/containers/run.sh ci/containers/parity.sh ci/containers/check.sh ci/containers/image-tag.sh
@@ -215,11 +226,11 @@ archive_ok() {
 # The archives are kept between runs in lint/ of dev.sh's cache.
 lint_cache_dir() { echo "${DEV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/yacoin-dev}/lint"; }
 
-# lint_fetch <dir>: copies the two archives from the cache into <dir>, each
+# lint_fetch <dir>: copies the three archives from the cache into <dir>, each
 # downloaded into the cache first when the cache has no copy with its pinned
 # SHA-256 (a download with another hash is removed). A download gets two
-# tries of at most 40 s each, so both fit in the CI step's timeout. Prints a
-# line for each archive it could not provide and then fails.
+# tries of at most 40 s each, so all three fit in the CI step's timeout.
+# Prints a line for each archive it could not provide and then fails.
 lint_fetch() {
     local dir="$1" cache name url sha tmp out status=0
     cache=$(lint_cache_dir)
@@ -240,6 +251,7 @@ lint_fetch() {
     done <<EOF
 $SHELLCHECK_ARCHIVE $SHELLCHECK_URL $SHELLCHECK_SHA256
 $ACTIONLINT_ARCHIVE $ACTIONLINT_URL $ACTIONLINT_SHA256
+$RUFF_ARCHIVE $RUFF_URL $RUFF_SHA256
 EOF
     return "$status"
 }
@@ -260,22 +272,25 @@ lint_base() {
 
 # lint_tools <archive dir> <tree> <command> [arg...]: runs the command in the
 # pinned Ubuntu 22.04 base with the shellcheck and actionlint of the archives
-# in <archive dir> on PATH, without network, <tree> mounted read-only as the
-# working directory. Both archives are checked against their pinned SHA-256
-# first; when one differs, nothing runs and it returns 2.
+# in <archive dir> on PATH (and ruff, for a ruff command), without network,
+# <tree> mounted read-only as the working directory. The archives are checked
+# against their pinned SHA-256 first; when one differs, nothing runs and it
+# returns 2.
 lint_tools() {
     local archives="$1" tree="$2" base
     shift 2
     if ! archive_ok "$archives/$SHELLCHECK_ARCHIVE" "$SHELLCHECK_SHA256" ||
-       ! archive_ok "$archives/$ACTIONLINT_ARCHIVE" "$ACTIONLINT_SHA256"; then
+       ! archive_ok "$archives/$ACTIONLINT_ARCHIVE" "$ACTIONLINT_SHA256" ||
+       ! archive_ok "$archives/$RUFF_ARCHIVE" "$RUFF_SHA256"; then
         return 2
     fi
     base=$(lint_base) || return 2
     # shellcheck disable=SC2016 # expanded inside the container
     docker run --rm --network none --platform linux/amd64 -v "$archives:/archives:ro" -v "$tree:/w:ro" -w /w "$base" \
-        bash -c 'mkdir /tmp/sc /tmp/al && tar -xzf "/archives/$1" -C /tmp/sc && tar -xzf "/archives/$2" -C /tmp/al &&
-                 PATH="/tmp/sc/shellcheck-v$3:/tmp/al:$PATH" && shift 3 && exec "$@"' \
-        _ "$SHELLCHECK_ARCHIVE" "$ACTIONLINT_ARCHIVE" "$SHELLCHECK_VERSION" "$@"
+        bash -c 'mkdir /tmp/sc /tmp/al /tmp/rf && tar -xzf "/archives/$1" -C /tmp/sc && tar -xzf "/archives/$2" -C /tmp/al &&
+                 { [ "$5" != ruff ] || tar -xzf "/archives/$4" -C /tmp/rf --strip-components=1; } &&
+                 PATH="/tmp/sc/shellcheck-v$3:/tmp/al:/tmp/rf:$PATH" && shift 4 && exec "$@"' \
+        _ "$SHELLCHECK_ARCHIVE" "$ACTIONLINT_ARCHIVE" "$SHELLCHECK_VERSION" "$RUFF_ARCHIVE" "$@"
 }
 
 # lint_pipes <root>: prints "<script>:<line>: <text>" for each grep -q at the
@@ -394,12 +409,12 @@ step_lint() {
     done
     (( missing )) || pass "lint: the ${#LINT_SCRIPTS[@]} scripts of LINT_SCRIPTS exist"
     if ! docker info > /dev/null 2>&1; then
-        fail "lint: docker info fails; shellcheck and actionlint run in a container"
+        fail "lint: docker info fails; shellcheck, actionlint and ruff run in a container"
         tools=0
     fi
     rm -rf "$archives"
     if out=$(lint_fetch "$archives"); then
-        for f in "$SHELLCHECK_ARCHIVE $SHELLCHECK_SHA256" "$ACTIONLINT_ARCHIVE $ACTIONLINT_SHA256"; do
+        for f in "$SHELLCHECK_ARCHIVE $SHELLCHECK_SHA256" "$ACTIONLINT_ARCHIVE $ACTIONLINT_SHA256" "$RUFF_ARCHIVE $RUFF_SHA256"; do
             out=$(archive_ok "$archives/${f% *}" "${f#* }") && pass "lint: ${f% *} has its pinned SHA-256" || fail "lint: $out"
         done
     else
@@ -407,6 +422,7 @@ step_lint() {
     fi
     lint_archive_plant "$SHELLCHECK_ARCHIVE"
     lint_archive_plant "$ACTIONLINT_ARCHIVE"
+    lint_archive_plant "$RUFF_ARCHIVE"
     if (( tools )); then
         lint_tool_cases "$archives"
     fi
@@ -416,9 +432,7 @@ step_lint() {
     for f in "${LINT_SCRIPTS[@]}"; do
         bash -n "$ROOT/$f" && pass "lint: bash -n $f" || fail "lint: bash -n $f"
     done
-    if (( tools )); then
-        lint_tools_on_tree "$archives"
-    fi
+    lint_source "$archives" "$tools"
     out=$(lint_pipes "$ROOT" 2>&1) || true
     if [[ -z "$out" ]]; then
         pass "lint: no grep -q at the end of a pipe in ${#LINT_SCRIPTS[@]} scripts"
@@ -446,6 +460,10 @@ lint_tool_cases() {
     lint_actionlint_plant 6 'SC2034:warning' run-unused-variable.yml '      - run: x=1'
     lint_actionlint_plant 0 'SC2086:info' run-note.yml '      - run: printf "%s\n" $HOME'
     lint_actionlint_plant 0 '' plain.yml '      - run: echo'
+    out=$(lint_tools "$1" "$ROOT" ruff --version 2>&1) || true
+    [[ "$out" == "ruff $RUFF_VERSION" ]] && pass "lint: ruff version $RUFF_VERSION" ||
+        fail "lint: ruff --version gives '$out', want ruff $RUFF_VERSION"
+    lint_ruff_plant "$1"
 }
 
 # lint_tools_on_tree <archive dir>: shellcheck on the scripts of LINT_SCRIPTS
@@ -464,6 +482,72 @@ lint_tools_on_tree() {
         pass "lint: actionlint ${workflows[*]}"
     else
         while IFS= read -r f; do fail "lint: actionlint (status $st): $f"; done <<< "$out"
+    fi
+}
+
+# lint_report <status> <output>: one PASS or FAIL line per line of
+# lint-tree.py's output; a failure without a FAIL line fails with the output.
+lint_report() {
+    local line
+    [[ "$1" == 0 || "$2" == *"FAIL "* ]] || fail "lint: lint-tree.py (status $1): ${2//$'\n'/ | }"
+    while IFS= read -r line; do
+        case "$line" in
+            "PASS "*) pass "lint: ${line#PASS }" ;;
+            "FAIL "*) fail "lint: ${line#FAIL }" ;;
+        esac
+    done <<< "$2"
+}
+
+# lint_python <archive dir> <tree>: ruff on the Python files of the git work
+# tree <tree> (lint-tree.py python-files), its output and status filtered by
+# lint-tree.py ruff-output; prints their PASS and FAIL lines.
+lint_python() {
+    local archives="$1" tree="$2" dir="$work/lint-python" pyfiles=() f st=0
+    rm -rf "$dir"; mkdir -p "$dir"
+    "${LINT_TREE[@]}" --root "$tree" python-files "$dir/files" || return 1
+    while IFS= read -r -d '' f; do pyfiles+=("$f"); done < "$dir/files"
+    (( ${#pyfiles[@]} > 0 )) || { echo "FAIL no Python files to check"; return 1; }
+    lint_tools "$archives" "$tree" "${LINT_RUFF[@]}" "${pyfiles[@]}" > "$dir/ruff" 2>&1 || st=$?
+    "${LINT_TREE[@]}" --root "$tree" ruff-output "$dir/ruff" "$st"
+}
+
+# lint_ruff_plant <archive dir>: lint_python on a git work tree of planted
+# files; it must report exactly the findings in the files without an allow
+# entry, in a script without .py too, and nothing for the clean file.
+lint_ruff_plant() {
+    local dir="$work/lint-plant/ruff" out st=0 want
+    rm -rf "$dir"; mkdir -p "$dir/contrib/devtools" "$dir/test/functional"
+    cp "$ROOT/contrib/devtools/lint-ruff.toml" "$dir/contrib/devtools/"
+    echo 'contrib/allowed.py F401' > "$dir/contrib/devtools/lint-allow.txt"
+    printf 'import os\n' | tee "$dir/contrib/allowed.py" > "$dir/test/functional/unused.py"
+    printf 'import os\n\nprint(os.sep)\n' > "$dir/contrib/clean.py"
+    printf '#!/usr/bin/env python3\nprint(undefined_name)\n' > "$dir/contrib/example-tool"
+    printf 'print(undefined_name)\n' > "$dir/test/functional/undefined.py"
+    printf 'def f(:\n    pass\n' > "$dir/test/functional/syntax.py"
+    git -C "$dir" init -q && git -C "$dir" add -A || { fail "lint: ruff: cannot make the plant tree"; return; }
+    out=$(lint_python "$1" "$dir" 2>&1) || st=$?
+    want=$(printf 'FAIL ruff: %s\n' 'contrib/example-tool:2:7: F821 Undefined name `undefined_name`' \
+        'test/functional/syntax.py:1:7: invalid-syntax: Expected a parameter or the end of the parameter list' \
+        'test/functional/syntax.py:1:8: invalid-syntax: Expected `)`, found newline' \
+        'test/functional/undefined.py:1:7: F821 Undefined name `undefined_name`' \
+        'test/functional/unused.py:1:8: F401 [*] `os` imported but unused')
+    [[ "$st" == 1 && "$out" == "PASS 6 Python files under test/functional/ and contrib/"$'\n'"$want" ]] && pass "lint: ruff: the planted findings fail, the allowed and the clean file pass: ${out//$'\n'/ | }" ||
+        fail "lint: ruff: the plants give status $st, '${out//$'\n'/ | }'"
+}
+
+# lint_source <archive dir> <tools>: the tests of lint-tree.py, its checks
+# of this tree and, when <tools> is 1, ruff on its Python files.
+lint_source() {
+    local out st=0
+    out=$(cd "$ROOT" && python3 -I -B -m unittest discover -s contrib/devtools/test -p test_lint_tree.py 2>&1) || st=$?
+    [[ "$st" == 0 ]] && pass "lint: the tests of lint-tree.py: $(grep '^Ran ' <<< "$out")" ||
+        { echo "$out"; fail "lint: the tests of lint-tree.py fail (status $st)"; }
+    out=$("${LINT_TREE[@]}" --root "$ROOT" check 2>&1) && st=0 || st=$?
+    lint_report "$st" "$out"
+    if (( $2 )); then
+        lint_tools_on_tree "$1"
+        out=$(lint_python "$1" "$ROOT" 2>&1) && st=0 || st=$?
+        lint_report "$st" "$out"
     fi
 }
 

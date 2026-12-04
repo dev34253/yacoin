@@ -10,20 +10,14 @@ following the balances through the address index.
 """
 
 from datetime import datetime
-from decimal import Decimal
 
 from test_framework.blocktools import TIME_GENESIS_BLOCK
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
-    assert_is_hash_string,
-    assert_does_not_contain_key,
     assert_raises_rpc_error,
     assert_equal,
-    assert_greater_than_or_equal,
-    JSONRPCException,
-    Decimal,
     wait_until,
 )
 
