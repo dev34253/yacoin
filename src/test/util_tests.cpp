@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -100,6 +101,58 @@ BOOST_AUTO_TEST_CASE(util_DateTimeStrFormat)
     BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M:%S", 1317425777), "2011-09-30 23:36:17");
     BOOST_CHECK_EQUAL(DateTimeStrFormat("%Y-%m-%d %H:%M", 1317425777), "2011-09-30 23:36");
     BOOST_CHECK_EQUAL(DateTimeStrFormat("%a, %d %b %Y %H:%M:%S +0000", 1317425777), "Fri, 30 Sep 2011 23:36:17 +0000");
+}
+
+BOOST_AUTO_TEST_CASE(util_DateTimeStrFormat_formats)
+{
+    // Every format string the code passes, at 1970-01-01 00:00:00, 2011-09-30 23:36:17,
+    // 2038-01-19 03:14:07, 2038-01-19 03:14:08 and 1969-12-31 23:59:59. %x, %a and %b are
+    // formatted in the classic locale.
+    const int64_t times[] = {0, 1317425777, 2147483647, 2147483648LL, -1};
+    struct FormatCase {
+        const char* format;
+        const char* expected[5];
+    };
+    const FormatCase cases[] = {
+        {"%Y-%m-%d %H:%M:%S", {"1970-01-01 00:00:00", "2011-09-30 23:36:17", "2038-01-19 03:14:07", "2038-01-19 03:14:08", "1969-12-31 23:59:59"}},
+        {"%Y-%m-%d", {"1970-01-01", "2011-09-30", "2038-01-19", "2038-01-19", "1969-12-31"}},
+        {"%H:%M:%S", {"00:00:00", "23:36:17", "03:14:07", "03:14:08", "23:59:59"}},
+        {"%x %H:%M:%S", {"01/01/70 00:00:00", "09/30/11 23:36:17", "01/19/38 03:14:07", "01/19/38 03:14:08", "12/31/69 23:59:59"}},
+        {" %Y-%m-%d %H:%M:%S", {" 1970-01-01 00:00:00", " 2011-09-30 23:36:17", " 2038-01-19 03:14:07", " 2038-01-19 03:14:08", " 1969-12-31 23:59:59"}},
+        {"%Y-%m-%dT%H:%M:%SZ", {"1970-01-01T00:00:00Z", "2011-09-30T23:36:17Z", "2038-01-19T03:14:07Z", "2038-01-19T03:14:08Z", "1969-12-31T23:59:59Z"}},
+        {"%H hrs %M mins %S sec", {"00 hrs 00 mins 00 sec", "23 hrs 36 mins 17 sec", "03 hrs 14 mins 07 sec", "03 hrs 14 mins 08 sec", "23 hrs 59 mins 59 sec"}},
+        {"%M mins %S sec", {"00 mins 00 sec", "36 mins 17 sec", "14 mins 07 sec", "14 mins 08 sec", "59 mins 59 sec"}},
+        {"%Y-%m-%d %H:%M", {"1970-01-01 00:00", "2011-09-30 23:36", "2038-01-19 03:14", "2038-01-19 03:14", "1969-12-31 23:59"}},
+        {"%a, %d %b %Y %H:%M:%S +0000", {"Thu, 01 Jan 1970 00:00:00 +0000", "Fri, 30 Sep 2011 23:36:17 +0000", "Tue, 19 Jan 2038 03:14:07 +0000", "Tue, 19 Jan 2038 03:14:08 +0000", "Wed, 31 Dec 1969 23:59:59 +0000"}},
+    };
+    for (const FormatCase& c : cases) {
+        for (size_t i = 0; i < 5; ++i) {
+            BOOST_CHECK_EQUAL(DateTimeStrFormat(c.format, times[i]), c.expected[i]);
+        }
+    }
+
+    // The one-argument form
+    BOOST_CHECK_EQUAL(DateTimeStrFormat(0), "1970-01-01 00:00:00 UTC");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat(1317425777), "2011-09-30 23:36:17 UTC");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat(2147483647), "2038-01-19 03:14:07 UTC");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat(2147483648LL), "2038-01-19 03:14:08 UTC");
+    BOOST_CHECK_EQUAL(DateTimeStrFormat(-1), "1969-12-31 23:59:59 UTC");
+}
+
+BOOST_AUTO_TEST_CASE(util_time_clocks_agree)
+{
+    // GetTimeMillis(), GetTimeMicros() and time() read the system clock: they agree within
+    // a second. time() is read before and after the other two.
+    MockTimeGuard guard(0);
+    const int64_t before = time(nullptr);
+    const int64_t millis = GetTimeMillis();
+    const int64_t micros = GetTimeMicros();
+    const int64_t after = time(nullptr);
+    BOOST_CHECK_GE(millis, before * 1000 - 1000);
+    BOOST_CHECK_LT(millis, (after + 1) * 1000 + 1000);
+    BOOST_CHECK_GE(micros / 1000, millis - 1000);
+    BOOST_CHECK_LT(micros / 1000, millis + 1000);
+    BOOST_CHECK_LT(micros / 1000, (after + 1) * 1000 + 1000);
 }
 
 class TestArgsManager : public ArgsManager
@@ -1445,6 +1498,47 @@ BOOST_AUTO_TEST_CASE(util_DumpString)
     BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30T23:36:17Z"), 1317425777);
     BOOST_CHECK_EQUAL(DecodeDumpTime("garbage"), 0);
     BOOST_CHECK_EQUAL(DecodeDumpTime(""), 0);
+}
+
+BOOST_AUTO_TEST_CASE(util_DecodeDumpTime)
+{
+    // Text after the seconds is ignored, the trailing Z included
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30T23:36:17"), 1317425777);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30T23:36:17Zabc"), 1317425777);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30T23:36:17.999Z"), 1317425777);
+    // The input may end after any field: the fields not given are month 1, day 1, 00:00:00
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30"), 1317340800);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-"), 1293840000);
+    // Any character separates the fields
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30t23:36:17Z"), 1317425777);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011/09/30X23:36:17Z"), 1317425777);
+    // White space is skipped at the start and before the month and the day
+    BOOST_CHECK_EQUAL(DecodeDumpTime(" 2011-09-30T23:36:17Z"), 1317425777);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011- 9-30T23:36:17Z"), 1317425777);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09- 30T23:36:17Z"), 1317425777);
+    // ... but a month or day must follow it
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011- "), 0);
+    // One-digit month
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-9-30T23:36:17Z"), 1317425777);
+    // Month 13, day 32, 30 February: 0
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-13-30T23:36:17Z"), 0);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-32T23:36:17Z"), 0);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-02-30T23:36:17Z"), 0);
+    // 29 February in leap years only
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2000-02-29T00:00:00Z"), 951782400);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2004-02-29T00:00:00Z"), 1078012800);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-02-29T00:00:00Z"), 0);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2100-02-29T00:00:00Z"), 0);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("1900-02-29T00:00:00Z"), 0);
+    // Years before 1400: 0
+    BOOST_CHECK_EQUAL(DecodeDumpTime("1399-12-31T23:59:59Z"), 0);
+    // Hour 24, minute 60, second 60 carry over into the next unit
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30T24:36:17Z"), 1317429377);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30T23:60:17Z"), 1317427217);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2011-09-30T23:36:60Z"), 1317425820);
+    // 1969-12-31 23:59:59 and 2038-01-19 03:14:07
+    BOOST_CHECK_EQUAL(DecodeDumpTime("1969-12-31T23:59:59Z"), -1);
+    BOOST_CHECK_EQUAL(DecodeDumpTime("2038-01-19T03:14:07Z"), 2147483647);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
