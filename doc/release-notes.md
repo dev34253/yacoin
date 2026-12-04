@@ -104,3 +104,5 @@ Unreleased
   `--enable-bench`, `bench_yacoin`; it still needs the Berkeley DB headers. Such a build has no wallet options, and the
   RPCs whose code calls the wallet are not compiled in it: the wallet's RPCs, `getwork`, `issue`, `transfer`,
   `transferfromaddress`, `reissue` and `listmytokens`. Mining with `-gen` or `setgenerate` needs a build with the wallet.
+- depends builds libevent 2.1.13-stable from libevent's release archive (signed upstream), which includes a generated
+  `configure`; building libevent no longer runs its `autogen.sh` and needs no autoconf, automake or libtool.
