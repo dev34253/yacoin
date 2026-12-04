@@ -262,6 +262,8 @@ class WalletBackupTest(BitcoinTestFramework):
         assert filecmp.cmp(backup_twice, second_state, shallow=False)
         assert not filecmp.cmp(backup_twice, first_state, shallow=False)
 
+        # Boost.Filesystem 1.74 and later give an overwritten target the source file's permissions and
+        # refuse a target that is not a regular file; depends builds such a release.
         if os.name == 'posix':
             self.log.info("Backup onto an existing file gives it the wallet file's permissions")
             wallet_mode = stat.S_IMODE(os.stat(os.path.join(self.nodes[0].chain_path(), 'wallet.dat')).st_mode)
