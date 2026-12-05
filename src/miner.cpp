@@ -43,7 +43,6 @@
 #include "wallet/wallet.h"
 #include "wallet/rpcwallet.h"
 
-using std::auto_ptr;
 using std::list;
 using std::map;
 using std::max;
