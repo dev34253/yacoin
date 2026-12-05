@@ -7,6 +7,7 @@
 #define BITCOIN_QT_TRANSACTIONTABLEMODEL_H
 
 #include "bitcoinunits.h"
+#include "ui_interface.h"
 
 #include <QAbstractTableModel>
 #include <QStringList>
@@ -89,6 +90,10 @@ private:
     TransactionTablePriv *priv;
     bool fProcessingQueuedTransactions;
     const PlatformStyle *platformStyle;
+
+    // Connections to the wallet's signals, disconnected by unsubscribeFromCoreSignals()
+    boost::signals2::connection m_conn_transaction_changed;
+    boost::signals2::connection m_conn_show_progress;
 
     void subscribeToCoreSignals();
     void unsubscribeFromCoreSignals();

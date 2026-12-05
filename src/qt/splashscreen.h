@@ -6,7 +6,11 @@
 #ifndef BITCOIN_QT_SPLASHSCREEN_H
 #define BITCOIN_QT_SPLASHSCREEN_H
 
+#include "ui_interface.h"
+
 #include <functional>
+#include <vector>
+
 #include <QSplashScreen>
 
 class CWallet;
@@ -55,7 +59,10 @@ private:
     QColor curColor;
     int curAlignment;
 
-    QList<CWallet*> connectedWallets;
+    // Connections to the core signals and to each wallet's ShowProgress, disconnected by unsubscribeFromCoreSignals()
+    boost::signals2::connection m_conn_init_message;
+    boost::signals2::connection m_conn_show_progress;
+    std::vector<boost::signals2::connection> m_conn_wallet_show_progress;
 
     std::function<void(void)> breakAction;
 };

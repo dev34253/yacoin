@@ -1223,15 +1223,21 @@ static bool ThreadSafeMessageBox(BitcoinGUI *gui, const std::string& message, co
 void BitcoinGUI::subscribeToCoreSignals()
 {
     // Connect signals to client
-    uiInterface.ThreadSafeMessageBox.connect(boost::bind(ThreadSafeMessageBox, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3));
-    uiInterface.ThreadSafeQuestion.connect(boost::bind(ThreadSafeMessageBox, this, boost::placeholders::_1, boost::placeholders::_3, boost::placeholders::_4));
+    m_conn_message_box = uiInterface.ThreadSafeMessageBox.connect([this](const std::string& message, const std::string& caption, unsigned int style) {
+        return ThreadSafeMessageBox(this, message, caption, style);
+    });
+    // The GUI shows the interactive message; the non-interactive one is not used.
+    m_conn_question = uiInterface.ThreadSafeQuestion.connect([this](const std::string& message, const std::string& /* noninteractive_message */,
+            const std::string& caption, unsigned int style) {
+        return ThreadSafeMessageBox(this, message, caption, style);
+    });
 }
 
 void BitcoinGUI::unsubscribeFromCoreSignals()
 {
     // Disconnect signals from client
-    uiInterface.ThreadSafeMessageBox.disconnect(boost::bind(ThreadSafeMessageBox, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3));
-    uiInterface.ThreadSafeQuestion.disconnect(boost::bind(ThreadSafeMessageBox, this, boost::placeholders::_1, boost::placeholders::_3, boost::placeholders::_4));
+    m_conn_message_box.disconnect();
+    m_conn_question.disconnect();
 }
 
 void BitcoinGUI::toggleNetworkActive()

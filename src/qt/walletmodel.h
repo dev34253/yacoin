@@ -12,6 +12,7 @@
 #include "key.h"
 #include "script/standard.h"
 #include "support/allocators/secure.h"
+#include "ui_interface.h"
 
 #include <map>
 #include <string>
@@ -226,6 +227,13 @@ private:
     int cachedNumBlocks;
 
     QTimer *pollTimer;
+
+    // Connections to the wallet's signals, disconnected by unsubscribeFromCoreSignals()
+    boost::signals2::connection m_conn_status_changed;
+    boost::signals2::connection m_conn_address_book_changed;
+    boost::signals2::connection m_conn_transaction_changed;
+    boost::signals2::connection m_conn_show_progress;
+    boost::signals2::connection m_conn_watchonly_changed;
 
     void subscribeToCoreSignals();
     void unsubscribeFromCoreSignals();
