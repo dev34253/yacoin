@@ -25,7 +25,11 @@ static void microTask(CScheduler& s, boost::mutex& mutex, int& counter, int delt
     }
     boost::chrono::system_clock::time_point noTime = boost::chrono::system_clock::time_point::min();
     if (rescheduleTime != noTime) {
-        CScheduler::Function f = boost::bind(&microTask, boost::ref(s), boost::ref(mutex), boost::ref(counter), -delta + 1, noTime);
+        CScheduler* ps = &s;
+        boost::mutex* pm = &mutex;
+        int* pc = &counter;
+        const int nextDelta = -delta + 1;
+        CScheduler::Function f = [ps, pm, pc, nextDelta, noTime] { microTask(*ps, *pm, *pc, nextDelta, noTime); };
         s.schedule(f, rescheduleTime);
     }
 }
@@ -73,9 +77,11 @@ BOOST_AUTO_TEST_CASE(manythreads)
         boost::chrono::system_clock::time_point t = now + boost::chrono::microseconds(randomMsec(rng));
         boost::chrono::system_clock::time_point tReschedule = now + boost::chrono::microseconds(500 + randomMsec(rng));
         int whichCounter = zeroToNine(rng);
-        CScheduler::Function f = boost::bind(&microTask, boost::ref(microTasks),
-                                             boost::ref(counterMutex[whichCounter]), boost::ref(counter[whichCounter]),
-                                             randomDelta(rng), tReschedule);
+        const int delta = randomDelta(rng);
+        CScheduler* ps = &microTasks;
+        boost::mutex* pm = &counterMutex[whichCounter];
+        int* pc = &counter[whichCounter];
+        CScheduler::Function f = [ps, pm, pc, delta, tReschedule] { microTask(*ps, *pm, *pc, delta, tReschedule); };
         microTasks.schedule(f, t);
     }
     nTasks = microTasks.getQueueInfo(first, last);
@@ -98,9 +104,11 @@ BOOST_AUTO_TEST_CASE(manythreads)
         boost::chrono::system_clock::time_point t = now + boost::chrono::microseconds(randomMsec(rng));
         boost::chrono::system_clock::time_point tReschedule = now + boost::chrono::microseconds(500 + randomMsec(rng));
         int whichCounter = zeroToNine(rng);
-        CScheduler::Function f = boost::bind(&microTask, boost::ref(microTasks),
-                                             boost::ref(counterMutex[whichCounter]), boost::ref(counter[whichCounter]),
-                                             randomDelta(rng), tReschedule);
+        const int delta = randomDelta(rng);
+        CScheduler* ps = &microTasks;
+        boost::mutex* pm = &counterMutex[whichCounter];
+        int* pc = &counter[whichCounter];
+        CScheduler::Function f = [ps, pm, pc, delta, tReschedule] { microTask(*ps, *pm, *pc, delta, tReschedule); };
         microTasks.schedule(f, t);
     }
 
