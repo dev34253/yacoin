@@ -66,8 +66,15 @@ class SignalsTest(BitcoinTestFramework):
         log_file = node.debug_log_path
         os.rename(log_file, log_file + '.1')
         node.send_signal(signal.SIGHUP)
+
+        # The node reopens debug.log at its first log write after the signal
+        # handler ran, and every RPC call writes a log line: call one per
+        # poll until the new file exists, then mine.
+        def log_reopened():
+            node.getblockcount()
+            return os.path.exists(log_file)
+        wait_until(log_reopened)
         block_hash = self.mine_with_mocktime(node, 1)[0]
-        wait_until(lambda: os.path.exists(log_file))
         update_tip = "UpdateTip: new best=%s" % block_hash[:20]
         wait_until(lambda: update_tip in self.debug_log())
         assert update_tip not in self.debug_log('debug.log.1')
