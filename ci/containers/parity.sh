@@ -209,7 +209,7 @@ run_modes() {
         elif ! check_mode "$image" "$mode" "$src" "$log"; then
             status=1
         fi
-        grep -E '^cache (hit|miss)' "$log" | sed 's/^/    ccache /' || true
+        grep -E '^(direct_cache_hit|preprocessed_cache_hit|cache_miss)[[:space:]]' "$log" | sed 's/^/    ccache /' || true
     done
     return "$status"
 }

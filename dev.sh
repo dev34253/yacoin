@@ -126,9 +126,10 @@ timed() {
 
 ensure_dirs() {
     mkdir -p "$CCACHE_DIR" "$TMPDIR" "$DEVBUILD/logs"
-    # ccache 3.3.4 creates its config on first use, and parallel first
-    # compiles on an empty cache race for it ("ccache.conf: No such file or
-    # directory"). An empty file means the defaults.
+    # The host's ccache may be a 3.x release that creates its config on first
+    # use, and parallel first compiles on an empty cache race for it
+    # ("ccache.conf: No such file or directory"). An empty file means the
+    # defaults.
     [[ -e "$CCACHE_DIR/ccache.conf" ]] || touch "$CCACHE_DIR/ccache.conf"
 }
 
@@ -189,9 +190,10 @@ cmd_depends() {
 # A build directory configured against another prefix (other recipes, or
 # the prefix inside the checkout) would mix two sets of libraries. The files
 # under depends/ that git does not track count for the key, so the refusal
-# names them.
+# names them. config.status splits long values over lines, so the prefix
+# is also looked for in the Makefile it wrote (CPPFLAGS holds it).
 check_prefix() {
-    [[ ! -f "$1/config.status" ]] || grep -qF -- "$DEPENDS_PREFIX/" "$1/config.status" || {
+    [[ ! -f "$1/config.status" ]] || grep -qsF -- "$DEPENDS_PREFIX/" "$1/config.status" "$1/Makefile" || {
         echo "${1#"$ROOT"/} was configured against other dependencies than $DEPENDS_PREFIX." >&2
         local untracked=""
         ! is_git_checkout || untracked=$(cd "$ROOT" && git ls-files -o --exclude-standard -- depends)
@@ -483,7 +485,6 @@ case "${1:-}" in
     cache) cmd_cache ;;
     depends|configure|build|unit|check|ftest|asan|cov|cov-check|all|container)
         c="${1//-/_}"; shift; timed "cmd_$c" "$@" ;;
-    # configure picks up the pinned ccache built by depends, so query that one.
-    ccache-stats) "$DEPENDS_PREFIX/native/bin/ccache" -s ;;
+    ccache-stats) ccache -s ;;
     *) usage; exit 1 ;;
 esac

@@ -31,9 +31,12 @@
 #           DEV_CACHE, the help, one depends prefix for two copies, a new one
 #           after a recipe change (untracked recipe files too) but not for
 #           ignored files under depends/,
-#           the arguments depends gets, ccache.conf created, two depends runs
+#           the arguments depends gets, ccache.conf created, ccache-stats
+#           running "ccache -s" from PATH on the cache, two depends runs
 #           one after the other, a repeated run skipping make unless its
-#           inputs (Qt) changed, a build directory of another prefix refused,
+#           inputs (Qt) changed, a build directory of another prefix refused
+#           (one whose config.status splits the prefix over lines, with the
+#           prefix whole in its Makefile, built),
 #           container passing the mode to run.sh, and run.sh adding the
 #           seccomp option for unit-tests-tsan only and CCACHE_DISABLE=1 for
 #           the sanitizer modes (unit-tests-asan, unit-tests-tsan,
@@ -70,7 +73,8 @@
 #           output and exit status passed on
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
-#   smoke   tools present, unknown modes and arguments rejected, the
+#   smoke   tools present (ccache as /usr/bin/ccache with the system config
+#           /etc/ccache.conf), unknown modes and arguments rejected, the
 #           Windows and macOS images' apt sources (at least one deb or
 #           deb-src line, each naming the Ubuntu snapshot of its
 #           Dockerfile, no other line and no .sources file), the modes
@@ -135,15 +139,18 @@
 #           no yacoind, yacoin-cli or test_bitcoin or printed no warning, and
 #           stops before the build on a malformed values file
 #   ccache  the entrypoint creates the ccache config before anything runs
-#           ccache, with an empty /cache and with none (a stub source tree
-#           makes this quick; the macOS image downloads its SDK file in both
-#           cases, so this step needs the network)
+#           ccache, with an empty /cache and with none, and the ccache on
+#           PATH is the image's /usr/bin/ccache and reads that file (a stub
+#           source tree makes this quick; the macOS image downloads its SDK
+#           file in both cases, so this step needs the network)
 #   cache   slow (two release builds per image, any image): build a clean
 #           clone of HEAD twice with one cache dir and CI's CCACHE_COMPRESS=1
 #           CCACHE_MAXSIZE=1G, cleaning the tree in between. The first starts
 #           on an empty cache; the second must report the cache, take every
-#           depends package from it, compile src/ through the depends ccache
-#           with at least 90% hits, and take at most half the time; on the
+#           depends package from it, compile src/ through the image's ccache
+#           (CC and CXX in src/Makefile) with at least 90% hits counted from
+#           the ccache statistics both runs print, and take at most half the
+#           time; on the
 #           macOS image the first downloads the SDK file and the second takes
 #           it from the cache without a download
 #
@@ -818,6 +825,18 @@ devsh_stamp() {
     else
         fail "devsh: a build directory configured with DEV_CACHE=<c> with DEV_CACHE=<c>/: $(cat "$work/devsh/s/out.txt")"
     fi
+    # config.status splits long values over lines (as with a long DEV_CACHE),
+    # so the prefix may be whole only in the Makefile it wrote.
+    printf 'S["CPPFLAGS"]="-I%s"\\\n"%s/share/../include/"\n' "${p:0:20}" "${p:20}" > "$s/build/dev/config.status"
+    echo "CPPFLAGS = -I$p/share/../include/" > "$s/build/dev/Makefile"
+    rm -f "$slog"
+    if PATH="$bin:$PATH" STUB_LOG="$slog" STUB_MAKE_SLEEP=0 DEV_CACHE="$cs" "$s/dev.sh" build dev > "$work/devsh/s/out.txt" 2>&1 &&
+            grep -q "^start -C $s/build/dev " "$slog"; then
+        pass "devsh: a build directory whose config.status splits the prefix builds (prefix in its Makefile)"
+    else
+        fail "devsh: a build directory whose config.status splits the prefix: $(cat "$work/devsh/s/out.txt")"
+    fi
+    : > "$s/build/dev/Makefile"
     # The refusal names the files under depends/ that git does not track,
     # but not the ignored ones.
     echo "CPPFLAGS=-I$cs/depends/0000000000000000/x86_64-pc-linux-gnu/include" > "$s/build/dev/config.status"
@@ -1097,6 +1116,16 @@ step_devsh() {
     done
     (( ok == 0 )) || pass "devsh: depends builds into the cache: ${got#start }"
     [[ -f "$c/ccache/ccache.conf" ]] && pass "devsh: ccache.conf created" || fail "devsh: no $c/ccache/ccache.conf"
+    # ccache-stats runs the ccache on PATH (a stub that records its
+    # arguments and CCACHE_DIR) on the shared cache.
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/bash' 'echo "CCACHE_DIR=$CCACHE_DIR $*" > "$STUB_LOG.ccache"' > "$bin/ccache"
+    chmod +x "$bin/ccache"; rm -f "$log.ccache"
+    PATH="$bin:$PATH" STUB_LOG="$log" DEV_CACHE="$c" "$a/dev.sh" ccache-stats > "$work/devsh/a.log" 2>&1 || true
+    got=$(cat "$log.ccache" 2>/dev/null) || got="the ccache on PATH did not run"
+    [[ "$got" == "CCACHE_DIR=$c/ccache -s" ]] && pass "devsh: ccache-stats runs ccache -s on the shared cache" ||
+        fail "devsh: ccache-stats: $got"
+    rm -f "$bin/ccache"
     # A run with the same inputs as the last successful one skips make
     # (depends would check every source and cached package again); another
     # Qt choice runs make.
@@ -1364,6 +1393,10 @@ step_smoke() {
             set -e
             test "$YACOIN_BUILD_IMAGE" = "$WANT"
             bison --version | head -1
+            test "$(command -v ccache)" = /usr/bin/ccache
+            ccache --version > /tmp/ccache-version; head -n 1 /tmp/ccache-version
+            CCACHE_DIR=/tmp/ccache ccache -sv > /tmp/ccache-sv
+            grep -E "^ *(Secondary config|System config file): +/etc/ccache.conf\$" /tmp/ccache-sv
             bash -n "$(ls /entrypoint*.sh)"
             if [ "$YACOIN_BUILD_IMAGE" = ubuntu.22.04 ]; then lcov --version; fi'
         [[ "$image" != windows && "$image" != macos ]] || check_snapshot_sources "$image" "$tag"
@@ -2249,8 +2282,9 @@ make_cov_stub() {
 }
 
 # A stub source tree: depends is a no-op and autogen.sh, the step after it and
-# before the first compile, records whether the ccache config exists, then
-# stops the run.
+# before the first compile, records whether the ccache config exists, which
+# ccache is on PATH and which config file that ccache reads, then stops the
+# run.
 make_ccache_stub() {
     local d="$1"
     rm -rf "$d"; mkdir -p "$d/depends"
@@ -2259,15 +2293,19 @@ make_ccache_stub() {
     printf '%s\n' '#!/bin/bash' \
         'f="${CCACHE_CONFIGPATH:-${CCACHE_DIR:-$HOME/.ccache}/ccache.conf}"' \
         'if [ -f "$f" ]; then echo "present $f"; else echo "missing $f"; fi > /src/ccache-conf-state' \
+        'c=$(command -v ccache) || c=none' \
+        'r=""; [ "$c" = none ] || r=$(ccache -sv | sed -n -E "s/^ *(Primary config|Config file): +//p")' \
+        'echo "ccache $c, reads ${r:-no config}" >> /src/ccache-conf-state' \
         'exit 1' > "$d/autogen.sh"
     chmod +x "$d/autogen.sh"
 }
 
-# ccache 3.3.4 creates its config on first use; parallel first compiles on an
-# empty cache race for it and fail with "ccache.conf: No such file or
-# directory". The entrypoint must create it before anything runs ccache.
+# The entrypoint creates an empty ccache config (the defaults) before anything
+# runs ccache: some ccache 3 releases create it on first use, and parallel
+# first compiles on an empty cache race for it ("ccache.conf: No such file or
+# directory"). The image's ccache is /usr/bin/ccache and reads that file.
 step_ccache() {
-    local image tag with_cache stub="$work/ccache-stub" cache="$work/ccache-cache" state
+    local image tag with_cache stub="$work/ccache-stub" cache="$work/ccache-cache" state conf
     for image in "${images[@]}"; do
         tag="$LOCAL_REPO:$image"
         for with_cache in yes no; do
@@ -2279,11 +2317,13 @@ step_ccache() {
             fi
             docker run --rm "${mounts[@]}" "$tag" > "$work/ccache-$image.log" 2>&1 || true
             state=$(cat "$stub/ccache-conf-state" 2>/dev/null || echo "autogen.sh did not run")
-            if [[ "$state" == present* ]]; then
-                pass "ccache: $image: config created before the build (/cache: $with_cache; $state)"
+            state=${state//$'\n'/; }
+            conf=${state%%; *}; conf=${conf#present }
+            if [[ "$state" == "present $conf; ccache /usr/bin/ccache, reads $conf" ]]; then
+                pass "ccache: $image: config created before the build, read by the image's ccache (/cache: $with_cache; $state)"
             else
                 tail -n 5 "$work/ccache-$image.log"
-                fail "ccache: $image: no ccache config before the build (/cache: $with_cache; $state)"
+                fail "ccache: $image: no ccache config before the build, or not the image's ccache reading it (/cache: $with_cache; $state)"
             fi
         done
     done
@@ -2303,11 +2343,11 @@ run_build() {
 
 # Two release builds of a clean clone of HEAD with one cache dir, the tree
 # cleaned in between (CI's master and pull request runs). The first starts on
-# an empty cache, so it also exercises the ccache config race. The second must
-# report the cache, take every depends package from it, compile through the
-# depends ccache with nearly only hits, and take at most half the time.
+# an empty cache. The second must report the cache, take every depends package
+# from it, compile through the image's ccache with nearly only hits, and take
+# at most half the time.
 step_cache() {
-    local image src="$work/cache-src" cache b hits misses t1 t2 tag log log1 ok ext ccache_bin
+    local image src="$work/cache-src" cache b hits misses t1 t2 tag log log1 ok ext ccache_bin l v
     local -a bins
     for image in "${images[@]}"; do
         cache="$work/cache-$image" tag="$LOCAL_REPO:$image"
@@ -2343,23 +2383,28 @@ step_cache() {
         grep -q '^copying packages:' "$log" || { echo "  depends copied no packages from the cache"; ok=0; }
         if grep -q 'Checksum mismatch' "$log"; then echo "  a cached depends package failed its checksum"; ok=0; fi
         [[ -n "$(ls -A "$cache/$image/depends-built" 2>/dev/null)" ]] || { echo "  no depends packages in /cache/$image/depends-built"; ok=0; }
-        # src/ compiles through the ccache that depends built.
-        grep -qE '^CCACHE = /src/depends/[^ ]*/native/bin/ccache$' "$src/src/Makefile" ||
-            { echo "  src/ is not built with the depends ccache"; ok=0; }
-        # CCACHE_COMPRESS=1 reached ccache: its cached objects are gzip files.
-        local obj
-        obj=$(find "$cache/$image/ccache" -name '*.o' -type f -print -quit 2>/dev/null)
-        [[ -n "$obj" && "$(head -c 2 "$obj" | od -An -tx1 | tr -d ' ')" == 1f8b ]] ||
-            { echo "  no compressed objects in /cache/$image/ccache"; ok=0; }
+        # src/ compiles through the image's ccache: configure puts it in front
+        # of the compilers (CCACHE = names it also with --disable-ccache).
+        for v in CC CXX; do
+            grep -q "^$v = /usr/bin/ccache " "$src/src/Makefile" ||
+                { echo "  src/ is not built with the image's ccache ($v = $(sed -n "s/^$v = //p" "$src/src/Makefile"))"; ok=0; }
+        done
+        # Both runs print ccache's counters at the end.
+        for l in "$log1" "$log"; do
+            grep -qE '^cache_miss[[:space:]]' "$l" || { echo "  no ccache statistics in ${l##*/}"; ok=0; }
+        done
         ccache_bin=$(sed -n 's/^CCACHE = //p' "$src/src/Makefile")
-        echo "  ccache -s after the second build (CCACHE_DIR=/cache/$image/ccache, CCACHE_MAXSIZE=1G):"
-        docker run --rm -v "$src:/src" -v "$cache:/cache" -e CCACHE_DIR="/cache/$image/ccache" -e CCACHE_MAXSIZE=1G \
-            --entrypoint "$ccache_bin" "$tag" -s | sed 's/^/    /'
-        # ccache prints running totals, so compare the two runs.
-        tot() { awk -v re="$1" '$0 ~ re {s += $NF} END {print s + 0}' "$2"; }
-        hits=$(( $(tot '^cache hit \\((direct|preprocessed)\\)' "$log") - $(tot '^cache hit \\((direct|preprocessed)\\)' "$log1") ))
-        misses=$(( $(tot '^cache miss' "$log") - $(tot '^cache miss' "$log1") ))
-        echo "  first build: $(tot '^cache hit \\((direct|preprocessed)\\)' "$log1") hits, $(tot '^cache miss' "$log1") misses, $t1 s"
+        if [[ -n "$ccache_bin" ]]; then
+            echo "  ccache -s after the second build (CCACHE_DIR=/cache/$image/ccache, CCACHE_MAXSIZE=1G):"
+            docker run --rm -v "$src:/src" -v "$cache:/cache" -e CCACHE_DIR="/cache/$image/ccache" -e CCACHE_MAXSIZE=1G \
+                --entrypoint "$ccache_bin" "$tag" -s | sed 's/^/    /' || true
+        fi
+        # ccache prints running totals (--print-stats: key, tab, value), so
+        # compare the two runs.
+        tot() { awk -v re="$1" '$1 ~ re {s += $2} END {print s + 0}' "$2"; }
+        hits=$(( $(tot '^(direct|preprocessed)_cache_hit$' "$log") - $(tot '^(direct|preprocessed)_cache_hit$' "$log1") ))
+        misses=$(( $(tot '^cache_miss$' "$log") - $(tot '^cache_miss$' "$log1") ))
+        echo "  first build: $(tot '^(direct|preprocessed)_cache_hit$' "$log1") hits, $(tot '^cache_miss$' "$log1") misses, $t1 s"
         echo "  second build: $hits hits, $misses misses, $t2 s"
         # A few misses are expected (e.g. clientversion.cpp uses __DATE__).
         (( hits > 0 && hits * 10 >= (hits + misses) * 9 )) || { echo "  too few ccache hits"; ok=0; }

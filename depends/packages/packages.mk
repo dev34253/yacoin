@@ -1,5 +1,4 @@
 packages:=boost openssl libevent
-native_packages := native_ccache
 
 qt_packages = qrencode zlib
 

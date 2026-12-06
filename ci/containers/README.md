@@ -1,8 +1,9 @@
 # YaCoin Build Environment
 
 This directory holds the definitions of the Docker build images that CI uses. CI runs each image under a tag computed from the files that go
-into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Windows and macOS images' apt packages come from a dated snapshot, the lcov release of the Ubuntu 22.04 image is pinned and checked, the macOS entrypoint checks the SHA-256 of
-the macOS SDK file before unpacking it, and the entrypoints create the ccache config before the build.
+into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Windows and macOS images' apt packages and the Ubuntu 22.04 image's ccache come from a dated snapshot, the lcov release of the Ubuntu 22.04 image is pinned and checked, the macOS entrypoint checks the SHA-256 of
+the macOS SDK file before unpacking it, and the entrypoints create the ccache config before the build. Each image has its distribution's ccache
+(`/usr/bin/ccache`), which `configure` finds on `PATH`.
 
 | File | What it is |
 |---|---|
@@ -122,8 +123,9 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
 - If a directory is mounted at `/cache`, built depends packages, ccache data
   (per image; separate for the release build and the test modes) and depends
   source tarballs (shared) are kept there between
-  runs. That saves rebuilding depends. Cache
-  statistics are printed at the end of every run, also when it fails.
+  runs. That saves rebuilding depends. ccache's hit and miss counters
+  (`ccache --print-stats`, running totals of the cache) are printed at the
+  end of every run, also when it fails.
 - `run.sh`'s default cache is `$DEV_CACHE/container/<key>` (`DEV_CACHE` as for
   `dev.sh`, default `${XDG_CACHE_HOME:-$HOME/.cache}/yacoin-dev`; `<key>` a
   hash of the files under `depends/` of the source tree that git does not
@@ -154,7 +156,7 @@ release build (depends, configure, make, `make install` into
 `/src/release-root`), and take no mode argument. Like the Ubuntu 22.04 image, they
 keep built depends packages, depends source tarballs and ccache data in
 `/cache` if a directory is mounted there (under `/cache/windows` or
-`/cache/macos`), print the cache statistics at the end of every run, and stop
+`/cache/macos`), print ccache's counters at the end of every run, and stop
 at the first failing step. The macOS image also keeps its SDK file there (see
 [macOS Build Notes](#macos-build-notes)). `JOBS` sets the parallelism (default 4).
 

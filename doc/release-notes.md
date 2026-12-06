@@ -125,3 +125,7 @@ Unreleased
 - Running `make` in `depends` again with nothing changed leaves the install prefix as it is (before, it was removed
   and unpacked again on every run). The prefix is unpacked again when a package is built again, or when the packages,
   their build ids or `config.site.in` change.
+- depends no longer builds ccache, as Bitcoin Core did; `configure` uses a ccache it finds on `PATH`, as it does without
+  depends (`--disable-ccache` turns it off). A build directory configured against a depends prefix of an earlier
+  version names depends' own ccache in `CC` and `CXX`; run `configure` there again. The build images install
+  their distribution's ccache, and `./dev.sh` needs ccache on `PATH`.
