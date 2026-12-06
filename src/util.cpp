@@ -71,7 +71,6 @@
 #include <boost/program_options/parsers.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
-#include <boost/date_time/posix_time/posix_time.hpp>
 #include <boost/foreach.hpp>
 #if !defined(WIN32) && !defined(ANDROID)
 #include <execinfo.h>
@@ -549,8 +548,6 @@ using std::vector;
 using std::ofstream;
 using std::set;
 
-namespace bt = boost::posix_time;
-
 bool fDebug = false;
 ::int32_t nMainnetNewLogicBlockNumber;
 ::int32_t nTokenSupportBlockNumber;
@@ -564,18 +561,6 @@ bool fGenerateYacoins = false;
 bool fDaemon = false;
 bool fServer = false;
 bool fTestNet = false;
-
-// Extended DecodeDumpTime implementation, see this page for details:
-// http://stackoverflow.com/questions/3786201/parsing-of-date-time-from-string-boost
-const std::locale formats[] = {
-    std::locale(std::locale::classic(),new bt::time_input_facet("%Y-%m-%dT%H:%M:%SZ")),
-    std::locale(std::locale::classic(),new bt::time_input_facet("%Y-%m-%d %H:%M:%S")),
-    std::locale(std::locale::classic(),new bt::time_input_facet("%Y/%m/%d %H:%M:%S")),
-    std::locale(std::locale::classic(),new bt::time_input_facet("%d.%m.%Y %H:%M:%S")),
-    std::locale(std::locale::classic(),new bt::time_input_facet("%Y-%m-%d"))
-};
-
-const size_t formats_n = sizeof(formats)/sizeof(formats[0]);
 
 std::string GetDebugLogPathName(){
     return (GetDataDir() / "debug.log").string();
@@ -600,17 +585,58 @@ void ParseString(const string& str, char c, vector<string>& v)
     }
 }
 
+namespace {
+
+bool IsDumpTimeSpace(char c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+//! Reads up to max_digits decimal digits from pos on; false if fewer than min_digits were read.
+bool ReadDumpTimeField(const std::string& str, size_t& pos, size_t min_digits, size_t max_digits, int& value)
+{
+    size_t digits = 0;
+    value = 0;
+    while (digits < max_digits && pos < str.size() && str[pos] >= '0' && str[pos] <= '9') {
+        value = value * 10 + (str[pos] - '0');
+        ++pos;
+        ++digits;
+    }
+    return digits >= min_digits;
+}
+
+} // namespace
+
 int64_t DecodeDumpTime(const std::string &str) {
-    static const boost::posix_time::ptime epoch = boost::posix_time::from_time_t(0);
-    static const std::locale loc(std::locale::classic(),
-        new boost::posix_time::time_input_facet("%Y-%m-%dT%H:%M:%SZ"));
-    std::istringstream iss(str);
-    iss.imbue(loc);
-    boost::posix_time::ptime ptime(boost::date_time::not_a_date_time);
-    iss >> ptime;
-    if (ptime.is_not_a_date_time())
-        return 0;
-    return (ptime - epoch).total_seconds();
+    // The fields in the order of "%Y-%m-%dT%H:%M:%SZ": year (4 digits, 1400-9999), month
+    // (1 or 2 digits), day, hour, minute and second (2 digits each). One character of any
+    // value separates two fields. White space is skipped at the start and before the month
+    // and the day. Reading stops where the input ends; the fields not read are month 1,
+    // day 1 and 00:00:00. Text after the second is ignored. Hours, minutes and seconds up
+    // to 99 carry over. Any other input gives 0.
+    static const size_t min_digits[6] = {4, 1, 2, 2, 2, 2};
+    static const size_t max_digits[6] = {4, 2, 2, 2, 2, 2};
+    int field[6] = {0, 1, 1, 0, 0, 0};
+    size_t pos = 0;
+    while (pos < str.size() && IsDumpTimeSpace(str[pos])) ++pos;
+    if (pos == str.size()) return 0;
+    for (int i = 0; i < 6; ++i) {
+        if (i > 0) {
+            if (pos == str.size()) break;
+            ++pos; // the separator
+            if (pos == str.size()) break;
+        }
+        if (i == 1 || i == 2) {
+            while (pos < str.size() && IsDumpTimeSpace(str[pos])) ++pos;
+        }
+        if (!ReadDumpTimeField(str, pos, min_digits[i], max_digits[i], field[i])) return 0;
+    }
+    const int year = field[0], month = field[1], day = field[2];
+    if (year < 1400 || month < 1 || month > 12 || day < 1) return 0;
+    const int64_t first_of_month = DaysFromCivil(year, month, 1);
+    const int64_t first_of_next = month == 12 ? DaysFromCivil(year + 1, 1, 1) : DaysFromCivil(year, month + 1, 1);
+    if (day > first_of_next - first_of_month) return 0;
+    return (first_of_month + day - 1) * 86400 + field[3] * 3600 + field[4] * 60 + field[5];
 }
 
 std::string DecodeDumpString(const std::string &str) {

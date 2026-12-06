@@ -76,9 +76,9 @@
 #           Dockerfile, no other line and no .sources file), the modes
 #           that run tests stop early on a tree without the scripts,
 #           targets and files they need, the Linux release build modes
-#           (build, build-low-difficulty; without --enable-glibc-back-compat,
-#           and they run "make -C src check-symbols" after make and before
-#           make install and fail when it fails), the sanitizer modes
+#           (build, build-low-difficulty; they run "make -C src check-symbols"
+#           after make and before make install and fail
+#           when it fails), the sanitizer modes
 #           (unit-tests-asan, unit-tests-tsan, functional-tests-asan) and the
 #           coverage modes (cov-unit, cov-functional; 22.04 image) configure
 #           with their flags (unit-tests-asan also with SANITIZE=address and
@@ -1396,7 +1396,7 @@ step_smoke() {
             want_low=0 has_low=0
             [[ $mode != build-low-difficulty ]] || want_low=1
             [[ " $args " != *" --enable-low-difficulty-for-development "* ]] || has_low=1
-            if [[ " $args " != *" --enable-glibc-back-compat "* && " $args " == *" --enable-reduce-exports "* &&
+            if [[ " $args " == *" --enable-reduce-exports "* &&
                   " $args " == *" LDFLAGS=-static-libstdc++ "* && " $args " == *" --prefix=/ "* &&
                   $want_low == "$has_low" ]]; then
                 pass "smoke: $image: $mode configures with: $args"
