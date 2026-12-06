@@ -117,3 +117,5 @@ Unreleased
 - depends builds zlib 1.4 (signed upstream) and qrencode 4.1.1. qrencode's source is the archive GitHub generates for its
   `v4.1.1` tag, which has no generated `configure`, so a depends build with the GUI runs qrencode's `autogen.sh` and needs
   autoconf, automake, libtool and pkg-config.
+- depends builds expat 2.11.0, FreeType 2.15.0 and Fontconfig 2.18.4, and no longer builds its dbus package, which no
+  build uses. Fontconfig's build needs gperf and Python 3, so a Linux depends build with the GUI needs them.
