@@ -13,6 +13,8 @@ Linux or OSX.
 
 File presence is used to determine what needs to be built. This makes the
 results distributable and easily digestable by automated builders.
+Only the install prefix is refreshed by time: it is unpacked again when a
+package's cached checksum file is newer than the prefix's stamp.
 
 ### Each build only has its specified dependencies available at build-time.
 

@@ -225,8 +225,8 @@ the same paths. To clear the cache, remove the directory; the next
   second waits for a lock (`depends.lock` in the cache). With the same recipes
   it then finds the packages built; with other recipes it builds its own key.
   Builds take no lock.
-- depends removes the prefix and unpacks it again on every run, even with
-  nothing to build, which would pull it away under another checkout's build.
+- depends with nothing to build leaves the prefix as it is, but still checks
+  the SHA-256 of every source file and cached package (about 2 s without Qt).
   So `./dev.sh depends` skips depends when the last successful run for these
   recipes had the same inputs, recorded in `depends/<key>/depends.stamp`:
   the make arguments (the Qt choice among them; not the checkout or `JOBS`),

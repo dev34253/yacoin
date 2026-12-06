@@ -155,8 +155,9 @@ cmd_depends() {
     local lock="$DEV_CACHE/depends.lock" fd
     exec {fd}>> "$lock"
     flock -n "$fd" || { log "Waiting for another depends build ($lock)"; flock "$fd"; }
-    # Even with nothing to build, depends removes the prefix and unpacks it
-    # again, under the builds of other checkouts with the same recipes. So
+    # Even with nothing to build, depends checks the SHA-256 of every source
+    # file and cached package and computes every build id (about 2 s without
+    # Qt, most of it the sources). So
     # make is skipped when the last successful run had the same inputs (the
     # recipes are in the key): the make arguments (not the checkout and the
     # job count), DEBUG, HOST_ID_SALT, BUILD_ID_SALT, NO_WALLET and NO_QT

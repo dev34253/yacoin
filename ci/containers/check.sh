@@ -1097,8 +1097,9 @@ step_devsh() {
     done
     (( ok == 0 )) || pass "devsh: depends builds into the cache: ${got#start }"
     [[ -f "$c/ccache/ccache.conf" ]] && pass "devsh: ccache.conf created" || fail "devsh: no $c/ccache/ccache.conf"
-    # A run with the same inputs as the last successful one leaves the prefix
-    # alone (depends would unpack it again); another Qt choice runs make.
+    # A run with the same inputs as the last successful one skips make
+    # (depends would check every source and cached package again); another
+    # Qt choice runs make.
     local runs
     runs=$(grep -c '^start' "$log")
     PATH="$bin:$PATH" STUB_LOG="$log" DEV_CACHE="$c" "$a/dev.sh" depends > "$work/devsh/a.log" 2>&1 || fail "devsh: second depends in a"
