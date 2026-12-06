@@ -3,8 +3,8 @@
 #
 # Usage: ci/containers/check.sh [--steps LIST] [image...]
 #
-# Steps (default: lint,tag,static,devsh,build,smoke,ccache; all images by
-# default):
+# Steps (default: lint,tag,static,depends,devsh,build,smoke,ccache; all
+# images by default):
 #   lint    bash -n and shellcheck --severity=warning on the scripts of
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
 #           and coverage-capture.sh, ci/depends-sources.sh, the image
@@ -26,6 +26,13 @@
 #           all-jobs-passed.sh (needs jq)
 #   static  every Dockerfile pins its base image by digest and sets
 #           YACOIN_BUILD_IMAGE to its own name
+#   depends depends' prefix stamp, with the host's make, curl, tar and
+#           sha256sum (no Docker), on a copy of depends/ that builds only two
+#           small test recipes (their sources from file:// URLs): the first
+#           run builds both and writes the stamp, a second run unpacks
+#           nothing and changes no file of the prefix, a package built again
+#           (its cached files removed) makes the next run unpack again, and
+#           an unpack that fails makes make fail without writing the stamp
 #   devsh   dev.sh's shared cache, on copies of dev.sh and depends/ (no
 #           Docker, a stub make): the default path (XDG_CACHE_HOME, HOME),
 #           DEV_CACHE, the help, one depends prefix for two copies, a new one
@@ -166,7 +173,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=run.sh
 source "$HERE/run.sh"
 
-steps=lint,tag,static,devsh,build,smoke,ccache
+steps=lint,tag,static,depends,devsh,build,smoke,ccache
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --steps) steps="$2"; shift 2 ;;
@@ -1053,6 +1060,75 @@ devsh_lock() {
             pass "devsh: ${f%%:*} prints '${f#*:}' once, after its depends build" ||
             fail "devsh: ${f%%:*}: depends build at line ${mk:-none}, '${f#*:}' at line(s) ${m:-none}"
     done
+}
+
+# depends' prefix stamp with the host's make, curl, tar and sha256sum (no
+# Docker), on a copy of depends/ that builds only two small test recipes,
+# stampa and stampb: make downloads each one's source from a file:// URL,
+# builds it, caches it and unpacks the prefix. The first run builds both and
+# writes the stamp; a second run with the same arguments unpacks nothing and
+# changes no file of the prefix; with stampa's cached files removed, the next
+# run builds it again and unpacks the prefix again; an unpack that fails (a
+# tar first on PATH that fails to extract stampa's cached archive) makes make
+# fail and write no stamp.
+step_depends() {
+    local d="$work/depends-stamp" c="$work/depends-stamp/built" p status newer stamp tar_bin
+    rm -rf "$d"; mkdir -p "$d/upstream" "$d/bin"
+    (cd "$ROOT" && git ls-files -co --exclude-standard -- depends) | tar -C "$ROOT" -cf - -T - | tar -C "$d" -xf -
+    for p in stampa stampb; do
+        mkdir -p "$d/src/$p-1"; echo "$p" > "$d/src/$p-1/$p.txt"
+        tar -C "$d/src" -czf "$d/upstream/$p-1.tar.gz" "$p-1"
+        # shellcheck disable=SC2016 # expanded by make
+        printf '%s\n' "package=$p" '$(package)_version=1' "\$(package)_download_path=file://$d/upstream" \
+            '$(package)_file_name=$(package)-$($(package)_version).tar.gz' \
+            "\$(package)_sha256_hash=$(sha256sum < "$d/upstream/$p-1.tar.gz" | cut -d' ' -f1)" \
+            'define $(package)_stage_cmds' \
+            '  mkdir -p $($(package)_staging_prefix_dir)/share && cp $(package).txt $($(package)_staging_prefix_dir)/share/' \
+            'endef' > "$d/depends/packages/$p.mk"
+    done
+    local margs=(-C "$d/depends" NO_QT=1 "packages=stampa stampb" native_packages= BASE_CACHE="$c" SOURCES_PATH="$d/sources")
+    # shellcheck disable=SC2016 # expanded by make
+    stamp=$(make -s --no-print-directory "${margs[@]}" --eval='stamp-path: ; @echo $(host_prefix)/.stamp_$(final_build_id)' stamp-path) || stamp=""
+    local prefix=${stamp%/*}
+    # depends_run <n>: make with the same arguments; its output in
+    # depends-<n>.log, its exit status in status.
+    depends_run() { status=0; make "${margs[@]}" > "$work/depends-$1.log" 2>&1 || status=$?; }
+    depends_run 1
+    if [[ $status == 0 && "$stamp" == */.stamp_* && -f "$stamp" && -f "$prefix/share/stampa.txt" && -f "$prefix/share/stampb.txt" ]] &&
+            grep -q '^Fetching stampa-1.tar.gz from file://' "$work/depends-1.log" &&
+            grep -q '^Building stampb\.\.\.' "$work/depends-1.log" &&
+            grep -qx 'copying packages: stampa stampb' "$work/depends-1.log"; then
+        pass "depends: the first run downloads and builds stampa and stampb, unpacks the prefix and writes the stamp"
+    else
+        tail -n 5 "$work/depends-1.log"; fail "depends: first run (exit status $status, stamp ${stamp:-not named by make})"; return
+    fi
+    : > "$d/marker"
+    depends_run 2
+    newer=$(find "$prefix" -newer "$d/marker")
+    if [[ $status == 0 && -z "$newer" ]] && ! grep -q '^copying packages:' "$work/depends-2.log"; then
+        pass "depends: a second run with the same arguments unpacks nothing and changes no file of the prefix"
+    else
+        fail "depends: second run (exit status $status): $(grep -c '^copying packages:' "$work/depends-2.log") 'copying packages:' line(s), $(grep -c . <<< "$newer" || true) path(s) of the prefix newer"
+    fi
+    find "$c" -name 'stampa-*' -type f -delete
+    depends_run 3
+    if [[ $status == 0 && -f "$stamp" ]] && grep -q '^Building stampa\.\.\.' "$work/depends-3.log" &&
+            ! grep -q '^Building stampb' "$work/depends-3.log" && grep -q '^copying packages:' "$work/depends-3.log"; then
+        pass "depends: with stampa's cached files removed, the next run builds stampa again and unpacks the prefix again"
+    else
+        fail "depends: with stampa's cached files removed (exit status $status): no new build of stampa alone, or no unpack"
+    fi
+    # An unpack that fails: a tar first on PATH fails to extract stampa's
+    # cached archive and runs the system's tar otherwise.
+    tar_bin=$(command -v tar)
+    printf '%s\n' '#!/bin/bash' "if [[ \$1 == xf && \$2 == $c/*/stampa/* ]]; then exit 1; fi" "exec $tar_bin \"\$@\"" > "$d/bin/tar"
+    chmod +x "$d/bin/tar"; rm -rf "$prefix"
+    status=0; PATH="$d/bin:$PATH" make "${margs[@]}" > "$work/depends-4.log" 2>&1 || status=$?
+    if [[ $status != 0 && ! -e "$stamp" ]] && grep -q '^copying packages:' "$work/depends-4.log"; then
+        pass "depends: an unpack that fails makes make fail and write no stamp"
+    else
+        fail "depends: an unpack that fails: exit status $status, stamp $([[ -e "$stamp" ]] && echo written || echo absent)"
+    fi
 }
 
 step_devsh() {
@@ -2414,7 +2490,7 @@ step_cache() {
     done
 }
 
-for s in lint tag static devsh build smoke ccache cache; do
+for s in lint tag static depends devsh build smoke ccache cache; do
     if has_step "$s"; then echo "== $s =="; "step_$s"; fi
 done
 echo "== ${#failures[@]} failure(s) =="
