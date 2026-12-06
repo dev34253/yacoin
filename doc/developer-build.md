@@ -60,7 +60,7 @@ curl -fL --create-dirs -o "$(./dev.sh cache | sed -n 's/^SOURCES_PATH=//p')/ccac
 
 ## Building in the CI containers
 
-`depends/` does not build with gcc 14 or newer (libevent and Berkeley DB do not build with it). On such a host, or to run what a CI job
+`depends/` does not build with gcc 14 or newer (Berkeley DB does not build with it). On such a host, or to run what a CI job
 runs, use the CI build images. They need only Docker; `./dev.sh container` builds the image from `ci/containers/` (Docker caches it after
 the first time) and runs one mode of it with this checkout mounted:
 

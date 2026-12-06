@@ -112,3 +112,5 @@ Unreleased
 - depends builds Boost 1.92.0 and no Boost.System library (Boost.System is header-only).
 - `configure` needs Boost 1.64.0 or later and stops when it finds no Boost or an older one. With a Boost that ships no
   `boost_system` library (such as 1.92) it links none; when the library is present it is linked as before.
+- depends builds libevent 2.1.13-stable from libevent's release archive (signed upstream), which includes a generated
+  `configure`; building libevent no longer runs its `autogen.sh` and needs no autoconf, automake or libtool.
