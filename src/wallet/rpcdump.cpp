@@ -21,8 +21,6 @@
 #include <fstream>
 #include <stdint.h>
 
-#include <boost/date_time/posix_time/posix_time.hpp>
-
 #include <univalue.h>
 
 UniValue importprivkey(const JSONRPCRequest& request)

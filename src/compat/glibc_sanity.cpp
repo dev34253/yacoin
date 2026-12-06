@@ -20,7 +20,7 @@ void* memcpy_int(void* a, const void* b, size_t c)
 
 namespace
 {
-// trigger: Use the memcpy_int wrapper which calls our internal memcpy.
+// trigger: Use the memcpy_int wrapper, which calls memcpy.
 //   A direct call to memcpy may be optimized away by the compiler.
 // test: Fill an array with a sequence of integers. memcpy to a new empty array.
 //   Verify that the arrays are equal. Use an odd size to decrease the odds of

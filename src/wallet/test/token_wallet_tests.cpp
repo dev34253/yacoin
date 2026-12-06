@@ -979,6 +979,26 @@ BOOST_AUTO_TEST_CASE(select_token_coins)
     // Not enough
     coins = {Token(100 * COIN), Token(150 * COIN)};
     BOOST_CHECK_EQUAL(Select(300 * COIN, coins, nValue), 0U);
+
+    // Selecting one of 100 coins of exactly the target amount depends on the shuffle: of five
+    // pairs of selections, at least one pair differs
+    coins.clear();
+    for (int i = 0; i < 100; ++i)
+        coins.push_back(Token(100 * COIN));
+    int nSamePairs = 0;
+    for (int j = 0; j < 5; ++j) {
+        std::set<CInputCoin> setCoins1, setCoins2;
+        CAmount nValue1 = 0, nValue2 = 0;
+        BOOST_CHECK(wallet->SelectTokensMinConf(100 * COIN, 1, 6, 0, "TOKENA", coins, setCoins1, nValue1));
+        BOOST_CHECK(wallet->SelectTokensMinConf(100 * COIN, 1, 6, 0, "TOKENA", coins, setCoins2, nValue2));
+        BOOST_CHECK_EQUAL(setCoins1.size(), 1U);
+        BOOST_CHECK_EQUAL(setCoins2.size(), 1U);
+        BOOST_CHECK_EQUAL(nValue1, 100 * COIN);
+        BOOST_CHECK_EQUAL(nValue2, 100 * COIN);
+        if (setCoins1 == setCoins2)
+            ++nSamePairs;
+    }
+    BOOST_CHECK_NE(nSamePairs, 5);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

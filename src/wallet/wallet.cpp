@@ -2798,7 +2798,7 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const int nConfMin
     std::vector<CInputCoin> vValue;
     CAmount nTotalLower = 0;
 
-    random_shuffle(vCoins.begin(), vCoins.end(), GetRandInt);
+    std::shuffle(vCoins.begin(), vCoins.end(), FastRandomContext());
 
     for (const COutput &output : vCoins)
     {
@@ -3005,7 +3005,7 @@ bool CWallet::SelectTokensMinConf(const CAmount& nTargetValue,
   std::vector<std::pair<CInputCoin, CAmount> > vValue;
   std::map<COutPoint, CAmount> mapValueAmount;
   CAmount nTotalLower = 0;
-  random_shuffle(vCoins.begin(), vCoins.end(), GetRandInt);
+  std::shuffle(vCoins.begin(), vCoins.end(), FastRandomContext());
 
   for (const COutput& output : vCoins) {
     if (!output.fSpendable)
