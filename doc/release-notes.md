@@ -119,5 +119,6 @@ Unreleased
   autoconf, automake, libtool and pkg-config.
 - depends builds expat 2.11.0, FreeType 2.15.0 and Fontconfig 2.18.4, and no longer builds its dbus package, which no
   build uses. Fontconfig's build needs gperf and Python 3, so a Linux depends build with the GUI needs them.
-- depends builds libX11 1.8.14, libXau 1.0.12, libXext 1.3.7, libxcb 1.17.0, xcb-proto 1.17.0 and xtrans 1.6.0, and
-  xorgproto 2026.1 in place of the separate xproto and xextproto packages.
+- depends builds libX11 1.8.14, libXau 1.0.12, libxcb 1.17.0, xcb-proto 1.17.0 and xtrans 1.6.0, and xorgproto
+  2026.1 in place of the separate xproto and xextproto packages. It no longer builds libXext: none of the libraries
+  depends installs links it, and `yacoin-qt` does not need it.
