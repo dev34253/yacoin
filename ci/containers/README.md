@@ -13,13 +13,13 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, and of `all-jobs-passed.sh` |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
-| `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), image tags, digest pins, `dev.sh`'s shared cache (no Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
+| `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), image tags, digest pins, depends' prefix stamp and `dev.sh`'s shared cache (both without Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone |
 
 ```bash
 ./dev.sh container unit-tests                  # ubuntu.22.04 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
-ci/containers/check.sh                          # all images: lint, tag, static, devsh, build, smoke, ccache
+ci/containers/check.sh                          # all images: lint, tag, static, depends, devsh, build, smoke, ccache
 ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
 ci/containers/image-tag.sh ubuntu.22.04         # the tag CI runs the ubuntu.22.04 image under
 ci/containers/check.sh --steps cache windows    # slow: two builds with one cache
