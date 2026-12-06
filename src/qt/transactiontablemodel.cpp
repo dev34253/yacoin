@@ -788,13 +788,15 @@ static void ShowProgress(TransactionTableModel *ttm, const std::string &title, i
 void TransactionTableModel::subscribeToCoreSignals()
 {
     // Connect signals to wallet
-    wallet->NotifyTransactionChanged.connect(boost::bind(NotifyTransactionChanged, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3));
-    wallet->ShowProgress.connect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
+    m_conn_transaction_changed = wallet->NotifyTransactionChanged.connect([this](CWallet* pwallet, const uint256& hash, ChangeType status) {
+        NotifyTransactionChanged(this, pwallet, hash, status);
+    });
+    m_conn_show_progress = wallet->ShowProgress.connect([this](const std::string& title, int nProgress) { ShowProgress(this, title, nProgress); });
 }
 
 void TransactionTableModel::unsubscribeFromCoreSignals()
 {
     // Disconnect signals from wallet
-    wallet->NotifyTransactionChanged.disconnect(boost::bind(NotifyTransactionChanged, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3));
-    wallet->ShowProgress.disconnect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
+    m_conn_transaction_changed.disconnect();
+    m_conn_show_progress.disconnect();
 }

@@ -11,6 +11,7 @@
 #endif
 
 #include "amount.h"
+#include "ui_interface.h"
 
 #include <QLabel>
 #include <QMainWindow>
@@ -129,6 +130,10 @@ private:
     int spinnerFrame;
 
     const PlatformStyle *platformStyle;
+
+    /** Connections to the core signals, disconnected by unsubscribeFromCoreSignals() */
+    boost::signals2::connection m_conn_message_box;
+    boost::signals2::connection m_conn_question;
 
     /** Create the main UI actions. */
     void createActions();

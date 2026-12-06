@@ -341,4 +341,27 @@ BOOST_AUTO_TEST_CASE(rpc_convert_values_generatetoaddress)
     BOOST_CHECK_EQUAL(result[2].get_int(), 9);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_table_list_commands)
+{
+    // A new table holds the four control commands; appended commands are
+    // listed among them by name in ascending order, whatever the order they
+    // were appended in, and a refused duplicate leaves the list as it was.
+    const CRPCCommand zebra = {"test", "zebra", nullptr, true, {}};
+    const CRPCCommand alpha = {"test", "alpha", nullptr, true, {}};
+    const CRPCCommand middle = {"test", "middle", nullptr, true, {}};
+    const CRPCCommand alphaAgain = {"other", "alpha", nullptr, false, {}};
+    CRPCTable table;
+    BOOST_CHECK(table.listCommands() == std::vector<std::string>({"getrpcinfo", "help", "stop", "uptime"}));
+
+    BOOST_CHECK(table.appendCommand(zebra.name, &zebra));
+    BOOST_CHECK(table.appendCommand(alpha.name, &alpha));
+    BOOST_CHECK(table.appendCommand(middle.name, &middle));
+    const std::vector<std::string> expected = {"alpha", "getrpcinfo", "help", "middle", "stop", "uptime", "zebra"};
+    BOOST_CHECK(table.listCommands() == expected);
+
+    BOOST_CHECK(!table.appendCommand(alphaAgain.name, &alphaAgain));
+    BOOST_CHECK(table.listCommands() == expected);
+    BOOST_CHECK(table["alpha"] == &alpha);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

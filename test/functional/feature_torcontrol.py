@@ -18,6 +18,15 @@
   and refuses the password: with -torpassword holding a double quote, both
   methods are logged, the password is sent with the double quote escaped,
   the failed authentication is logged, and the node stops cleanly.
+- A local control port that offers the NULL method and refuses
+  AUTHENTICATE: the node sends AUTHENTICATE without an argument, logs the
+  failed authentication and stops cleanly.
+- A local control port that offers the SAFECOOKIE method with a 32-byte
+  cookie file: the node sends AUTHCHALLENGE SAFECOOKIE with its nonce. When
+  the port answers the challenge, the node logs it as successful and sends
+  AUTHENTICATE with the client hash computed from the cookie and both nonces,
+  which the port refuses; when the port refuses the challenge, the node logs
+  that and sends no AUTHENTICATE. Both times the node stops cleanly.
 
 The framework's nodes run without Tor control because a node stopped before
 its Tor control thread has entered its event loop can hang in shutdown. This
@@ -26,6 +35,8 @@ node whose thread runs an event loop only after the thread has logged a line
 from inside that loop.
 """
 
+import hashlib
+import hmac
 import os
 import re
 import socket
@@ -40,6 +51,16 @@ from test_framework.util import (
 BIND = "-bind=127.0.0.1"
 NO_ONION_LINE = "listenonion=0\n"
 CONNECT_ERROR = "tor: Error connecting to Tor control socket"
+# The SAFECOOKIE keys and sizes of the Tor control protocol
+SERVER_KEY = b"Tor safe cookie authentication server-to-controller hash"
+CLIENT_KEY = b"Tor safe cookie authentication controller-to-server hash"
+COOKIE_SIZE = 32
+NONCE_SIZE = 32
+
+
+def safecookie_hash(key, cookie, client_nonce, server_nonce):
+    """HMAC-SHA256 with key over the cookie and the client and server nonces."""
+    return hmac.new(key, cookie + client_nonce + server_nonce, hashlib.sha256).digest()
 
 
 class TorControlTest(BitcoinTestFramework):
@@ -134,6 +155,59 @@ class TorControlTest(BitcoinTestFramework):
             control.close()
         assert_equal(control.commands, ['PROTOCOLINFO 1', 'AUTHENTICATE "pass\\"word"'])
 
+        self.log.info("NULL authentication")
+        control = FakeTorControl(methods="NULL")
+        log = self.run_with_control(control, "tor: Authentication failed")
+        assert "tor: Using NULL authentication" in log
+        assert_equal(control.commands, ['PROTOCOLINFO 1', 'AUTHENTICATE'])
+
+        cookie_file = os.path.join(self.options.tmpdir, "control_auth_cookie")
+        cookie = os.urandom(COOKIE_SIZE)
+        with open(cookie_file, 'wb') as f:
+            f.write(cookie)
+
+        self.log.info("SAFECOOKIE authentication: challenge answered")
+        control = FakeTorControl(methods="SAFECOOKIE", cookie_file=cookie_file, cookie=cookie, answer_challenge=True)
+        log = self.run_with_control(control, "tor: Authentication failed")
+        assert "tor: Using SAFECOOKIE authentication, reading cookie authentication from %s" % cookie_file in log
+        assert "tor: SAFECOOKIE authentication challenge successful" in log
+        assert_equal(len(control.commands), 3)
+        client_nonce = self.client_nonce(control.commands)
+        client_hash = safecookie_hash(CLIENT_KEY, cookie, client_nonce, control.server_nonce)
+        assert_equal(control.commands[2], "AUTHENTICATE " + client_hash.hex())
+
+        self.log.info("SAFECOOKIE authentication: challenge refused")
+        control = FakeTorControl(methods="SAFECOOKIE", cookie_file=cookie_file, cookie=cookie)
+        log = self.run_with_control(control, "tor: SAFECOOKIE authentication challenge failed")
+        assert "tor: SAFECOOKIE authentication challenge successful" not in log
+        assert_equal(len(control.commands), 2)
+        self.client_nonce(control.commands)
+
+    def run_with_control(self, control, last_line):
+        """Starts the node with Tor control at control's port, waits until it
+        has logged last_line, stops it and returns what it logged."""
+        try:
+            start = self.log_size()
+            self.start_node(0, [BIND, "-debug=tor", "-torcontrol=127.0.0.1:%d" % control.port])
+            # Logged from inside the thread's event loop, after the reply to
+            # the node's last command.
+            wait_until(lambda: last_line in self.debug_log(start), timeout=30)
+            assert_equal(self.nodes[0].getblockcount(), 0)
+            self.stop_node(0)
+            log = self.debug_log(start)
+            assert "tor: Thread interrupt" in log
+            return log
+        finally:
+            control.close()
+
+    def client_nonce(self, commands):
+        """The client nonce of the AUTHCHALLENGE command, the second command
+        after PROTOCOLINFO."""
+        assert_equal(commands[0], 'PROTOCOLINFO 1')
+        match = re.fullmatch(r"AUTHCHALLENGE SAFECOOKIE ([0-9a-f]{%d})" % (2 * NONCE_SIZE), commands[1])
+        assert match is not None, commands[1]
+        return bytes.fromhex(match.group(1))
+
     def debug_log(self, start=0):
         """debug.log from byte offset start on."""
         with open(self.nodes[0].debug_log_path, 'rb') as f:
@@ -150,10 +224,21 @@ class TorControlTest(BitcoinTestFramework):
 
 class FakeTorControl:
     """A Tor control port on 127.0.0.1 for one connection: it answers
-    PROTOCOLINFO with the methods HASHEDPASSWORD and COOKIE, refuses
-    AUTHENTICATE, keeps the connection open and records every command."""
+    PROTOCOLINFO with the given methods (by default HASHEDPASSWORD and
+    COOKIE) and, with a cookie, that cookie's file; it refuses AUTHENTICATE,
+    keeps the connection open and records every command.
 
-    def __init__(self):
+    AUTHCHALLENGE SAFECOOKIE with answer_challenge: the reply carries a random
+    server nonce and the server hash computed from the cookie and both nonces
+    as the control protocol specifies; without answer_challenge it refuses the
+    challenge. Any other command is refused as unrecognized."""
+
+    def __init__(self, methods="HASHEDPASSWORD,COOKIE", cookie_file=None, cookie=None, answer_challenge=False):
+        self.methods = methods
+        self.cookie_file = cookie_file
+        self.cookie = cookie
+        self.answer_challenge = answer_challenge
+        self.server_nonce = None
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(1)
@@ -185,11 +270,24 @@ class FakeTorControl:
                     command = line.decode('utf-8')
                     self.commands.append(command)
                     if command.startswith("PROTOCOLINFO"):
-                        conn.sendall(b"250-PROTOCOLINFO 1\r\n250-AUTH METHODS=HASHEDPASSWORD,COOKIE\r\n250 OK\r\n")
+                        auth = "250-AUTH METHODS=" + self.methods
+                        if self.cookie_file is not None:
+                            auth += ' COOKIEFILE="%s"' % self.cookie_file
+                        conn.sendall(("250-PROTOCOLINFO 1\r\n%s\r\n250 OK\r\n" % auth).encode('utf-8'))
                     elif command.startswith("AUTHENTICATE"):
                         conn.sendall(b"515 Authentication failed\r\n")
+                    elif command.startswith("AUTHCHALLENGE SAFECOOKIE "):
+                        conn.sendall(self.challenge_reply(command[len("AUTHCHALLENGE SAFECOOKIE "):]))
                     else:
                         conn.sendall(b"510 Unrecognized command\r\n")
+
+    def challenge_reply(self, client_nonce_hex):
+        if not self.answer_challenge:
+            return b"513 Challenge refused\r\n"
+        self.server_nonce = os.urandom(NONCE_SIZE)
+        server_hash = safecookie_hash(SERVER_KEY, self.cookie, bytes.fromhex(client_nonce_hex), self.server_nonce)
+        return ("250 AUTHCHALLENGE SERVERHASH=%s SERVERNONCE=%s\r\n" %
+                (server_hash.hex().upper(), self.server_nonce.hex().upper())).encode('utf-8')
 
     def close(self):
         """Stop accepting, shut down a connection that is still open and wait

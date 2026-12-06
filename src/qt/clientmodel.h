@@ -6,6 +6,8 @@
 #ifndef BITCOIN_QT_CLIENTMODEL_H
 #define BITCOIN_QT_CLIENTMODEL_H
 
+#include "ui_interface.h"
+
 #include <QObject>
 #include <QDateTime>
 
@@ -93,6 +95,15 @@ private:
     BanTableModel *banTableModel;
 
     QTimer *pollTimer;
+
+    // Connections to the core signals, disconnected by unsubscribeFromCoreSignals()
+    boost::signals2::connection m_conn_show_progress;
+    boost::signals2::connection m_conn_num_connections_changed;
+    boost::signals2::connection m_conn_network_active_changed;
+    boost::signals2::connection m_conn_alert_changed;
+    boost::signals2::connection m_conn_banned_list_changed;
+    boost::signals2::connection m_conn_block_tip;
+    boost::signals2::connection m_conn_header_tip;
 
     void subscribeToCoreSignals();
     void unsubscribeFromCoreSignals();

@@ -201,30 +201,29 @@ static void SetProgressBreakAction(SplashScreen *splash, const std::function<voi
 #ifdef ENABLE_WALLET
 void SplashScreen::ConnectWallet(CWallet* wallet)
 {
-    wallet->ShowProgress.connect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
-    connectedWallets.push_back(wallet);
+    m_conn_wallet_show_progress.push_back(wallet->ShowProgress.connect([this](const std::string& title, int nProgress) { ShowProgress(this, title, nProgress); }));
 }
 #endif
 
 void SplashScreen::subscribeToCoreSignals()
 {
     // Connect signals to client
-    uiInterface.InitMessage.connect(boost::bind(InitMessage, this, boost::placeholders::_1));
-    uiInterface.ShowProgress.connect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
-    uiInterface.SetProgressBreakAction.connect(boost::bind(SetProgressBreakAction, this, boost::placeholders::_1));
+    m_conn_init_message = uiInterface.InitMessage.connect([this](const std::string& message) { InitMessage(this, message); });
+    m_conn_show_progress = uiInterface.ShowProgress.connect([this](const std::string& title, int nProgress) { ShowProgress(this, title, nProgress); });
+    uiInterface.SetProgressBreakAction.connect([this](std::function<void(void)> action) { SetProgressBreakAction(this, action); });
 #ifdef ENABLE_WALLET
-    uiInterface.LoadWallet.connect(boost::bind(&SplashScreen::ConnectWallet, this, boost::placeholders::_1));
+    uiInterface.LoadWallet.connect([this](CWallet* wallet) { ConnectWallet(wallet); });
 #endif
 }
 
 void SplashScreen::unsubscribeFromCoreSignals()
 {
     // Disconnect signals from client
-    uiInterface.InitMessage.disconnect(boost::bind(InitMessage, this, boost::placeholders::_1));
-    uiInterface.ShowProgress.disconnect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
+    m_conn_init_message.disconnect();
+    m_conn_show_progress.disconnect();
 #ifdef ENABLE_WALLET
-    for (CWallet* const & pwallet : connectedWallets) {
-        pwallet->ShowProgress.disconnect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
+    for (boost::signals2::connection& conn : m_conn_wallet_show_progress) {
+        conn.disconnect();
     }
 #endif
 }

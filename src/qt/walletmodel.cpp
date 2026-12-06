@@ -467,21 +467,26 @@ static void NotifyWatchonlyChanged(WalletModel *walletmodel, bool fHaveWatchonly
 void WalletModel::subscribeToCoreSignals()
 {
     // Connect signals to wallet
-    wallet->NotifyStatusChanged.connect(boost::bind(&NotifyKeyStoreStatusChanged, this, boost::placeholders::_1));
-    wallet->NotifyAddressBookChanged.connect(boost::bind(NotifyAddressBookChanged, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3, boost::placeholders::_4, boost::placeholders::_5, boost::placeholders::_6));
-    wallet->NotifyTransactionChanged.connect(boost::bind(NotifyTransactionChanged, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3));
-    wallet->ShowProgress.connect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
-    wallet->NotifyWatchonlyChanged.connect(boost::bind(NotifyWatchonlyChanged, this, boost::placeholders::_1));
+    m_conn_status_changed = wallet->NotifyStatusChanged.connect([this](CCryptoKeyStore* keystore) { NotifyKeyStoreStatusChanged(this, keystore); });
+    m_conn_address_book_changed = wallet->NotifyAddressBookChanged.connect([this](CWallet* pwallet, const CTxDestination& address,
+            const std::string& label, bool isMine, const std::string& purpose, ChangeType status) {
+        NotifyAddressBookChanged(this, pwallet, address, label, isMine, purpose, status);
+    });
+    m_conn_transaction_changed = wallet->NotifyTransactionChanged.connect([this](CWallet* pwallet, const uint256& hash, ChangeType status) {
+        NotifyTransactionChanged(this, pwallet, hash, status);
+    });
+    m_conn_show_progress = wallet->ShowProgress.connect([this](const std::string& title, int nProgress) { ShowProgress(this, title, nProgress); });
+    m_conn_watchonly_changed = wallet->NotifyWatchonlyChanged.connect([this](bool haveWatchOnly) { NotifyWatchonlyChanged(this, haveWatchOnly); });
 }
 
 void WalletModel::unsubscribeFromCoreSignals()
 {
     // Disconnect signals from wallet
-    wallet->NotifyStatusChanged.disconnect(boost::bind(&NotifyKeyStoreStatusChanged, this, boost::placeholders::_1));
-    wallet->NotifyAddressBookChanged.disconnect(boost::bind(NotifyAddressBookChanged, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3, boost::placeholders::_4, boost::placeholders::_5, boost::placeholders::_6));
-    wallet->NotifyTransactionChanged.disconnect(boost::bind(NotifyTransactionChanged, this, boost::placeholders::_1, boost::placeholders::_2, boost::placeholders::_3));
-    wallet->ShowProgress.disconnect(boost::bind(ShowProgress, this, boost::placeholders::_1, boost::placeholders::_2));
-    wallet->NotifyWatchonlyChanged.disconnect(boost::bind(NotifyWatchonlyChanged, this, boost::placeholders::_1));
+    m_conn_status_changed.disconnect();
+    m_conn_address_book_changed.disconnect();
+    m_conn_transaction_changed.disconnect();
+    m_conn_show_progress.disconnect();
+    m_conn_watchonly_changed.disconnect();
 }
 
 // WalletModel::UnlockContext implementation

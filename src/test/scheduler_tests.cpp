@@ -11,6 +11,7 @@
 #include <boost/thread.hpp>
 #include <boost/test/unit_test.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 
@@ -24,7 +25,11 @@ static void microTask(CScheduler& s, boost::mutex& mutex, int& counter, int delt
     }
     boost::chrono::system_clock::time_point noTime = boost::chrono::system_clock::time_point::min();
     if (rescheduleTime != noTime) {
-        CScheduler::Function f = boost::bind(&microTask, boost::ref(s), boost::ref(mutex), boost::ref(counter), -delta + 1, noTime);
+        CScheduler* ps = &s;
+        boost::mutex* pm = &mutex;
+        int* pc = &counter;
+        const int nextDelta = -delta + 1;
+        CScheduler::Function f = [ps, pm, pc, nextDelta, noTime] { microTask(*ps, *pm, *pc, nextDelta, noTime); };
         s.schedule(f, rescheduleTime);
     }
 }
@@ -72,9 +77,11 @@ BOOST_AUTO_TEST_CASE(manythreads)
         boost::chrono::system_clock::time_point t = now + boost::chrono::microseconds(randomMsec(rng));
         boost::chrono::system_clock::time_point tReschedule = now + boost::chrono::microseconds(500 + randomMsec(rng));
         int whichCounter = zeroToNine(rng);
-        CScheduler::Function f = boost::bind(&microTask, boost::ref(microTasks),
-                                             boost::ref(counterMutex[whichCounter]), boost::ref(counter[whichCounter]),
-                                             randomDelta(rng), tReschedule);
+        const int delta = randomDelta(rng);
+        CScheduler* ps = &microTasks;
+        boost::mutex* pm = &counterMutex[whichCounter];
+        int* pc = &counter[whichCounter];
+        CScheduler::Function f = [ps, pm, pc, delta, tReschedule] { microTask(*ps, *pm, *pc, delta, tReschedule); };
         microTasks.schedule(f, t);
     }
     nTasks = microTasks.getQueueInfo(first, last);
@@ -97,9 +104,11 @@ BOOST_AUTO_TEST_CASE(manythreads)
         boost::chrono::system_clock::time_point t = now + boost::chrono::microseconds(randomMsec(rng));
         boost::chrono::system_clock::time_point tReschedule = now + boost::chrono::microseconds(500 + randomMsec(rng));
         int whichCounter = zeroToNine(rng);
-        CScheduler::Function f = boost::bind(&microTask, boost::ref(microTasks),
-                                             boost::ref(counterMutex[whichCounter]), boost::ref(counter[whichCounter]),
-                                             randomDelta(rng), tReschedule);
+        const int delta = randomDelta(rng);
+        CScheduler* ps = &microTasks;
+        boost::mutex* pm = &counterMutex[whichCounter];
+        int* pc = &counter[whichCounter];
+        CScheduler::Function f = [ps, pm, pc, delta, tReschedule] { microTask(*ps, *pm, *pc, delta, tReschedule); };
         microTasks.schedule(f, t);
     }
 
@@ -159,6 +168,28 @@ BOOST_AUTO_TEST_CASE(idle_thread_ends_when_interrupted)
     service.interrupt();
     service.join();
     BOOST_CHECK(!scheduler.AreThreadsServicingQueue());
+}
+
+BOOST_AUTO_TEST_CASE(schedule_every_repeats)
+{
+    // scheduleEvery runs the function at its interval again and again; after
+    // stop() the next run is left in the queue. The wait has a time limit,
+    // and the thread is stopped and joined before a failed wait ends the case.
+    CScheduler scheduler;
+    std::atomic<int> runs(0);
+    std::promise<void> thirdRun;
+    std::future<void> future = thirdRun.get_future();
+    scheduler.scheduleEvery([&runs, &thirdRun] {
+        if (++runs == 3) thirdRun.set_value();
+    }, 10);
+    boost::thread service([&scheduler] { scheduler.serviceQueue(); });
+    const bool fRanThreeTimes = future.wait_until(std::chrono::system_clock::now() + std::chrono::seconds(60)) == std::future_status::ready;
+    scheduler.stop();
+    service.join();
+    BOOST_REQUIRE_MESSAGE(fRanThreeTimes, "the function did not run three times within 60 s");
+    BOOST_CHECK_GE(runs.load(), 3);
+    boost::chrono::system_clock::time_point first, last;
+    BOOST_CHECK_EQUAL(scheduler.getQueueInfo(first, last), 1U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
