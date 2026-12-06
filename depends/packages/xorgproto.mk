@@ -1,11 +1,11 @@
-package=xproto
-$(package)_version=7.0.26
+package=xorgproto
+$(package)_version=2026.1
 $(package)_download_path=https://xorg.freedesktop.org/releases/individual/proto
-$(package)_file_name=$(package)-$($(package)_version).tar.bz2
-$(package)_sha256_hash=636162c1759805a5a0114a369dffdeccb8af8c859ef6e1445f26a4e6e046514f
+$(package)_file_name=$(package)-$($(package)_version).tar.xz
+$(package)_sha256_hash=f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290
 
 define $(package)_set_vars
-$(package)_config_opts=--disable-shared
+$(package)_config_opts=--disable-specs --without-xmlto --without-fop --without-xsltproc
 endef
 
 define $(package)_config_cmds

@@ -1,12 +1,13 @@
 package=libXext
-$(package)_version=1.3.2
-$(package)_download_path=https://xorg.freedesktop.org/releases/individual/lib/
-$(package)_file_name=$(package)-$($(package)_version).tar.bz2
-$(package)_sha256_hash=f829075bc646cdc085fa25d98d5885d83b1759ceb355933127c257e8e50432e0
-$(package)_dependencies=xproto xextproto libX11 libXau
+$(package)_version=1.3.7
+$(package)_download_path=https://xorg.freedesktop.org/releases/individual/lib
+$(package)_file_name=$(package)-$($(package)_version).tar.xz
+$(package)_sha256_hash=6c643c7035cdacf67afd68f25d01b90ef889d546c9fcd7c0adf7c2cf91e3a32d
+$(package)_dependencies=xorgproto libX11 libXau
 
 define $(package)_set_vars
   $(package)_config_opts=--disable-static
+  $(package)_config_opts+=--disable-specs --without-xmlto --without-fop --without-xsltproc
 endef
 
 define $(package)_config_cmds
