@@ -29,6 +29,17 @@ void SetMockTime(int64_t nMockTimeIn);
 int64_t GetMockTime();
 void MilliSleep(int64_t n);
 
+/**
+ * Days from 1970-01-01 to a date of the proleptic Gregorian calendar, for years
+ * 1400 to 10000, month 1-12 and day 1-31.
+ */
+int64_t DaysFromCivil(int64_t year, int month, int day);
+
+/**
+ * Formats nTime (seconds since 1970-01-01 00:00:00 UTC) with the std::time_put
+ * conversions of the classic locale. Times from 1400-01-01 00:00:00 to
+ * 9999-12-31 23:59:59 are formatted; any other time gives an empty string.
+ */
 std::string DateTimeStrFormat(const char* pszFormat, int64_t nTime);
 std::string DateTimeStrFormat(::int64_t nTime);
 
