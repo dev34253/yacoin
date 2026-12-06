@@ -28,14 +28,16 @@ old funds are missing. After a restart with -rescan all balances are as
 before.
 
 Also: backupwallet into a directory, onto a missing path, twice onto the
-same file (the second backup replaces the first), and onto the wallet file
-itself.
+same file (the second backup replaces the first), onto the wallet file
+itself, and on POSIX systems onto an existing file (it gets the wallet
+file's permissions) and onto /dev/null (fails, as it is not a regular file).
 """
 from decimal import Decimal
 import filecmp
 import os
 import random
 import shutil
+import stat
 import time
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -259,6 +261,23 @@ class WalletBackupTest(BitcoinTestFramework):
         self.nodes[0].backupwallet(second_state)
         assert filecmp.cmp(backup_twice, second_state, shallow=False)
         assert not filecmp.cmp(backup_twice, first_state, shallow=False)
+
+        # Boost.Filesystem 1.74 and later give an overwritten target the source file's permissions and
+        # refuse a target that is not a regular file; depends builds such a release.
+        if os.name == 'posix':
+            self.log.info("Backup onto an existing file gives it the wallet file's permissions")
+            wallet_mode = stat.S_IMODE(os.stat(os.path.join(self.nodes[0].chain_path(), 'wallet.dat')).st_mode)
+            backup_existing = os.path.join(self.nodes[0].datadir, 'existing.bak')
+            with open(backup_existing, 'w', encoding='utf8') as f:
+                f.write('old')
+            os.chmod(backup_existing, 0o644)
+            assert stat.S_IMODE(os.stat(backup_existing).st_mode) != wallet_mode
+            self.nodes[0].backupwallet(backup_existing)
+            assert_equal(stat.S_IMODE(os.stat(backup_existing).st_mode), wallet_mode)
+            assert filecmp.cmp(backup_existing, second_state, shallow=False)
+
+            self.log.info("Backup onto a target that is not a regular file fails")
+            assert_raises_rpc_error(-4, "Error: Wallet backup failed!", self.nodes[0].backupwallet, os.devnull)
 
         # Backup to source wallet file must fail
         wallet_dir = self.nodes[0].chain_path()

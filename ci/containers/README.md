@@ -122,7 +122,7 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
 - If a directory is mounted at `/cache`, built depends packages, ccache data
   (per image; separate for the release build and the test modes) and depends
   source tarballs (shared) are kept there between
-  runs. That saves the roughly 12 minutes of rebuilding depends. Cache
+  runs. That saves rebuilding depends. Cache
   statistics are printed at the end of every run, also when it fails.
 - `run.sh`'s default cache is `$DEV_CACHE/container/<key>` (`DEV_CACHE` as for
   `dev.sh`, default `${XDG_CACHE_HOME:-$HOME/.cache}/yacoin-dev`; `<key>` a

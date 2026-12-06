@@ -45,8 +45,8 @@ void ShutdownRequestRecorder::Reset()
 static void ExitOnShutdownRequest(const char* function)
 {
     fprintf(stderr, "test_bitcoin: %s() called during the unit tests (for example after a failed release-mode assertion); exiting with failure\n", function);
-    // Lets Boost.Test release its log and report sinks before exit() runs the static destructors; with Boost 1.64
-    // the call does nothing (its body is for MSVC only).
+    // Lets Boost.Test release its log and report sinks before exit() runs the static destructors (older Boost releases
+    // such as 1.64 do nothing here).
     boost::unit_test::framework::shutdown();
     exit(EXIT_FAILURE);
 }
