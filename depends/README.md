@@ -18,6 +18,11 @@ created. To use it for Bitcoin:
 
     ./configure --prefix=`pwd`/depends/x86_64-w64-mingw32
 
+Running make again with nothing changed leaves the prefix as it is. The prefix
+is removed and unpacked again when a package is built again, or when the
+packages, their build ids or `config.site.in` change; remove the prefix to have
+it unpacked again.
+
 Common `host-platform-triplets` for cross compilation are:
 
 - `x86_64-w64-mingw32` for Win64

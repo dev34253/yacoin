@@ -111,17 +111,21 @@ include funcs.mk
 toolchain_path=$($($(host_arch)_$(host_os)_native_toolchain)_prefixbin)
 final_build_id_long+=$(shell $(build_SHA256SUM) config.site.in)
 final_build_id+=$(shell echo -n "$(final_build_id_long)" | $(build_SHA256SUM) | cut -c-$(HASH_LENGTH))
-$(host_prefix)/.stamp_$(final_build_id): $(native_packages) $(packages)
+# The prefix is removed and unpacked again when its stamp is missing (another
+# set of packages or build ids, or another config.site.in, names another
+# stamp) or older than a package's cached checksum file (a package built
+# again). The stamp is written only after every package is unpacked.
+$(host_prefix)/.stamp_$(final_build_id): $(foreach package,$(native_packages) $(packages),$($(package)_cached_checksum))
 	$(AT)rm -rf $(@D)
 	$(AT)mkdir -p $(@D)
-	$(AT)echo copying packages: $^
+	$(AT)echo copying packages: $(native_packages) $(packages)
 	$(AT)echo to: $(@D)
-	$(AT)cd $(@D); $(foreach package,$^, tar xf $($(package)_cached); )
+	$(AT)cd $(@D) && $(foreach package,$(native_packages) $(packages), tar xf $($(package)_cached) &&) true
 	$(AT)touch $@
 
-$(host_prefix)/share/config.site : config.site.in $(host_prefix)/.stamp_$(final_build_id)
-	$(AT)@mkdir -p $(@D)
-	$(AT)sed -e 's|@HOST@|$(host)|' \
+# config.site is written only when its content changes, so a run with
+# nothing to do leaves the prefix as it is.
+config_site_cmd = sed -e 's|@HOST@|$(host)|' \
             -e 's|@CC@|$(toolchain_path)$(host_CC)|' \
             -e 's|@CXX@|$(toolchain_path)$(host_CXX)|' \
             -e 's|@AR@|$(toolchain_path)$(host_AR)|' \
@@ -138,8 +142,11 @@ $(host_prefix)/share/config.site : config.site.in $(host_prefix)/.stamp_$(final_
             -e 's|@no_qt@|$(NO_QT)|' \
             -e 's|@no_wallet@|$(NO_WALLET)|' \
             -e 's|@debug@|$(DEBUG)|' \
-            $< > $@
-	$(AT)touch $@
+            config.site.in
+
+$(host_prefix)/share/config.site : config.site.in $(host_prefix)/.stamp_$(final_build_id)
+	$(AT)@mkdir -p $(@D)
+	$(AT)$(config_site_cmd) | cmp -s - $@ || $(config_site_cmd) > $@
 
 
 define check_or_remove_cached

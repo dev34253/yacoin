@@ -14,7 +14,7 @@ RUN snapshot=https://snapshot.ubuntu.com/ubuntu/20261127T000000Z && \
     apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates && \
     apt-get install -y --no-install-recommends build-essential libtool \
         autotools-dev automake pkg-config bsdmainutils \
-        curl git python3 \
+        curl git python3 ccache \
         g++-mingw-w64-x86-64-posix mingw-w64-x86-64-dev && \
     rm -rf /var/lib/apt/lists/*
 

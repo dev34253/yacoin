@@ -39,6 +39,21 @@ RUN apt-get update && \
     clang++-14 --version && \
     /usr/lib/llvm-14/bin/llvm-symbolizer --version
 
+# ccache from the Ubuntu snapshot of 2026-11-27, so a rebuild installs the same
+# version; configure finds it on PATH. apt reads the snapshot through a source
+# list and package lists of this layer's own under /tmp, removed at its end;
+# the image's apt sources and package lists stay as above.
+RUN snapshot=https://snapshot.ubuntu.com/ubuntu/20261127T000000Z && \
+    printf 'deb %s %s main universe\n' \
+        "$snapshot" jammy "$snapshot" jammy-updates "$snapshot" jammy-security > /tmp/snapshot.list && \
+    mkdir -p /tmp/snapshot-lists/partial && \
+    apt-get -o Dir::Etc::SourceList=/tmp/snapshot.list -o Dir::Etc::SourceParts=/nonexistent \
+        -o Dir::State::Lists=/tmp/snapshot-lists update && \
+    apt-get -o Dir::Etc::SourceList=/tmp/snapshot.list -o Dir::Etc::SourceParts=/nonexistent \
+        -o Dir::State::Lists=/tmp/snapshot-lists install -y --no-install-recommends ccache && \
+    rm -rf /tmp/snapshot.list /tmp/snapshot-lists && \
+    ccache --version
+
 COPY entrypoint.sh /entrypoint.sh
 
 RUN chmod +x /entrypoint.sh

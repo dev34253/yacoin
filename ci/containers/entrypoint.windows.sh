@@ -54,24 +54,25 @@ if [[ -d "$CACHE" ]]; then
     depends_args+=(BASE_CACHE="$CACHE/$IMAGE/depends-built" SOURCES_PATH="$CACHE/depends-sources")
     export CCACHE_DIR="$CACHE/$IMAGE/ccache"
 fi
-# depends builds its own ccache and configure uses it.
+# configure uses the image's ccache (/usr/bin/ccache), which it finds on PATH.
 export CCACHE_BASEDIR="$SRC" CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-5G}"
 
-# ccache 3.3.4 (built by depends) creates its config file on first use, and
-# the compilers make starts in parallel on an empty cache race for it: one
-# fails to open the file, another creates it, and the first then stops with
-# "ccache: error: <dir>/ccache.conf: No such file or directory". Create the
-# file before anything runs ccache; an empty file means the defaults.
+# An empty ccache config file (the defaults) before anything runs ccache. Some
+# ccache 3 releases create the file on first use, and the compilers make
+# starts in parallel on an empty cache race for it: one fails to open the
+# file, another creates it, and the first then stops with "ccache: error:
+# <dir>/ccache.conf: No such file or directory". The image's ccache 4 creates
+# none and reads the file.
 ccache_conf="${CCACHE_CONFIGPATH:-${CCACHE_DIR:-$HOME/.ccache}/ccache.conf}"
 mkdir -p "$(dirname "$ccache_conf")"
 [[ -e "$ccache_conf" ]] || : > "$ccache_conf"
 
-# Cache statistics on every exit, including failed runs, to show whether a
-# slow run used the cache.
+# ccache's hit and miss counters (running totals of the cache) and its size on
+# every exit, including failed runs, to show whether a slow run used the cache.
 print_cache_stats() {
     local status=$?
-    if [[ -n "${CCACHE_DIR:-}" && -x "$DEPENDS_PREFIX/native/bin/ccache" ]]; then
-        "$DEPENDS_PREFIX/native/bin/ccache" -s | grep -E 'cache hit|cache miss|cache size' || true
+    if [[ -n "${CCACHE_DIR:-}" ]] && command -v ccache > /dev/null; then
+        ccache --print-stats | grep -E '^(direct_cache_hit|preprocessed_cache_hit|cache_miss|cache_size_kibibyte)[[:space:]]' || true
     fi
     (( status == 0 )) || echo "== Failed (exit status $status) ==" >&2
 }
