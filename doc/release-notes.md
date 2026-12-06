@@ -62,13 +62,18 @@ Unreleased
   versions are not supported.
 - Windows: the binaries are built for Windows 10 or later (64-bit); earlier Windows versions are not supported.
 - macOS: the binaries need macOS 11 or later; earlier macOS versions are not supported.
+- Linux: `backupwallet` and the GUI's *Backup Wallet* onto an existing file give that file the wallet file's
+  permissions; when that file belongs to another user and the node can write to it but not change its permissions, the
+  backup is written but the call fails. Onto an existing target that is neither a regular file nor a directory (such as
+  `/dev/null` or a named pipe) they fail. A backup into a directory works as before.
 
 ### Build changes
 
 - The Linux binaries are built on Ubuntu 22.04 with gcc 11.4.
 - The Linux release build checks its programs with `contrib/devtools/symbol-check.py` (`make -C src check-symbols`): they
-  need no glibc symbol version newer than 2.35 and only the allowed shared libraries. The build is configured without
-  `--enable-glibc-back-compat`.
+  need no glibc symbol version newer than 2.35 and only the allowed shared libraries.
+- `configure` no longer has the `--enable-glibc-back-compat` option and ignores it when it is given (it warns about it
+  only with `--enable-option-checking`); `src/compat/glibc_compat.cpp`, which only that option compiled, is deleted.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.
 - The macOS binaries are built on Ubuntu 24.04 with clang 18.1.3 and lld 18.1.3, against the macOS 14.0 SDK of Xcode 15.0.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
@@ -104,5 +109,8 @@ Unreleased
   `--enable-bench`, `bench_yacoin`; it still needs the Berkeley DB headers. Such a build has no wallet options, and the
   RPCs whose code calls the wallet are not compiled in it: the wallet's RPCs, `getwork`, `issue`, `transfer`,
   `transferfromaddress`, `reissue` and `listmytokens`. Mining with `-gen` or `setgenerate` needs a build with the wallet.
+- depends builds Boost 1.92.0 and no Boost.System library (Boost.System is header-only).
+- `configure` needs Boost 1.64.0 or later and stops when it finds no Boost or an older one. With a Boost that ships no
+  `boost_system` library (such as 1.92) it links none; when the library is present it is linked as before.
 - depends builds libevent 2.1.13-stable from libevent's release archive (signed upstream), which includes a generated
   `configure`; building libevent no longer runs its `autogen.sh` and needs no autoconf, automake or libtool.

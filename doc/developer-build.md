@@ -60,9 +60,9 @@ curl -fL --create-dirs -o "$(./dev.sh cache | sed -n 's/^SOURCES_PATH=//p')/ccac
 
 ## Building in the CI containers
 
-`depends/` does not build with gcc 14 or newer (Boost 1.64). On such a host, or to run what a CI job runs, use the CI build images. They need
-only Docker; `./dev.sh container` builds the image from `ci/containers/` (Docker caches it after the first time) and runs one mode of it
-with this checkout mounted:
+`depends/` does not build with gcc 14 or newer (libevent and Berkeley DB do not build with it). On such a host, or to run what a CI job
+runs, use the CI build images. They need only Docker; `./dev.sh container` builds the image from `ci/containers/` (Docker caches it after
+the first time) and runs one mode of it with this checkout mounted:
 
 ```sh
 ./dev.sh container unit-tests                # ubuntu.22.04 image: test_bitcoin, all suites in parallel, then bench_yacoin once (short)
@@ -102,8 +102,8 @@ Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image:
 - Depends packages, depends sources and ccache data are kept per image in `container/<key>/` of the shared cache (`CONTAINER_CACHE` in
   the output of `./dev.sh cache`): one directory per set of depends inputs, its key computed as for `depends/<key>/`, but without the host (see
   [Shared cache](#shared-cache)). All clones with the same recipes use it, so only the first run of an image with those recipes builds
-  depends, also in a new clone. Measured on 8 CPUs: the first `./dev.sh container unit-tests` takes about 13 minutes on an idle machine
-  (40 with other builds running), the second 1-2 minutes (all compiles from ccache). `--cache <dir>` gives a run another cache,
+  depends, also in a new clone. Measured on 8 CPUs and 23 GB RAM: the first `./dev.sh container unit-tests` takes about 15 minutes on an
+  idle machine, the second 1-2 minutes (all compiles from ccache). `--cache <dir>` gives a run another cache,
   `--no-cache` none; a `.devbuild/container-cache/` in a checkout is used only when passed with `--cache` (moved to the checkout's
   `CONTAINER_CACHE`, it starts that cache warm).
 - One container at a time builds depends with a cache: a run holds a lock on it (`run.lock`) until its depends build is done, and a
@@ -652,7 +652,7 @@ Ubuntu 22.04, 8 CPUs, 15 GB RAM.
 
 | Step | Time |
 |---|---|
-| `depends` without Qt (first run, including downloads) | 4 min 14 s |
+| `depends` without Qt (first run, including downloads) | 6 min 9 s ¹ |
 | Configure one variant | 48 s |
 | Clean build of a variant, cold ccache | 6 min 52 s – 7 min 55 s |
 | Rebuild of a variant after reconfiguring it, warm ccache | 67 s |
@@ -663,6 +663,8 @@ Ubuntu 22.04, 8 CPUs, 15 GB RAM.
 | All unit tests, parallel (`./dev.sh unit`) | 15 s |
 | All functional tests, serial (`FTEST_JOBS=1 ./dev.sh ftest`) | 4 min 20 s |
 | All functional tests, 4 in parallel (`./dev.sh ftest`) | 73 s |
+
+¹ Measured in the Ubuntu 22.04 CI image, on 8 CPUs and 23 GB RAM.
 
 The parallel unit test time is bounded by `transaction_tests/test_big_transaction`
 (about 17 s at `-O1`).

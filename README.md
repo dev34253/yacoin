@@ -30,8 +30,8 @@ that height ([`src/kernel.cpp`](src/kernel.cpp)), and it has no staking code.
 ## Build
 
 [`dev.sh`](dev.sh) builds against the pinned libraries in `depends/`, never against system libraries. `depends/` does not build with gcc 14
-or newer (Boost 1.64, [`depends/packages/boost.mk`](depends/packages/boost.mk); see [`doc/developer-build.md`](doc/developer-build.md)). On such a
-host, build in the CI images.
+or newer (libevent and Berkeley DB do not build; see [`doc/developer-build.md`](doc/developer-build.md)). On such a host, build in the CI
+images.
 
 ### In the CI images (needs only Docker)
 
