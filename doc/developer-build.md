@@ -32,7 +32,7 @@ checkout, which all checkouts and worktrees of the repository share (see [Shared
 Install the host tools (needs sudo):
 
 ```sh
-sudo apt install build-essential autoconf automake libtool bison bsdmainutils ccache pkg-config python3 curl
+sudo apt install build-essential autoconf automake libtool bison bsdmainutils ccache pkg-config python3 gperf curl
 ```
 
 Build the dependencies once. Later runs, in this or any other checkout,
