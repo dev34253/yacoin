@@ -114,3 +114,6 @@ Unreleased
   `boost_system` library (such as 1.92) it links none; when the library is present it is linked as before.
 - depends builds libevent 2.1.13-stable from libevent's release archive (signed upstream), which includes a generated
   `configure`; building libevent no longer runs its `autogen.sh` and needs no autoconf, automake or libtool.
+- depends builds zlib 1.4 (signed upstream) and qrencode 4.1.1. qrencode's source is the archive GitHub generates for its
+  `v4.1.1` tag, which has no generated `configure`, so a depends build with the GUI runs qrencode's `autogen.sh` and needs
+  autoconf, automake, libtool and pkg-config.
