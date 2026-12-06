@@ -58,7 +58,7 @@ if [[ -n "$exclude_list" ]]; then
 fi
 # Boost.Test reads its settings from BOOST_TEST_* variables too, and some of
 # them override the options (BOOST_TEST_OUTPUT_FORMAT overrides
-# --report_format in Boost 1.64), so none of them may reach BIN.
+# --report_format in Boost 1.92), so none of them may reach BIN.
 while IFS= read -r var; do unset "$var"; done < <(compgen -e | grep '^BOOST_TEST_' || true)
 if [[ $# -eq 0 || ${#excluded[@]} -gt 0 ]]; then
     # A failed or empty listing must never be reported as a pass, since suites

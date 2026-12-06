@@ -7,10 +7,10 @@
 
 #include "test/known_failure.h"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
-#include <boost/test/results_collector.hpp>
 #include <boost/test/unit_test.hpp>
 
 namespace {
@@ -26,22 +26,13 @@ int Doubled(int n, int variant = 0)
     return n % 2 ? 2 * n + 1 : 2 * n;
 }
 
-/** Failing assertions of the running test case so far */
-unsigned long FailuresSoFar()
-{
-    using namespace boost::unit_test;
-    return results_collector.results(framework::current_test_case().p_id).p_assertions_failed.get();
-}
+/** What a known-failure macro passed to BOOST_CHECK_MESSAGE: the check's result and its message */
+struct Report {
+    bool passed;
+    std::string message;
+};
 
 } // namespace
-
-/** Runs check, which must add exactly one failure to the running test case; aborts it otherwise */
-#define REQUIRE_ONE_FAILURE(check)                                  \
-    do {                                                            \
-        const unsigned long kf_before_ = FailuresSoFar();           \
-        check;                                                      \
-        BOOST_REQUIRE_EQUAL(FailuresSoFar(), kf_before_ + 1);       \
-    } while (0)
 
 BOOST_AUTO_TEST_SUITE(known_failure_tests)
 
@@ -119,18 +110,36 @@ BOOST_AUTO_TEST_CASE(compares_c_strings_by_content)
     BOOST_CHECK_EQUAL(Message(p), "MG-999: known failure still present (\"0.00000001\")");
 }
 
-/* The macros' failing path: each of the four checks below must fail exactly once, so the four
- * errors the test case logs are part of a passing run. Boost only treats the expected number of
- * failures as an upper bound, so REQUIRE_ONE_FAILURE counts each check's failure itself: a check
- * that doesn't fail aborts the test case, which fails it. */
-BOOST_AUTO_TEST_CASE_EXPECTED_FAILURES(macros_report_failures, 4)
+/* The macros' failing path. The macros report through BOOST_CHECK_MESSAGE; around the four uses
+ * below, BOOST_CHECK_MESSAGE records each report instead of passing it to Boost.Test, so these
+ * failures are not counted as failures of the test case or of the test module. Each report must
+ * then be a failure with its message: a check that passes, reports another message or reports
+ * nothing fails the test case. */
 BOOST_AUTO_TEST_CASE(macros_report_failures)
 {
     const int fixed = Doubled(3, 1), other = Doubled(3, 2);
-    REQUIRE_ONE_FAILURE(KNOWN_FAILURE_EQUAL("MG-999", fixed, 6, 7));
-    REQUIRE_ONE_FAILURE(KNOWN_FAILURE_EQUAL("MG-999", other, 6, 7));
-    REQUIRE_ONE_FAILURE(KNOWN_FAILURE("MG-999", fixed, fixed == 6, fixed == 7));
-    REQUIRE_ONE_FAILURE(KNOWN_FAILURE("MG-999", other, other == 6, other == 7));
+    std::vector<Report> reports;
+#pragma push_macro("BOOST_CHECK_MESSAGE")
+#undef BOOST_CHECK_MESSAGE
+#define BOOST_CHECK_MESSAGE(P, M) reports.push_back(Report{static_cast<bool>(P), (M)})
+    KNOWN_FAILURE_EQUAL("MG-999", fixed, 6, 7);
+    KNOWN_FAILURE_EQUAL("MG-999", other, 6, 7);
+    KNOWN_FAILURE("MG-999", fixed, fixed == 6, fixed == 7);
+    KNOWN_FAILURE("MG-999", other, other == 6, other == 7);
+#pragma pop_macro("BOOST_CHECK_MESSAGE")
+
+    const std::vector<std::string> expected = {
+        "MG-999 no longer fails; remove the known-failure check (now 6)",
+        "MG-999: not the expected known failure: got 0, expected 7",
+        "MG-999 no longer fails; remove the known-failure check (now 6)",
+        "MG-999: not the expected known failure: got 0, expected other == 7",
+    };
+    BOOST_REQUIRE_EQUAL(reports.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) {
+        BOOST_CHECK_MESSAGE(!reports[i].passed, "check " << i + 1 << " passed: " << reports[i].message);
+        BOOST_CHECK_MESSAGE(reports[i].message == expected[i],
+                            "check " << i + 1 << " reported \"" << reports[i].message << "\", expected \"" << expected[i] << "\"");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
