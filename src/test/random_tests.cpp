@@ -8,6 +8,12 @@
 
 #include <string.h>
 
+#include <algorithm>
+#include <limits>
+#include <random>
+#include <type_traits>
+#include <vector>
+
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(random_tests, BasicTestingSetup)
@@ -68,6 +74,60 @@ BOOST_AUTO_TEST_CASE(fastrandom_randbits)
             uint64_t rand = ctx2.randrange(range);
             BOOST_CHECK(rand < range);
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(fastrandom_standard_generator)
+{
+    // The uniform random bit generator interface, with constant-expression limits
+    static_assert(std::is_same<FastRandomContext::result_type, uint64_t>::value, "result_type is uint64_t");
+    static_assert(FastRandomContext::min() == 0, "min() is 0");
+    static_assert(FastRandomContext::max() == std::numeric_limits<uint64_t>::max(), "max() is the largest uint64_t");
+    BOOST_CHECK_EQUAL(FastRandomContext::min(), uint64_t{0});
+    BOOST_CHECK_EQUAL(FastRandomContext::max(), std::numeric_limits<uint64_t>::max());
+
+    // operator() returns the same sequence as rand64() of a context with the same seed
+    FastRandomContext gen(true);
+    FastRandomContext ref(true);
+    for (int i = 0; i < 1000; ++i) {
+        const uint64_t value = gen();
+        BOOST_CHECK(value >= FastRandomContext::min() && value <= FastRandomContext::max());
+        BOOST_CHECK_EQUAL(value, ref.rand64());
+    }
+
+    // std::shuffle with a deterministic context returns a permutation of its input in another order
+    std::vector<int> input(100);
+    for (int i = 0; i < 100; ++i) {
+        input[i] = i;
+    }
+    std::vector<int> shuffled = input;
+    FastRandomContext shuffle_ctx(true);
+    std::shuffle(shuffled.begin(), shuffled.end(), shuffle_ctx);
+    BOOST_CHECK(shuffled != input);
+    std::vector<int> sorted = shuffled;
+    std::sort(sorted.begin(), sorted.end());
+    BOOST_CHECK(sorted == input);
+
+    // Two contexts with the same seed shuffle into the same order
+    std::vector<int> shuffled_again = input;
+    FastRandomContext shuffle_ctx2(true);
+    std::shuffle(shuffled_again.begin(), shuffled_again.end(), shuffle_ctx2);
+    BOOST_CHECK(shuffled_again == shuffled);
+
+    // An empty vector stays empty; a vector of one element keeps it
+    std::vector<int> empty;
+    std::shuffle(empty.begin(), empty.end(), shuffle_ctx);
+    BOOST_CHECK(empty.empty());
+    std::vector<int> single{42};
+    std::shuffle(single.begin(), single.end(), shuffle_ctx);
+    BOOST_CHECK(single == std::vector<int>{42});
+
+    // A standard distribution over a context stays within its bounds
+    FastRandomContext ctx;
+    std::uniform_int_distribution<int> distribution(3, 9);
+    for (int i = 0; i < 100; ++i) {
+        const int x = distribution(ctx);
+        BOOST_CHECK(x >= 3 && x <= 9);
     }
 }
 
