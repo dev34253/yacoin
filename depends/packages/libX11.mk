@@ -1,12 +1,13 @@
 package=libX11
-$(package)_version=1.6.2
-$(package)_download_path=https://xorg.freedesktop.org/releases/individual/lib/
-$(package)_file_name=$(package)-$($(package)_version).tar.bz2
-$(package)_sha256_hash=2aa027e837231d2eeea90f3a4afe19948a6eb4c8b2bec0241eba7dbc8106bd16
-$(package)_dependencies=libxcb xtrans xextproto xproto
+$(package)_version=1.8.14
+$(package)_download_path=https://xorg.freedesktop.org/releases/individual/lib
+$(package)_file_name=$(package)-$($(package)_version).tar.xz
+$(package)_sha256_hash=bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950
+$(package)_dependencies=libxcb xtrans xorgproto
 
 define $(package)_set_vars
 $(package)_config_opts=--disable-xkb --disable-static
+$(package)_config_opts+=--disable-specs --without-xmlto --without-fop --without-xsltproc
 $(package)_config_opts_linux=--with-pic
 endef
 
