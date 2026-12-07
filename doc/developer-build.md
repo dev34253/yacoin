@@ -63,8 +63,9 @@ curl -fL --create-dirs -o "$(./dev.sh cache | sed -n 's/^SOURCES_PATH=//p')/libe
 
 ## Building in the CI containers
 
-`depends/` does not build with gcc 14 or newer (Berkeley DB does not build with it). On such a host, or to run what a CI job
-runs, use the CI build images. They need only Docker; `./dev.sh container` builds the image from `ci/containers/` (Docker caches it after
+On x86_64 Linux, `depends/` without Qt (`NO_QT=1`) builds with gcc 14, gcc 15 and clang 19; with gcc 15, Qt does not build,
+and neither do YACoin's own sources. The host build is for gcc 13 or older; with another compiler, or to run what a CI job runs,
+use the CI build images. They need only Docker; `./dev.sh container` builds the image from `ci/containers/` (Docker caches it after
 the first time) and runs one mode of it with this checkout mounted:
 
 ```sh

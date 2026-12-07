@@ -29,8 +29,9 @@ that height ([`src/kernel.cpp`](src/kernel.cpp)), and it has no staking code.
 
 ## Build
 
-[`dev.sh`](dev.sh) builds against the pinned libraries in `depends/`, never against system libraries. `depends/` does not build with gcc 14
-or newer (Berkeley DB does not build with it; see [`doc/developer-build.md`](doc/developer-build.md)). On such a host, build in the CI
+[`dev.sh`](dev.sh) builds against the pinned libraries in `depends/`, never against system libraries. On x86_64 Linux, `depends/` without Qt
+builds with gcc 14, gcc 15 and clang 19; with gcc 15, Qt does not build, and neither do YACoin's own sources (see
+[`doc/developer-build.md`](doc/developer-build.md)). The host build below is for gcc 13 or older; with another compiler, build in the CI
 images.
 
 ### In the CI images (needs only Docker)
