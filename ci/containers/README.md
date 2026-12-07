@@ -179,11 +179,10 @@ from `https://bitcoincore.org/depends-sources/sdks/` when the cache does not hol
 in `/cache/depends-sources/sdks/<SHA-256>/`, inside the depends entry the CI job saves; without one, every run downloads it. The
 entrypoint unpacks it to `/opt/macos-sdk` (`SDK_PATH`). How the SDK file is made from Xcode is in `depends/README.md` (macOS
 SDK). After the install the entrypoint prints the version load command (`LC_BUILD_VERSION`: platform, `minos`, `sdk`) of
-`yacoind`, `yacoin-cli` and `test_bitcoin`.
+`yacoind`, `yacoin-cli`, `yacoin-qt` and `test_bitcoin`.
 
-The macOS build makes `yacoind`, `yacoin-cli` and `test_bitcoin`; the macOS GUI is not built in CI at present. depends is built
-with `NO_QT=1` and configure runs with `--without-gui`, as Qt does not build with clang 18. CI uploads `yacoind-macos` and
-`yacoin-cli-macos`.
+The macOS build makes `yacoind`, `yacoin-cli`, `yacoin-qt` and `test_bitcoin`; depends builds Qt with clang 18 against the
+SDK. CI uploads `yacoind-macos`, `yacoin-qt-macos` and `yacoin-cli-macos`.
 
 ## Lint
 

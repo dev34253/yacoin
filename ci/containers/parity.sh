@@ -170,9 +170,7 @@ check_mode() {
     case "$mode" in
         build)
             [[ "$image" != windows ]] || ext=.exe
-            # The macOS build has no GUI.
             local bins=(yacoind yacoin-cli yacoin-qt)
-            [[ "$image" != macos ]] || bins=(yacoind yacoin-cli)
             for b in "${bins[@]}"; do
                 [[ -s "$src/release-root/bin/$b$ext" ]] || { echo "    missing release-root/bin/$b$ext"; return 1; }
             done

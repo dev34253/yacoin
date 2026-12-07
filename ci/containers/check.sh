@@ -2439,9 +2439,7 @@ step_cache() {
         run_build "$image" "$src" "$cache" 2 || { tail -n 30 "$log"; fail "cache: $image: second build"; continue; }
         t1=$(cat "$work/cache-$image-run1.seconds") t2=$(cat "$work/cache-$image-run2.seconds") ok=1 ext=""
         [[ "$image" != windows ]] || ext=.exe
-        # The macOS build has no GUI.
         bins=(yacoind yacoin-cli yacoin-qt)
-        [[ "$image" != macos ]] || bins=(yacoind yacoin-cli)
         for b in "${bins[@]}"; do
             [[ -s "$src/release-root/bin/$b$ext" ]] || { echo "  missing release-root/bin/$b$ext"; ok=0; }
         done

@@ -4,8 +4,8 @@
 # Usage (the YaCoin source tree is mounted at /src):
 #   docker run -v <yacoin>:/src [-v <cache>:/cache] [-e JOBS=n] IMAGE
 #
-# Release build of yacoind, yacoin-cli and test_bitcoin: depends without Qt,
-# configure without the GUI, make, make install into /src/release-root.
+# Release build of yacoind, yacoin-cli, yacoin-qt and test_bitcoin: depends,
+# configure, make, make install into /src/release-root.
 # If a cache dir is mounted at /cache, depends packages, depends sources, the
 # macOS SDK file and ccache data are kept there between runs (only one
 # container should use the cache at a time).
@@ -16,7 +16,7 @@
 # SHA-256 before unpacking it, unpacks it to SDK_PATH and passes SDK_PATH to
 # depends. XCODE_VERSION and XCODE_BUILD_ID in depends/hosts/darwin.mk name
 # the same SDK. After the install it prints the version load command
-# (LC_BUILD_VERSION) of yacoind, yacoin-cli and test_bitcoin.
+# (LC_BUILD_VERSION) of yacoind, yacoin-cli, yacoin-qt and test_bitcoin.
 #
 # Environment: JOBS (default 4), BUILDVERSION (passed through to the version
 # string). SRC_DIR and CACHE_DIR override /src and /cache.
@@ -55,7 +55,7 @@ for tool in clang ld64.lld; do
 done
 dpkg-query -W -f='${Package} ${Version}\n' clang-18 lld-18 llvm-18
 
-depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET" NO_QT=1)
+depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
 if [[ -d "$CACHE" ]]; then
     echo "== Using cache in $CACHE/$IMAGE =="
     mkdir -p "$CACHE/$IMAGE/depends-built" "$CACHE/depends-sources" "$CACHE/$IMAGE/ccache"
@@ -121,14 +121,14 @@ echo "== Building yacoin for macOS =="
 ./autogen.sh
 # Exported so that configure re-runs started by make also find the depends.
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
-./configure --without-gui --prefix=/
+./configure --prefix=/
 make -j"$JOBS"
 make install DESTDIR="$SRC/release-root"
 
 # Of each binary's LC_BUILD_VERSION load command: its platform, minimum macOS
 # version and SDK version.
 echo "== Version load commands =="
-for bin in yacoind yacoin-cli test_bitcoin; do
+for bin in yacoind yacoin-cli yacoin-qt test_bitcoin; do
     echo "$bin:"
     llvm-otool -l "$SRC/release-root/bin/$bin" |
         awk '$1 == "cmd" { show = ($2 == "LC_BUILD_VERSION") }

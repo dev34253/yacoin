@@ -1,0 +1,33 @@
+Build the bundled libpng for macOS with clang 18 and later
+
+With the target OS macros that clang 18 and later define for every Apple
+target, pngpriv.h tests TARGET_OS_MAC with defined() and includes
+<fp.h>, which the macOS SDK does not have (file not found). pngpriv.h
+includes <math.h> on every target.
+
+Origin: Bitcoin Core v28.2, depends/patches/qt/clang_18_libpng.patch,
+with its context adapted to this copy of pngpriv.h.
+
+--- a/qtbase/src/3rdparty/libpng/pngpriv.h
++++ b/qtbase/src/3rdparty/libpng/pngpriv.h
+@@ -429,18 +429,8 @@
+     */
+ #  include <float.h>
+ 
+-#  if (defined(__MWERKS__) && defined(macintosh)) || defined(applec) || \
+-    defined(THINK_C) || defined(__SC__) || defined(TARGET_OS_MAC)
+-     /* We need to check that <math.h> hasn't already been included earlier
+-      * as it seems it doesn't agree with <fp.h>, yet we should really use
+-      * <fp.h> if possible.
+-      */
+-#    if !defined(__MATH_H__) && !defined(__MATH_H) && !defined(__cmath__)
+-#      include <fp.h>
+-#    endif
+-#  else
+-#    include <math.h>
+-#  endif
++#  include <math.h>
++
+ #  if defined(_AMIGA) && defined(__SASC) && defined(_M68881)
+      /* Amiga SAS/C: We must include builtin FPU functions when compiling using
+       * MATH=68881

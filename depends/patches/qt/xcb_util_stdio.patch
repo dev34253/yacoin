@@ -1,0 +1,24 @@
+Build the bundled xcb-util with gcc 14 and later
+
+atoms.c calls vsnprintf without including <stdio.h> unless
+HAVE_VASPRINTF is defined, which gcc 14 and later and clang 16 and later
+refuse (implicit function declaration, an error by default). The
+#ifdef HAVE_VASPRINTF around #define _GNU_SOURCE and #include <stdio.h>
+is removed.
+
+Origin: libxcb-util commit 658d289f643769e3398470e9b85df16c3568e6f9
+(atoms.c: #include <stdio.h> for vsnprintf case, not just vasprintf),
+with its path adapted to this copy of atoms.c.
+
+--- a/qtbase/src/3rdparty/xcb/xcb-util/atoms.c
++++ b/qtbase/src/3rdparty/xcb/xcb-util/atoms.c
+@@ -1,9 +1,7 @@
+ /* Rely on vasprintf (GNU extension) instead of vsnprintf if
+    possible... */
+-#ifdef HAVE_VASPRINTF
+ #define _GNU_SOURCE
+ #include <stdio.h>
+-#endif
+ 
+ #include <xcb/xcb.h>
+ #include <stdlib.h>
