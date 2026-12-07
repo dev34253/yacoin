@@ -124,6 +124,9 @@ Unreleased
   depends installs links it, and `yacoin-qt` does not need it.
 - depends builds Berkeley DB 4.8.30 with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of
   the CI builds.
+- The macOS release build includes `yacoin-qt`; depends builds Qt with clang 18 against the macOS 14.0 SDK.
+- depends builds Qt with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of the CI builds;
+  with clang as the host compiler (`x86_64_linux_CC`, `x86_64_linux_CXX`), Qt is compiled with that compiler.
 - Running `make` in `depends` again with nothing changed leaves the install prefix as it is (before, it was removed
   and unpacked again on every run). The prefix is unpacked again when a package is built again, or when the packages,
   their build ids or `config.site.in` change.

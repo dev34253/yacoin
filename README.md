@@ -29,8 +29,8 @@ that height ([`src/kernel.cpp`](src/kernel.cpp)), and it has no staking code.
 
 ## Build
 
-[`dev.sh`](dev.sh) builds against the pinned libraries in `depends/`, never against system libraries. On x86_64 Linux, `depends/` without Qt
-builds with gcc 14, gcc 15 and clang 19; with gcc 15, Qt does not build, and neither do YACoin's own sources (see
+[`dev.sh`](dev.sh) builds against the pinned libraries in `depends/`, never against system libraries. On x86_64 Linux, `depends/` builds
+with gcc 14, gcc 15 and clang 19; YACoin's own sources do not build with gcc 15 (see
 [`doc/developer-build.md`](doc/developer-build.md)). The host build below is for gcc 13 or older; with another compiler, build in the CI
 images.
 
@@ -58,7 +58,7 @@ The build modes (`build`, `build-low-difficulty`, `windows`, `macos`) configure 
 ```sh
 git clone . ../yacoin-linux && ../yacoin-linux/dev.sh container build         # yacoind, yacoin-cli, yacoin-qt in ../yacoin-linux/release-root/bin/
 git clone . ../yacoin-windows && ../yacoin-windows/dev.sh container windows   # likewise
-git clone . ../yacoin-macos && ../yacoin-macos/dev.sh container macos         # yacoind, yacoin-cli (no GUI) in ../yacoin-macos/release-root/bin/
+git clone . ../yacoin-macos && ../yacoin-macos/dev.sh container macos         # likewise
 ```
 
 `ci/containers/run.sh --help` lists the options.

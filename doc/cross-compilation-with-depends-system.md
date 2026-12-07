@@ -98,10 +98,9 @@ After building, the executables are in release-root/bin directory
 
 # Building for MacOS
 
-The following steps use Ubuntu 24.04 Docker and the depends system to build yacoind and yacoin-cli for MacOS with clang 18,
-lld 18 and the LLVM 18 tools, against the macOS 14.0 SDK of Xcode 15.0. The binaries need macOS 11.0 or later
-(`OSX_MIN_VERSION` in `depends/hosts/darwin.mk`). The GUI is not built for MacOS: depends is built without Qt (`NO_QT=1`) and
-configure runs with `--without-gui`, as Qt does not build with clang 18.
+The following steps use Ubuntu 24.04 Docker and the depends system to build yacoind, yacoin-cli and yacoin-qt for MacOS with
+clang 18, lld 18 and the LLVM 18 tools, against the macOS 14.0 SDK of Xcode 15.0. The binaries need macOS 11.0 or later
+(`OSX_MIN_VERSION` in `depends/hosts/darwin.mk`).
 
 After running Ubuntu 24.04 Docker, do following commands to install necessary package
 ```
@@ -144,16 +143,16 @@ export SDK_PATH=/opt/macos-sdk
 Go to yacoin source code and build the dependencies using the depends system and the macOS 14.0 SDK
 ```
 cd <yacoin_source_path>
-make -C depends -j 4 HOST=x86_64-apple-darwin15 NO_QT=1
+make -C depends -j 4 HOST=x86_64-apple-darwin15
 ```
 
 Configure the yacoin source code to use the built dependencies
 ```
 ./autogen.sh
-CONFIG_SITE=$PWD/depends/x86_64-apple-darwin15/share/config.site ./configure --without-gui --prefix=/
+CONFIG_SITE=$PWD/depends/x86_64-apple-darwin15/share/config.site ./configure --prefix=/
 ```
 
-Build yacoind and yacoin-cli
+Build yacoind, yacoin-cli and yacoin-qt
 ```
 make -j 4
 make install DESTDIR=`pwd`/release-root
