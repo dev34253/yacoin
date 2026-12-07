@@ -1,0 +1,48 @@
+Build QFlags with clang 16 and later
+
+clang stops in qtypetraits.h on QtPrivate::is_unsigned<Enum>, which
+converts -1 to the enumeration type in a constant expression
+(-Wenum-constexpr-conversion, an error by default). QFlags takes the
+same value from a trait in qflags.h that applies the integral promotion
+of the enumeration to the value -1 of its underlying type instead, so
+QFlags<Enum>::Int stays the same type for every enumeration.
+
+Origin: YACoin.
+
+--- a/qtbase/src/corelib/global/qflags.h
++++ b/qtbase/src/corelib/global/qflags.h
+@@ -49,8 +49,25 @@
+ #include <initializer_list>
+ #endif
+ 
++#include <type_traits>
++
+ QT_BEGIN_NAMESPACE
+ 
++namespace QtPrivate {
++// The value of is_unsigned<Enum> (T(0) < T(-1) after integral promotion),
++// computed without converting -1 to the enumeration type.
++template <typename Enum, bool = std::is_convertible<Enum, int>::value>
++struct QFlagsIsUnsigned
++{
++    typedef typename std::underlying_type<Enum>::type Underlying;
++    typedef decltype(+Enum()) Promoted;
++    static const bool value = Promoted(Underlying(-1)) > Promoted(0);
++};
++template <typename Enum>
++struct QFlagsIsUnsigned<Enum, false>
++    : std::is_unsigned<typename std::underlying_type<Enum>::type> {};
++}
++
+ class QFlag
+ {
+     int i;
+@@ -103,7 +120,7 @@
+     typedef int Int;
+ #else
+     typedef typename QtPrivate::if_<
+-            QtPrivate::is_unsigned<Enum>::value,
++            QtPrivate::QFlagsIsUnsigned<Enum>::value,
+             unsigned int,
+             signed int
+         >::type Int;

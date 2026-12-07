@@ -1,0 +1,20 @@
+Build qsimd_p.h with clang 18 and later
+
+clang's ia32intrin.h defines _bit_scan_reverse and _bit_scan_forward as
+macros, so the definitions of Qt's own functions of these names fail to
+compile (redefinition of __bsrd). The macros are removed before Qt
+defines its functions for clang.
+
+Origin: YACoin.
+
+--- a/qtbase/src/corelib/tools/qsimd_p.h
++++ b/qtbase/src/corelib/tools/qsimd_p.h
+@@ -466,6 +466,8 @@
+                                      || (qCpuFeatures() & (Q_UINT64_C(1) << CpuFeature ## feature)))
+ 
+ #if QT_HAS_BUILTIN(__builtin_clz) && QT_HAS_BUILTIN(__builtin_ctz) && defined(Q_CC_CLANG) && !defined(Q_CC_INTEL)
++#undef _bit_scan_reverse
++#undef _bit_scan_forward
+ static Q_ALWAYS_INLINE unsigned _bit_scan_reverse(unsigned val)
+ {
+     Q_ASSERT(val != 0); // if val==0, the result is undefined.
