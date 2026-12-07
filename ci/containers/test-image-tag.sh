@@ -17,6 +17,11 @@
 #     filter off (the mode needs it, see entrypoint.sh), and they do;
 #   - every job that runs docker has exactly one image step, and no other job
 #     has one;
+#   - each job runs its image: the test, sanitizer, fuzz and coverage jobs
+#     debian.13, build-ubuntu-2204, build-low-difficulty and warnings
+#     ubuntu.22.04, the cross builds their own; exactly functional-tests and
+#     the three release builds publish their image, each logged in to the
+#     registry (registry-login 'true', packages: write);
 #   - the sanitizer jobs run their modes (unit-tests-asan, unit-tests-tsan,
 #     fuzz-corpus, functional-tests-asan), with ccache off; the warnings job
 #     runs its mode with ccache on; a job runs the no-wallet mode;
@@ -34,10 +39,11 @@
 #     build-ubuntu-2204; the sanitizer and coverage jobs (fuzz-corpus,
 #     functional-tests-asan, unit-tests-asan, unit-tests-tsan, coverage-unit,
 #     coverage-functional-<n>) restore the functional-tests depends entry and
-#     save none; the unit-tests and warnings jobs run the ubuntu.22.04 image,
-#     restore the functional-tests depends entry, save none and keep a
-#     ccache entry of their own (<job>-ccache-<image tag>-<commit>, saved
-#     only on a push to master without an exact hit); prune-caches runs only
+#     save none; the unit-tests job restores the functional-tests depends
+#     entry, saves none and keeps a ccache entry of its own
+#     (unit-tests-ccache-<image tag>-<commit>, saved only on a push to master
+#     without an exact hit); the warnings job keeps a depends and a ccache
+#     entry of its own as the saving jobs do; prune-caches runs only
 #     on a push to master, runs no docker, needs every job that saves a cache
 #     and is the one job with actions: write;
 #   - all-jobs-passed.sh passes only when every needed job succeeded (and
@@ -535,15 +541,17 @@ master_push="github.event_name == 'push' && github.ref == 'refs/heads/master'"
 cache_checks() {
     local recs job n m i id ok key kind image dir want fs_key fs_paths saves combined restores savers needed
     local -A dkind=([build-low-difficulty]=release [build-ubuntu-2204]=release
-                    [build-windows]=release [build-macos]=release [functional-tests]=functional-tests)
+                    [build-windows]=release [build-macos]=release [functional-tests]=functional-tests
+                    [warnings]=warnings)
     local -A ckind=([build-low-difficulty]=low-difficulty [build-ubuntu-2204]=release
-                    [build-windows]=release [build-macos]=release [functional-tests]=functional-tests)
+                    [build-windows]=release [build-macos]=release [functional-tests]=functional-tests
+                    [warnings]=warnings)
     local build_jobs=(build-ubuntu-2204 build-low-difficulty build-windows build-macos)
     local restore_jobs=(fuzz-corpus functional-tests-asan unit-tests-asan unit-tests-tsan coverage-unit coverage-functional-1
                         coverage-functional-2)
     # Jobs that restore the functional-tests depends entry and keep a ccache
     # entry of their own kind, named after the job.
-    local own_ccache_jobs=(unit-tests warnings)
+    local own_ccache_jobs=(unit-tests)
     recs=$(cache_records "$1")
     # field <job> <n> <field>: the values of a field of the job's n-th cache step.
     field() { awk -F'\t' -v j="$1" -v n="$2" -v f="$3" '$1 == "C" && $2 == j && $3 == n && $4 == f { print $5 }' <<< "$recs"; }
@@ -653,7 +661,6 @@ cache_checks() {
     n=$(saves_of functional-tests depends)
     fs_key=$(field functional-tests "${n:-0}" key); fs_paths=$(field functional-tests "${n:-0}" path)
     for job in "${restore_jobs[@]}"; do
-        check "$job: runs the ubuntu.22.04 image" test "$(job_env "$job" IMAGE)" = ubuntu.22.04
         mapfile -t restores < <(steps_of "$job" '^actions/cache')
         ok=0
         if (( ${#restores[@]} == 1 )); then
@@ -670,7 +677,6 @@ cache_checks() {
     # restore looked up when that restore had no exact hit.
     for job in "${own_ccache_jobs[@]}"; do
         image=$(job_env "$job" IMAGE)
-        check "$job: runs the ubuntu.22.04 image" test "$image" = ubuntu.22.04
         n=$(step_id "$job" depends); ok=0
         [[ -z "$n" || "$(field "$job" "$n" uses)" != actions/cache/restore@* || -z "$fs_key" ||
            "$(field "$job" "$n" key)" != "$fs_key" || "$(field "$job" "$n" path)" != "$fs_paths" ]] || ok=1
@@ -727,6 +733,34 @@ cache_checks() {
 }
 
 cache_checks "$wf"
+
+# logged_in <job text>: the job's image step logs in to the registry, and the
+# job may write packages.
+logged_in() { grep -qx "          registry-login: 'true'" <<< "$1" && grep -qE '^      packages: write( |$)' <<< "$1"; }
+# image_checks <workflow>: the image each job runs, and the jobs that
+# publish theirs.
+image_checks() {
+    local job image text want publishers=""
+    for want in functional-tests=debian.13 functional-tests-asan=debian.13 unit-tests=debian.13 \
+                unit-tests-asan=debian.13 unit-tests-tsan=debian.13 fuzz-corpus=debian.13 coverage-unit=debian.13 \
+                coverage-functional-1=debian.13 coverage-functional-2=debian.13 coverage-report=debian.13 \
+                build-ubuntu-2204=ubuntu.22.04 build-low-difficulty=ubuntu.22.04 warnings=ubuntu.22.04 \
+                build-windows=windows build-macos=macos; do
+        job=${want%%=*} image=${want#*=}
+        check "$job: runs the $image image" test "$(job_text_of "$1" "$job" | sed -n 's/^      IMAGE: *//p')" = "$image"
+    done
+    while read -r job; do
+        text=$(job_text_of "$1" "$job")
+        grep -qE '^ +publish: ' <<< "$text" || continue
+        publishers+="${publishers:+ }$job"
+        check "$job: publishes with registry-login 'true' and packages: write" logged_in "$text"
+    done < <(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { j = $1; sub(/:$/, "", j); print j }' "$1")
+    check "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" \
+        test "$(tr ' ' '\n' <<< "$publishers" | LC_ALL=C sort | tr '\n' ' ')" = "build-macos build-ubuntu-2204 build-windows functional-tests "
+}
+
+echo "== the jobs' images =="
+image_checks "$wf"
 
 # all-jobs-passed as written, without its comments, blank lines and the
 # entries of its needs: block.
@@ -824,7 +858,7 @@ plant() {
     if [[ -z "$range" ]]; then fail "planted ($want): the workflow has no job $job"; return; fi
     sed -e "$range{" -e "$script" -e "}" "$wf" > "$copy"
     if cmp -s "$wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
-    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy") || true
+    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy") || true
     check "planted copy of $job fails: $want" grep -qxF "FAIL  $want" <<< "$out"
 }
 plant "unit-tests: one image step, and it runs docker" unit-tests \
@@ -874,12 +908,24 @@ plant "prune-caches needs every job that saves a cache and nothing else" prune-c
 plant "warnings: the cache save runs only on a push to master" warnings \
     "/steps\.ccache\.outputs\.cache-hit/s/ && github\.event_name == 'push' && [^&]* && / \&\& /"
 plant "warnings: the ccache key holds the image tag and the commit" warnings "s/warnings-ccache-/functional-tests-ccache-/"
-plant "warnings: restores the functional-tests depends entry" warnings "s/functional-tests-depends-/warnings-depends-/"
-plant "warnings: saves no depends entry" warnings \
-    "s/key: \${{ steps\.ccache\.outputs\.cache-primary-key }}/key: \${{ steps.depends.outputs.cache-primary-key }}/"
-plant "warnings: saves the ccache entry only, skipped on an exact restore" warnings \
+plant "warnings: the depends key holds the image tag" warnings "s/warnings-depends-/functional-tests-depends-/"
+plant "warnings: the depends save is skipped on an exact restore" warnings \
+    "s/ && steps\.depends\.outputs\.cache-hit != 'true'//"
+plant "warnings: the depends save is skipped on an exact restore" warnings \
+    "s/key: \${{ steps\.depends\.outputs\.cache-primary-key }}/key: \${{ steps.depends.outputs.cache-matched-key }}/"
+plant "warnings: the ccache save is skipped on an exact restore" warnings \
     "s/ && steps\.ccache\.outputs\.cache-hit != 'true'//"
-plant "unit-tests: runs the ubuntu.22.04 image" unit-tests "s/^      IMAGE: ubuntu\.22\.04$/      IMAGE: windows/"
+plant "unit-tests: runs the debian.13 image" unit-tests "s/^      IMAGE: debian\.13$/      IMAGE: windows/"
+plant "functional-tests: runs the debian.13 image" functional-tests "s/^      IMAGE: debian\.13$/      IMAGE: ubuntu.22.04/"
+plant "warnings: runs the ubuntu.22.04 image" warnings "s/^      IMAGE: ubuntu\.22\.04$/      IMAGE: debian.13/"
+plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" functional-tests \
+    "/^          publish: /d"
+plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" unit-tests \
+    "s|^          image: \${{ env\.IMAGE }}$|&\n          publish: \${{ $master_push }}|"
+plant "functional-tests: publishes with registry-login 'true' and packages: write" functional-tests \
+    "/^          registry-login: 'true'$/d"
+plant "functional-tests: publishes with registry-login 'true' and packages: write" functional-tests \
+    "/^      packages: write/d"
 plant "unit-tests: restores the functional-tests depends entry" unit-tests "s/functional-tests-depends-/unit-tests-depends-/"
 plant "unit-tests: saves no depends entry" unit-tests \
     "s/key: \${{ steps\.ccache\.outputs\.cache-primary-key }}/key: \${{ steps.depends.outputs.cache-primary-key }}/"

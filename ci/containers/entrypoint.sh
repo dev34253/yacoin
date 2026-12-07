@@ -8,7 +8,7 @@
 #   build             release build (default): depends, configure, make, the
 #                     symbol check of the programs (make -C src check-symbols;
 #                     a failure stops the mode), make install into
-#                     /src/release-root
+#                     /src/release-root. Ubuntu 22.04 image only
 #   build-low-difficulty
 #                     the release build with --enable-low-difficulty-for-development,
 #                     then all unit test suites of its test_bitcoin in parallel
@@ -18,7 +18,8 @@
 #                     test/functional/regtest-excluded-scripts on that build,
 #                     FTEST_JOBS in parallel (test_runner.py --include-file;
 #                     data and logs in /src/build/docker-<image>/
-#                     build-low-difficulty/test/tmp, recreated on every run)
+#                     build-low-difficulty/test/tmp, recreated on every run).
+#                     Ubuntu 22.04 image only
 #   unit-tests        build test_bitcoin and bench_yacoin (mainnet consensus,
 #                     --enable-bench), run all unit test suites in parallel,
 #                     then print the CPU model and run every benchmark once in
@@ -37,20 +38,20 @@
 #                     SANITIZE=undefined with UBSan only; unset, with both.
 #                     The test cases listed in
 #                     test/sanitizer_suppressions/asan-excluded-cases are
-#                     left out, with each choice. Ubuntu 22.04 image only
+#                     left out, with each choice. Debian 13 image only
 #   unit-tests-tsan   unit-tests under ThreadSanitizer, with the suppressions
 #                     of test/sanitizer_suppressions/tsan; any report fails
 #                     its suite. The suites run with address randomisation
 #                     off (setarch -R), which needs the container started
 #                     with --security-opt seccomp=unconfined (run.sh and the
-#                     CI job do); Ubuntu 22.04 image only
+#                     CI job do); Debian 13 image only
 #   fuzz-corpus       build the libFuzzer binary src/test/fuzz/fuzz with clang
 #                     (--enable-fuzz) under AddressSanitizer, LeakSanitizer
 #                     and UBSan, then run every input of the corpus in
 #                     test/fuzz/corpus/<target>/ once through its target
 #                     (contrib/devtools/run-fuzz-corpus.py, logs in
 #                     /src/build/docker-<image>/fuzz-corpus/fuzz-corpus-logs);
-#                     any report fails the mode. Ubuntu 22.04 image only
+#                     any report fails the mode. Debian 13 image only
 #   functional-tests  mainnet consensus build, then the functional test
 #                     scripts, the extended ones too, FTEST_JOBS in parallel,
 #                     on regtest (test_runner.py --chain=regtest) but those
@@ -69,9 +70,9 @@
 #                     The scripts listed in
 #                     test/sanitizer_suppressions/asan-excluded-scripts are
 #                     left out, as well as those functional-tests leaves out.
-#                     Ubuntu 22.04 image only
+#                     Debian 13 image only
 #   cov-unit          coverage build (--enable-lcov, -O0) and "make cov-unit";
-#                     needs lcov 2.6 or newer (Ubuntu 22.04 image only)
+#                     needs lcov 2.6 or newer (both Linux images have it)
 #   cov-functional    the same coverage build and "make cov-functional"
 #                     (the scripts of functional-tests but the extended ones,
 #                     FTEST_JOBS in parallel; with FTEST_SHARD=K/N only shard
@@ -153,6 +154,9 @@ release=0
 [[ "$MODE" != build && "$MODE" != build-low-difficulty ]] || release=1
 
 # Checks before the long depends build.
+# The release build modes run only in the Ubuntu 22.04 image.
+(( ! release )) || [[ "$IMAGE" == ubuntu.22.04 ]] ||
+    die "$MODE runs only in the Ubuntu 22.04 image (this is $IMAGE): the release programs keep its glibc 2.35 floor"
 if (( ! release )); then
     # Out-of-tree configure refuses a source tree that was configured in place.
     [[ ! -f "$SRC/config.status" ]] ||
@@ -168,8 +172,8 @@ lsan_suppressions="$SRC/test/sanitizer_suppressions/lsan"
 asan_excluded_cases="$SRC/test/sanitizer_suppressions/asan-excluded-cases"
 if [[ "$MODE" == unit-tests-asan ]]; then
     # The mode, its runtime options and the tests are verified with this
-    # image's compiler (gcc 11) only.
-    [[ "$IMAGE" == ubuntu.22.04 ]] || die "unit-tests-asan runs only in the Ubuntu 22.04 image (this is $IMAGE)"
+    # image's compiler (gcc 14) only.
+    [[ "$IMAGE" == debian.13 ]] || die "unit-tests-asan runs only in the Debian 13 image (this is $IMAGE)"
     [[ -f "$lsan_suppressions" ]] || die "this YaCoin tree has no test/sanitizer_suppressions/lsan"
     [[ -f "$asan_excluded_cases" ]] || die "this YaCoin tree has no test/sanitizer_suppressions/asan-excluded-cases"
     [[ "${SANITIZE:-}" =~ ^(|address|undefined)$ ]] ||
@@ -189,7 +193,7 @@ case "$MODE" in
     no-wallet) runner_options=(--chain) ;;
 esac
 if [[ "$MODE" == functional-tests-asan ]]; then
-    [[ "$IMAGE" == ubuntu.22.04 ]] || die "functional-tests-asan runs only in the Ubuntu 22.04 image (this is $IMAGE)"
+    [[ "$IMAGE" == debian.13 ]] || die "functional-tests-asan runs only in the Debian 13 image (this is $IMAGE)"
     [[ -f "$lsan_suppressions" ]] || die "this YaCoin tree has no test/sanitizer_suppressions/lsan"
     [[ -f "$asan_excluded_scripts" ]] || die "this YaCoin tree has no test/sanitizer_suppressions/asan-excluded-scripts"
 fi
@@ -221,24 +225,24 @@ fi
 tsan_suppressions="$SRC/test/sanitizer_suppressions/tsan"
 if [[ "$MODE" == unit-tests-tsan ]]; then
     # The mode, its runtime options and the tests are verified with this
-    # image's compiler (gcc 11) only.
-    [[ "$IMAGE" == ubuntu.22.04 ]] || die "unit-tests-tsan runs only in the Ubuntu 22.04 image (this is $IMAGE)"
+    # image's compiler (gcc 14) only.
+    [[ "$IMAGE" == debian.13 ]] || die "unit-tests-tsan runs only in the Debian 13 image (this is $IMAGE)"
     [[ -f "$tsan_suppressions" ]] || die "this YaCoin tree has no test/sanitizer_suppressions/tsan"
-    # gcc 11's ThreadSanitizer runtime stops at start ("unexpected memory
-    # mapping") under the address randomisation of current kernels, so the
-    # suites run with it turned off for their processes. Docker's default
+    # gcc 14's ThreadSanitizer runtime stops at start under the address
+    # randomisation of current kernels, so the suites run with it turned off
+    # for their processes. Docker's default
     # seccomp filter refuses that. The personality is read back, since an
     # older setarch (util-linux 2.27) ignores the refusal.
     personality=$(setarch "$(uname -m)" -R cat /proc/self/personality 2>/dev/null) || personality=""
     [[ "$personality" =~ ^[0-9a-f]+$ ]] && (( (16#$personality & 16#0040000) != 0 )) ||
         die "unit-tests-tsan cannot turn address randomisation off (setarch -R); start the container with --security-opt seccomp=unconfined"
 fi
-# The fuzz binary is built with this image's clang 14 (its libFuzzer and
+# The fuzz binary is built with this image's clang 19 (its libFuzzer and
 # sanitizer runtimes; llvm-symbolizer for the stack traces).
 fuzz_corpus="$SRC/test/fuzz/corpus"
-llvm_bin=/usr/lib/llvm-14/bin
+llvm_bin=/usr/lib/llvm-19/bin
 if [[ "$MODE" == fuzz-corpus ]]; then
-    [[ "$IMAGE" == ubuntu.22.04 ]] || die "fuzz-corpus runs only in the Ubuntu 22.04 image (this is $IMAGE)"
+    [[ "$IMAGE" == debian.13 ]] || die "fuzz-corpus runs only in the Debian 13 image (this is $IMAGE)"
     [[ -x contrib/devtools/run-fuzz-corpus.py ]] || die "this YaCoin tree has no contrib/devtools/run-fuzz-corpus.py"
     [[ -d "$fuzz_corpus" ]] || die "this YaCoin tree has no fuzz corpus in test/fuzz/corpus"
     [[ -x "$llvm_bin/clang++" ]] || die "this image has no clang in $llvm_bin"
@@ -248,7 +252,7 @@ if [[ "$MODE" == cov-unit || "$MODE" == cov-functional ]]; then
         die "this YaCoin tree has no $MODE target"
     lcov_version=$(lcov --version 2>/dev/null) || lcov_version=""
     grep -Eq 'version (2\.([6-9]|[1-9][0-9])|[3-9]|[1-9][0-9])' <<< "$lcov_version" ||
-        die "$MODE needs lcov 2.6 or newer; use the Ubuntu 22.04 image"
+        die "$MODE needs lcov 2.6 or newer; use the Debian 13 image"
 fi
 # The recorded warning counts are this image's compiler's (gcc 11). A
 # malformed values file stops the mode before the build.
@@ -399,16 +403,12 @@ else
             san="-fsanitize=thread -fno-omit-frame-pointer"
             flags+=("CXXFLAGS=-O1 -g $san" "CFLAGS=-O1 -g $san" "LDFLAGS=-fsanitize=thread") ;;
         fuzz-corpus)
-            # The sanitizer flags of unit-tests-asan, with clang. Programs
-            # are linked position dependent (-no-pie, also configure's test
-            # programs): clang 14's AddressSanitizer runtime fails at random
-            # at start in a position-independent one under the address
-            # randomisation of current kernels. The depends config.site sets
-            # the compilers, so a site file that reads it and then names
-            # clang takes its place. (The depends file finds its prefix from
-            # its own path, ac_site_file.)
+            # The sanitizer flags of unit-tests-asan, with clang. The depends
+            # config.site sets the compilers, so a site file that reads it
+            # and then names clang takes its place. (The depends file finds
+            # its prefix from its own path, ac_site_file.)
             san="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
-            flags+=(--enable-fuzz --with-asm=no "CXXFLAGS=-O1 -g $san" "CFLAGS=-O1 -g $san" "LDFLAGS=$san -no-pie")
+            flags+=(--enable-fuzz --with-asm=no "CXXFLAGS=-O1 -g $san" "CFLAGS=-O1 -g $san" "LDFLAGS=$san")
             export PATH="$llvm_bin:$PATH"
             printf '%s\n' "ac_site_file='$CONFIG_SITE'" '. "$ac_site_file"' 'CC=clang' 'CXX=clang++' \
                 > "$builddir/config.site"

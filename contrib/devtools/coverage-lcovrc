@@ -34,7 +34,7 @@ filter = exception,orphan,branch,branch_region
 lcov_excl_br_line = (?:LogPrintf?|Y?assert)(?=\s*\()
 
 # Reported as warnings instead of errors:
-#   inconsistent  gcov data that lcov 2 checks and gcc 11 does not always
+#   inconsistent  gcov data that lcov 2 checks and gcc does not always
 #                 keep: different end lines for one function (Boost test
 #                 cases), a count on a line whose block gcov marks
 #                 unexecuted; the counts are kept as gcov reports them

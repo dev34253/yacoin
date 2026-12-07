@@ -1,13 +1,13 @@
 # YaCoin Build Environment
 
 This directory holds the definitions of the Docker build images that CI uses. CI runs each image under a tag computed from the files that go
-into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Windows and macOS images' apt packages and the Ubuntu 22.04 image's ccache come from a dated snapshot, the lcov release of the Ubuntu 22.04 image is pinned and checked, the macOS entrypoint checks the SHA-256 of
+into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Debian 13, Windows and macOS images' apt packages and the Ubuntu 22.04 image's ccache come from a dated snapshot, the lcov release of the two Linux images is pinned and checked, the macOS entrypoint checks the SHA-256 of
 the macOS SDK file before unpacking it, and the entrypoints create the ccache config before the build. Each image has its distribution's ccache
 (`/usr/bin/ccache`), which `configure` finds on `PATH`.
 
 | File | What it is |
 |---|---|
-| `Dockerfile.<image>` | One image each: `ubuntu.22.04`, `windows`, `macos` |
+| `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `windows`, `macos` |
 | `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, and the Windows and macOS release builds |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, and of `all-jobs-passed.sh` |
@@ -17,13 +17,14 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone |
 
 ```bash
-./dev.sh container unit-tests                  # ubuntu.22.04 image, unit-tests mode, on this checkout
+./dev.sh container unit-tests                  # debian.13 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
 ci/containers/check.sh                          # all images: lint, tag, static, depends, devsh, build, smoke, ccache
 ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
-ci/containers/image-tag.sh ubuntu.22.04         # the tag CI runs the ubuntu.22.04 image under
+ci/containers/image-tag.sh debian.13            # the tag CI runs the debian.13 image under
 ci/containers/check.sh --steps cache windows    # slow: two builds with one cache
 ci/containers/parity.sh ubuntu.22.04            # parity with the image CI uses, then build, unit-tests, functional-tests and build-low-difficulty
+ci/containers/parity.sh debian.13               # the same for debian.13, then unit-tests and functional-tests
 ```
 
 `run.sh` tags the images with a name of the clone's own, `yacoin-build-local-<directory name>-<checksum of its physical path>:<image>`
@@ -42,10 +43,15 @@ the files it wrote back to the caller afterwards.
 
 ## Available Build Environments
 
-### Ubuntu Builds
-- `Dockerfile.ubuntu.22.04` - Ubuntu 22.04 build environment, with lcov 2.6 for the coverage modes (from the release tarball of
-  [linux-test-project/lcov](https://github.com/linux-test-project/lcov/releases), checked against its SHA-256; Ubuntu 22.04 ships 1.14),
-  and clang 14 with libFuzzer and LLVM 14 (`llvm-symbolizer`) from Ubuntu's archive for the `fuzz-corpus` mode
+### Linux Builds
+- `Dockerfile.debian.13` - Debian 13 test environment: the test, sanitizer, coverage and fuzz modes, which CI runs here, with gcc
+  and g++ 14.2 and gcc-multilib, clang 19.1.7 with libFuzzer, the sanitizer runtimes and LLVM 19 (`llvm-symbolizer`), Python 3.13 and
+  ccache 4.11, all from the Debian snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name
+  only that snapshot), and lcov 2.6 for the coverage modes (from the release tarball of
+  [linux-test-project/lcov](https://github.com/linux-test-project/lcov/releases), checked against its SHA-256; Debian 13 ships
+  2.3.1). It has no release build mode: the release programs keep the glibc 2.35 floor of the Ubuntu 22.04 image
+- `Dockerfile.ubuntu.22.04` - Ubuntu 22.04 build environment: the release builds and the `warnings` mode, with gcc 11.4; also
+  lcov 2.6 (from the same release tarball; Ubuntu 22.04 ships 1.14), and clang 14 with libFuzzer and LLVM 14 from Ubuntu's archive
 
 ### Cross-Platform Builds
 - `Dockerfile.windows` - Windows cross-compilation environment on Ubuntu 22.04 with MinGW-w64 8.0.0, gcc 10.3 (posix threads) and
@@ -64,17 +70,19 @@ the files it wrote back to the caller afterwards.
 To build YaCoin for a specific platform, or to run a test mode, use `./dev.sh container` or `run.sh`:
 
 ```bash
-./dev.sh container [options] [image] [mode]    # this checkout, image ubuntu.22.04 and mode build by default
+./dev.sh container [options] [image] [mode]    # this checkout; mode build by default, image by mode (below)
 ci/containers/run.sh [options] <image> [mode]  # mode build by default; --src <dir> for another tree
 ci/containers/run.sh --help                    # the images, modes and options
 ci/containers/run.sh --print-tag ubuntu.22.04  # this clone's tag of the image
 ```
 
 Both build the image and run the mode in it; `--no-image-build` runs the existing local image without building it first.
+Without an image, `./dev.sh container` runs `build`, `build-low-difficulty`, `warnings` and no mode (`build`) in `ubuntu.22.04`
+and every other mode in `debian.13`.
 
 ## Linux image modes, jobs and cache
 
-The Linux image (`Dockerfile.ubuntu.22.04`) runs `entrypoint.sh`. It takes an
+The Linux images (`Dockerfile.debian.13`, `Dockerfile.ubuntu.22.04`) run `entrypoint.sh`. It takes an
 optional mode as its argument:
 
 | Mode | What it does |
@@ -83,17 +91,17 @@ optional mode as its argument:
 | `build-low-difficulty` | The release build with `--enable-low-difficulty-for-development` (mainnet proof-of-work limits relaxed, for miner tests), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-low-difficulty/unit-test-logs`), then the functional test scripts listed in `/src/test/functional/regtest-excluded-scripts` on that build, `FTEST_JOBS` (default 4) in parallel (`test_runner.py --include-file`; data and logs in `/src/build/docker-<image>/build-low-difficulty/test/tmp`); a listed name that is not a script of the runner fails the mode |
 | `unit-tests` | Builds `test_bitcoin` and `bench_yacoin` (`--enable-bench`, mainnet consensus), runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`), then prints the CPU model and runs every benchmark once in a short mode (`bench_yacoin -time=0.01`); a failed benchmark fails the mode. See `doc/benchmarking.md` |
 | `no-wallet` | `unit-tests` with `--disable-wallet`, also building `yacoind` and `yacoin-cli`; then prints the `-version` line and the option groups of `-help`, and runs `feature_help.py` and `rpc_help.py` on this build (`test_runner.py --chain=regtest`); a missing binary or a failed script fails the mode |
-| `unit-tests-asan` | `unit-tests` under AddressSanitizer, LeakSanitizer and UBSan, with the sanitizer flags of `dev.sh`'s `asan` variant (`-fsanitize=address,undefined -fno-sanitize-recover=undefined`, `--with-asm=no`, mainnet consensus) and `-g1` instead of `-g`: `-g1` keeps symbolized stack traces with file and line; the generated code is the same as with `-g` (objects compared after `objcopy --strip-debug`). `SANITIZE=address` builds with AddressSanitizer and LeakSanitizer only, `SANITIZE=undefined` with UBSan only (`-fsanitize=undefined -fno-sanitize-recover=undefined`); unset, with both; any other value stops the mode before the build. The suites run with `ASAN_OPTIONS=detect_leaks=1`, `LSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/lsan` and `UBSAN_OPTIONS=print_stacktrace=1`, so any report that is not suppressed fails its suite and the mode. The test cases listed in `/src/test/sanitizer_suppressions/asan-excluded-cases` are left out of every suite (`run-unit-suites.sh --exclude-cases`), as by `./dev.sh asan`, whatever `SANITIZE` says. Ubuntu 22.04 image only; the others refuse it |
-| `unit-tests-tsan` | `unit-tests` under ThreadSanitizer (`-fsanitize=thread -fno-omit-frame-pointer`, mainnet consensus); the suites run with `TSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/tsan:halt_on_error=0:second_deadlock_stack=1` and address randomisation off (`setarch -R`), so any report that is not suppressed fails its suite and the mode. Needs `docker run --security-opt seccomp=unconfined`, see below. Ubuntu 22.04 image only; the others refuse it |
-| `fuzz-corpus` | Builds the libFuzzer binary `src/test/fuzz/fuzz` with clang 14 (`--enable-fuzz --with-asm=no`, mainnet consensus) under AddressSanitizer, LeakSanitizer and UBSan (the sanitizer flags of `unit-tests-asan`, and `-no-pie`: clang 14's AddressSanitizer runtime fails at random at start in a position-independent executable on current kernels), then runs every input of `/src/test/fuzz/corpus/<target>/` once through its target (`contrib/devtools/run-fuzz-corpus.py`, logs in `/src/build/docker-<image>/fuzz-corpus/fuzz-corpus-logs`) with `ASAN_OPTIONS=detect_leaks=1` and `UBSAN_OPTIONS=print_stacktrace=1`; any report fails the mode. It never fuzzes; see `doc/fuzzing.md`. Ubuntu 22.04 image only; the others refuse it |
+| `unit-tests-asan` | `unit-tests` under AddressSanitizer, LeakSanitizer and UBSan, with the sanitizer flags of `dev.sh`'s `asan` variant (`-fsanitize=address,undefined -fno-sanitize-recover=undefined`, `--with-asm=no`, mainnet consensus) and `-g1` instead of `-g`: `-g1` keeps symbolized stack traces with file and line; the generated code is the same as with `-g` (objects compared after `objcopy --strip-debug`). `SANITIZE=address` builds with AddressSanitizer and LeakSanitizer only, `SANITIZE=undefined` with UBSan only (`-fsanitize=undefined -fno-sanitize-recover=undefined`); unset, with both; any other value stops the mode before the build. The suites run with `ASAN_OPTIONS=detect_leaks=1`, `LSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/lsan` and `UBSAN_OPTIONS=print_stacktrace=1`, so any report that is not suppressed fails its suite and the mode. The test cases listed in `/src/test/sanitizer_suppressions/asan-excluded-cases` are left out of every suite (`run-unit-suites.sh --exclude-cases`), as by `./dev.sh asan`, whatever `SANITIZE` says. Debian 13 image only; the others refuse it |
+| `unit-tests-tsan` | `unit-tests` under ThreadSanitizer (`-fsanitize=thread -fno-omit-frame-pointer`, mainnet consensus); the suites run with `TSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/tsan:halt_on_error=0:second_deadlock_stack=1` and address randomisation off (`setarch -R`), so any report that is not suppressed fails its suite and the mode. Needs `docker run --security-opt seccomp=unconfined`, see below. Debian 13 image only; the others refuse it |
+| `fuzz-corpus` | Builds the libFuzzer binary `src/test/fuzz/fuzz` with clang 19 (`--enable-fuzz --with-asm=no`, mainnet consensus) under AddressSanitizer, LeakSanitizer and UBSan (the sanitizer flags of `unit-tests-asan`), then runs every input of `/src/test/fuzz/corpus/<target>/` once through its target (`contrib/devtools/run-fuzz-corpus.py`, logs in `/src/build/docker-<image>/fuzz-corpus/fuzz-corpus-logs`) with `ASAN_OPTIONS=detect_leaks=1` and `UBSAN_OPTIONS=print_stacktrace=1`; any report fails the mode. It never fuzzes; see `doc/fuzzing.md`. Debian 13 image only; the others refuse it |
 | `functional-tests` | Mainnet consensus build (`-O1`), then the functional test scripts, the extended ones too, `FTEST_JOBS` (default 4) in parallel, on regtest, but those listed in `/src/test/functional/regtest-excluded-scripts`, which `build-low-difficulty` runs (`test_runner.py -j "$FTEST_JOBS" --extended --chain=regtest --exclude-file`). With `FTEST_SHARD=K/N` only shard K of N of the scripts (`test_runner.py --shard K/N`: the scripts whose position in the runner's list, counted from 0, modulo N is K-1) |
-| `functional-tests-asan` | `functional-tests` under AddressSanitizer, LeakSanitizer and UBSan (`FTEST_SHARD` as there): the mainnet consensus build with the flags of `unit-tests-asan` (both sanitizers; `SANITIZE` does not apply), and both sanitizer runtimes linked into `yacoind` and `yacoin-cli` (`-static-libasan -static-libubsan`; as two shared libraries, UBSan's reports would ignore `log_path`). The scripts run with the runtime options of `unit-tests-asan` plus `print_suppressions=0` and `handle_segv=0` (a segmentation fault ends the process with the signal, as in `functional-tests`), and the runner's `--sanitizer-logs`: every process a script starts writes its reports to `/src/build/docker-<image>/functional-tests-asan/sanitizer-logs/<script's test directory>.<executable>.<pid>` instead of its stderr. A script with a report fails and the runner prints the report with it, whatever the script's own outcome (also for a process whose stderr or exit status the script expects to differ, or that it kills); after the runner the mode prints every report file and fails if there is one. The scripts listed in `/src/test/sanitizer_suppressions/asan-excluded-scripts` are left out as well (a second `test_runner.py --exclude-file`). Ubuntu 22.04 image only; the others refuse it |
-| `cov-unit` | Coverage build (`--enable-lcov`, `-O0`) and `make cov-unit`. Needs lcov 2.6 or newer, so it only works in the Ubuntu 22.04 image |
-| `cov-functional` | The coverage build of `cov-unit` and `make cov-functional`: the functional test scripts of `functional-tests` but the extended ones, `FTEST_JOBS` (default 4) in parallel, with `--timeout-factor` from `FTEST_TIMEOUT_FACTOR`. With `FTEST_SHARD=K/N` (passed to make) the run takes only shard K of N of the scripts. Needs lcov 2.6 or newer (Ubuntu 22.04 image only) |
+| `functional-tests-asan` | `functional-tests` under AddressSanitizer, LeakSanitizer and UBSan (`FTEST_SHARD` as there): the mainnet consensus build with the flags of `unit-tests-asan` (both sanitizers; `SANITIZE` does not apply), and both sanitizer runtimes linked into `yacoind` and `yacoin-cli` (`-static-libasan -static-libubsan`; as two shared libraries, UBSan's reports would ignore `log_path`). The scripts run with the runtime options of `unit-tests-asan` plus `print_suppressions=0` and `handle_segv=0` (a segmentation fault ends the process with the signal, as in `functional-tests`), and the runner's `--sanitizer-logs`: every process a script starts writes its reports to `/src/build/docker-<image>/functional-tests-asan/sanitizer-logs/<script's test directory>.<executable>.<pid>` instead of its stderr. A script with a report fails and the runner prints the report with it, whatever the script's own outcome (also for a process whose stderr or exit status the script expects to differ, or that it kills); after the runner the mode prints every report file and fails if there is one. The scripts listed in `/src/test/sanitizer_suppressions/asan-excluded-scripts` are left out as well (a second `test_runner.py --exclude-file`). Debian 13 image only; the others refuse it |
+| `cov-unit` | Coverage build (`--enable-lcov`, `-O0`) and `make cov-unit`. Needs lcov 2.6 or newer, which both Linux images have |
+| `cov-functional` | The coverage build of `cov-unit` and `make cov-functional`: the functional test scripts of `functional-tests` but the extended ones, `FTEST_JOBS` (default 4) in parallel, with `--timeout-factor` from `FTEST_TIMEOUT_FACTOR`. With `FTEST_SHARD=K/N` (passed to make) the run takes only shard K of N of the scripts. Needs lcov 2.6 or newer (both Linux images) |
 | `warnings` | Prints the first line of `g++ --version`, builds the default targets (`yacoind`, `yacoin-cli`, `test_bitcoin`; mainnet consensus) with `-O1 -g` and configure's warning flags (C files are compiled without configure's warning flags) into `/src/build/docker-<image>/warnings/build.log` (`make --output-sync=target`, so the diagnostics of one compile stay together, also those ccache replays), then runs `contrib/devtools/warning-count.py` on that log with the recorded values of `contrib/devtools/warning-counts.json`: it prints the number of emitted lines and of unique locations (a file, line, column and class) of every warning class and every component, and fails when a class has more unique locations than its recorded value or none recorded, listing that class's locations. The mode also fails when the build fails (printing its error lines and the end of the log), makes no `yacoind`, `yacoin-cli` or `test_bitcoin`, or prints no warning while the recorded values total more than 0; a malformed values file stops it before the build. The tables in Markdown go to `/src/build/docker-<image>/warnings/warning-count.md`. Ubuntu 22.04 image only; the others refuse it |
 
 ```bash
-image=$(ci/containers/image-tag.sh ubuntu.22.04)    # pullable once CI on master has published it
+image=$(ci/containers/image-tag.sh debian.13)       # pullable once CI on master has published it
 docker run -v /path/to/yacoin:/src "$image" unit-tests
 docker run -v /path/to/yacoin:/src -v /path/to/cache:/cache "$image" cov-unit
 docker run -v /path/to/yacoin:/src -v /path/to/cache:/cache "$image" cov-functional
@@ -142,9 +150,9 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
   `fuzz-corpus`, `functional-tests-asan`) with `CCACHE_DISABLE=1`, as the CI
   jobs do: their objects never match the cached ones and would only evict
   them.
-- gcc 11's ThreadSanitizer runtime stops at start ("unexpected memory
-  mapping") under the address randomisation of current kernels, so
-  `unit-tests-tsan` runs the suites under `setarch -R`. Docker's default
+- gcc 14's ThreadSanitizer runtime stops at start under the address
+  randomisation of current kernels, so `unit-tests-tsan` runs the suites
+  under `setarch -R`. Docker's default
   seccomp filter refuses that; start the container with
   `--security-opt seccomp=unconfined` (`run.sh` and the CI job do, for this
   mode only). Without it the mode stops before the build with a message.
@@ -234,14 +242,14 @@ How a job gets its image:
    `image-tag.sh --inputs <image>` lists them, and the job log shows them. Any change to these files gives a new tag; other files here
    (the scripts, this README) do not.
 2. The job asks the GitHub Container Registry whether the tag exists (`registry-state.sh` in the action: the registry API, so "missing"
-   and "error" are told apart) and pulls it if so. The release job of each image (`build-ubuntu-2204`, `build-windows`,
-   `build-macos`) logs in first with the job's token (`packages: write`); the other jobs ask anonymously, which needs
-   the package to be public.
+   and "error" are told apart) and pulls it if so. The publishing job of each image (`functional-tests` for `debian.13`,
+   `build-ubuntu-2204`, `build-windows`, `build-macos`) logs in first with the job's token (`packages: write`); the other jobs
+   ask anonymously, which needs the package to be public. `test-image-tag.sh` checks that exactly these four jobs publish.
 3. If the tag is missing, the job builds the image with `docker buildx`. The layer cache is the tag `<image>-buildcache` in the same
    registry repository (`ghcr.io/<owner>/yacoin-build:<image>-buildcache`, `mode=max`); every build reads it, and a failed read (no cache
    yet, or an anonymous read of a private package) only means a build without cache. A pull request that changes an image therefore
    builds and tests that image.
-4. On a push to `master`, the release job of each image then checks again that the tag is still missing and pushes it, and writes
+4. On a push to `master`, the publishing job of each image then checks again that the tag is still missing and pushes it, and writes
    the layer cache. On `master` any registry error fails the job instead of leading to a build and a push over an existing tag. Other
    branches, tags and pull requests never write to the registry and fall back to a local build on a registry error (the log says why),
    so the registry only holds images and caches built from `master`.
@@ -254,7 +262,8 @@ Nothing outside this repository changes what CI builds with: a tag names the fil
 reviewed change here. `check.sh` (step `tag`, also `test-image-tag.sh` on its own, which `build-ubuntu-2204` runs first) checks the tags
 and that every `docker run` in the workflow runs a tagged image of this directory.
 
-The unit tests run in four jobs of the Ubuntu 22.04 image, each running the mode of the same name: `unit-tests` on the mainnet build,
+The unit tests run in four jobs, each running the mode of the same name: `unit-tests`, `unit-tests-asan` and `unit-tests-tsan` in
+the Debian 13 image, `build-low-difficulty` in the Ubuntu 22.04 image. `unit-tests` runs them on the mainnet build,
 `build-low-difficulty` on the low-difficulty build, so a test that only passes with the mainnet parameters fails in CI, and
 `unit-tests-asan` and `unit-tests-tsan` on the mainnet build, under AddressSanitizer, LeakSanitizer and UBSan and under
 ThreadSanitizer. `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
@@ -262,7 +271,7 @@ AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `
 suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step. Each job uploads its unit test logs when it fails (`unit-test-logs`, with the logs of the `no-wallet` step's functional test scripts,
 `unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, kept 14 days).
 
-The functional tests run in two jobs on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
+The functional tests run in two jobs of the Debian 13 image on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
 same name) under AddressSanitizer, LeakSanitizer and UBSan. The scripts listed in `test/functional/regtest-excluded-scripts` run in
 `build-low-difficulty` instead, on its build, after its unit tests; it uploads the logs of its failed scripts when one
 fails (`functional-test-logs-low-difficulty`, kept 14 days). `functional-tests-asan` runs as two legs of a matrix, each building `yacoind`
@@ -273,7 +282,7 @@ sanitizer report files, kept 14 days). `test-image-tag.sh` also checks that the 
 `functional-tests-asan`) run their modes with ccache off, the legs and shards above, that `functional-tests-asan` restores the
 `functional-tests` depends entry and saves none, and that only the `unit-tests-tsan` container runs without the seccomp filter.
 
-The `fuzz-corpus` job runs the mode of the same name of the Ubuntu 22.04 image: every input of the fuzz corpus once through its target
+The `fuzz-corpus` job runs the mode of the same name of the Debian 13 image: every input of the fuzz corpus once through its target
 under AddressSanitizer, LeakSanitizer and UBSan. It replays the committed corpus only and never fuzzes, and uploads its logs when it
 fails (`fuzz-corpus-logs`, kept 14 days). `test-image-tag.sh` checks that it runs with ccache off, restores the `functional-tests`
 depends entry and saves none.
@@ -290,7 +299,7 @@ description. `test-image-tag.sh` checks that the job runs its mode with ccache o
 
 The jobs also keep the depends packages, depends sources and ccache in the GitHub Actions cache: a ccache entry per job kind and image, and
 a depends entry per depends kind and image (the low-difficulty job shares the 22.04 release job's); the kinds are `release`,
-`functional-tests` and, with a ccache entry only, `low-difficulty`, `unit-tests` and `warnings`. The depends entry holds the depends packages and
+`functional-tests`, `warnings` and, with a ccache entry only, `low-difficulty` and `unit-tests`. The depends entry holds the depends packages and
 sources, keyed `<kind>-depends-<image>-<tag hash>-<depends hash>` (the content hash in the image tag and a hash of the depends definitions,
 `depends/packages/*.mk`, `patches/`, `Makefile`, `funcs.mk`, `hosts/*.mk` and `builders/*.mk`), and is restored by that exact key only.
 The ccache entry is keyed `<kind>-ccache-<image>-<tag hash>-<commit>`; a restoring run takes the newest entry of its kind and image tag. The
@@ -304,9 +313,9 @@ build without a restored cache; they save the entries pull request runs restore.
 jobs with a cache step restore on every run. The coverage jobs (`coverage-unit`, `coverage-functional-1`, `coverage-functional-2`) and
 the sanitizer jobs (`unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`), every leg included, restore the
 `functional-tests-depends-…` entry (the same image, packages and prefix) and never save one; they build with ccache off, since their
-`-O0` or sanitizer objects never match the cached ones. `unit-tests` and `warnings` each restore the newest ccache entry of their own kind
-on every run, save it only on a push to `master` when the key is missing, restore the `functional-tests` depends entry and save none;
-`warnings` uploads no artifact.
+`-O0` or sanitizer objects never match the cached ones. `unit-tests` restores the newest ccache entry of its own kind on every run,
+saves it only on a push to `master` when the key is missing, restores the `functional-tests` depends entry and saves none;
+`warnings` (Ubuntu 22.04 image) keeps a depends and a ccache entry of its own as the other saving jobs do, and uploads no artifact.
 `test-image-tag.sh` checks these keys, paths and conditions, that only the build jobs' restores set `lookup-only`, and that
 `prune-caches` runs only on a push to `master`, runs no docker, needs every job that saves a cache and is the one job with
 `actions: write`; planted copies of the workflow, each with one change, must fail their named check. `coverage-functional-1` and `-2`

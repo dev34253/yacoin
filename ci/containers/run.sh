@@ -10,12 +10,16 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 usage() {
     cat <<EOF
 Usage: ci/containers/run.sh [options] <image> [mode]
-       ./dev.sh container [options] [image] [mode]   (image defaults to ubuntu.22.04)
+       ./dev.sh container [options] [image] [mode]   (image by mode: ubuntu.22.04
+                     for build, build-low-difficulty, warnings and no mode,
+                     debian.13 for the others)
 
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
-  mode    ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
-          no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests,
-          functional-tests-asan, cov-unit, cov-functional, warnings
+  mode    debian.13: unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan,
+          fuzz-corpus, functional-tests, functional-tests-asan, cov-unit,
+          cov-functional
+          ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
+          no-wallet, functional-tests, cov-unit, cov-functional, warnings
           windows, macos: build (the only mode)
 
 Options:
@@ -200,8 +204,10 @@ main() {
         exec {lock}>> "$cache/run.lock"
         flock -n "$lock" || { echo "Waiting for another container's depends build on $cache" >&2; flock "$lock"; }
     fi
-    # The ThreadSanitizer mode turns address randomisation off (setarch -R,
-    # see entrypoint.sh), which Docker's default seccomp filter refuses. As
+    # The ThreadSanitizer mode turns address randomisation off (setarch -R;
+    # gcc 14's ThreadSanitizer runtime stops at start under the address
+    # randomisation of current kernels, see entrypoint.sh), which Docker's
+    # default seccomp filter refuses. As
     # in CI the sanitizer modes build without ccache: their objects never
     # match the cached ones and would only evict them.
     [[ "$mode" != unit-tests-tsan ]] || run+=(--security-opt seccomp=unconfined)

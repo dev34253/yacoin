@@ -101,7 +101,10 @@ Usage: ./dev.sh <command> [args]
   cache                   Print the paths of the shared cache
   container [options] [image] [mode]
                           Build a CI image from ci/containers/ and run a mode
-                          in it on this checkout (default: ubuntu.22.04 build;
+                          in it on this checkout (default: build in the
+                          ubuntu.22.04 image; without an image, build,
+                          build-low-difficulty and warnings run in
+                          ubuntu.22.04 and the other modes in debian.13;
                           options, e.g. --cpus N: ci/containers/run.sh --help)
 
 Variants: dev (mainnet consensus, no GUI, -O1 -g),
@@ -443,10 +446,12 @@ cmd_cov_check() {
 # Builds a CI image from ci/containers/ and runs one of its modes on this
 # checkout, with the container cache under DEV_CACHE (CONTAINER_CACHE;
 # ci/containers/run.sh). Options go to run.sh. The image can be left out: a
-# first argument that is a mode is a mode. JOBS and CCACHE_MAXSIZE are passed
-# on only if the caller set them, not dev.sh's own defaults.
+# first argument that is a mode is a mode, and the image is ubuntu.22.04 for
+# the release build modes, warnings and no mode, debian.13 for the others.
+# JOBS and CCACHE_MAXSIZE are passed on only if the caller set them, not
+# dev.sh's own defaults.
 cmd_container() {
-    local opts=() image=ubuntu.22.04
+    local opts=() image=""
     while [[ "${1:-}" == -* ]]; do
         case "$1" in
             --src|--cache|--name|--cpus) opts+=("$1" "${2:?$1 needs a value}"); shift 2 ;;
@@ -457,6 +462,12 @@ cmd_container() {
         ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings) ;;
         *) image="$1"; shift ;;
     esac
+    if [[ -z "$image" ]]; then
+        case "${1:-build}" in
+            build|build-low-difficulty|warnings) image=ubuntu.22.04 ;;
+            *) image=debian.13 ;;
+        esac
+    fi
     local env_args=(-u JOBS -u CCACHE_MAXSIZE "DEV_CACHE=$DEV_CACHE")
     [[ -z "$CALLER_JOBS" ]] || env_args+=("JOBS=$CALLER_JOBS")
     [[ -z "$CALLER_CCACHE_MAXSIZE" ]] || env_args+=("CCACHE_MAXSIZE=$CALLER_CCACHE_MAXSIZE")

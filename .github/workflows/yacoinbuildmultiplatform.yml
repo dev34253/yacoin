@@ -26,13 +26,17 @@ jobs:
     # the runner, on regtest, but those listed in
     # test/functional/regtest-excluded-scripts, which run in the
     # build-low-difficulty job (functional-tests mode of the yacoin-build
-    # image, Python 3.10). Keeps a depends entry and a ccache entry of its
-    # own, which only master pushes save; the unit-tests, warnings, sanitizer
-    # and coverage jobs restore its depends entry.
+    # image, Python 3.13). Keeps a depends entry and a ccache entry of its
+    # own, which only master pushes save; the unit-tests, sanitizer and
+    # coverage jobs restore its depends entry. Publishes the debian.13 image
+    # on master.
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write  # logs in to ghcr.io; publishes the image on master
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: image
@@ -40,6 +44,10 @@ jobs:
         uses: ./.github/actions/yacoin-build-image
         with:
           image: ${{ env.IMAGE }}
+          registry-login: 'true'
+          # Only master publishes; branches and pull requests build what
+          # the registry lacks and keep it local.
+          publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
       - name: cache dir and keys
         # Cache keys as in build-ubuntu-2204, keyed
         # functional-tests-depends-<image tag>-<depends hash> and
@@ -127,7 +135,7 @@ jobs:
       matrix:
         shard: [1, 2]
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: image
@@ -192,7 +200,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: lint
@@ -293,7 +301,7 @@ jobs:
       matrix:
         sanitize: [address, undefined]
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: image
@@ -346,15 +354,17 @@ jobs:
     # Every unit test suite under ThreadSanitizer (unit-tests-tsan mode of the
     # yacoin-build image, the suppressions in test/sanitizer_suppressions/);
     # any report that is not suppressed fails its suite and the job. The mode
-    # turns address randomisation off for the suites, which Docker's default
-    # seccomp filter refuses, so this container runs without it. Cache as in
+    # turns address randomisation off for the suites (gcc 14's ThreadSanitizer
+    # runtime stops at start under the address randomisation of current
+    # kernels), which Docker's default seccomp filter refuses, so this
+    # container runs without it. Cache as in
     # coverage-unit: the functional-tests job's, restored only, for the
     # depends packages; ccache is off, since sanitizer objects never hit the
     # cached ones.
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: image
@@ -414,7 +424,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: image
@@ -866,14 +876,15 @@ jobs:
         with:
           image: ${{ env.IMAGE }}
       - name: cache dir and keys
-        # The functional-tests job's depends entry, restored only, and the
-        # ccache entry keyed warnings-ccache-<image tag>-<commit>.
+        # A depends entry and a ccache entry of its own, keyed
+        # warnings-depends-<image tag>-<depends hash> and
+        # warnings-ccache-<image tag>-<commit>, which only master pushes save.
         env:
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: |
           image_key=${IMAGE_TAG##*:}
           echo "WARN_CACHE=$RUNNER_TEMP/yacoin-cache" >> "$GITHUB_ENV"
-          echo "KEY_DEPENDS=functional-tests-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
+          echo "KEY_DEPENDS=warnings-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
           echo "KEY_CCACHE_PREFIX=warnings-ccache-$image_key-" >> "$GITHUB_ENV"
           echo "KEY_CCACHE=warnings-ccache-$image_key-$GITHUB_SHA" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
@@ -915,6 +926,13 @@ jobs:
           docker rm -f warnings 2>/dev/null || true
           if [ -d "$WARN_CACHE" ]; then sudo chown -R "$(id -u):$(id -g)" "$WARN_CACHE"; fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.depends.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ${{ env.WARN_CACHE }}/${{ env.IMAGE }}/depends-built-tests
+            ${{ env.WARN_CACHE }}/depends-sources
+          key: ${{ steps.depends.outputs.cache-primary-key }}
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
         if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.ccache.outputs.cache-hit != 'true' }}
         with:
           path: ${{ env.WARN_CACHE }}/${{ env.IMAGE }}/ccache
@@ -930,7 +948,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
       COVERAGE_ARTIFACT: coverage-unit-${{ github.run_attempt }}
     outputs:
       artifact-name: ${{ env.COVERAGE_ARTIFACT }}
@@ -1008,7 +1026,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
       COVERAGE_ARTIFACT: coverage-functional-1-${{ github.run_attempt }}
       FTEST_SHARD: 1/2
     outputs:
@@ -1088,7 +1106,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
       COVERAGE_ARTIFACT: coverage-functional-2-${{ github.run_attempt }}
       FTEST_SHARD: 2/2
     outputs:
@@ -1156,7 +1174,7 @@ jobs:
           retention-days: 14
   coverage-report:
     # Merges the tracefiles of coverage-unit and of both coverage-functional
-    # shards (lcov 2.6 of the 22.04 image,
+    # shards (lcov 2.6 of the Debian 13 image,
     # with configure's LCOV_OPTS and the Makefile's GENHTML_OPTS), writes the
     # combined HTML report, and checks the files of
     # contrib/devtools/coverage-targets.json with coverage-check.py (after its
@@ -1169,7 +1187,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      IMAGE: ubuntu.22.04
+      IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: image

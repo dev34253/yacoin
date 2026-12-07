@@ -27,7 +27,8 @@
 # Options:
 #   --modes LIST       comma-separated modes, or "none" (default: build,
 #                      unit-tests, functional-tests and build-low-difficulty
-#                      on ubuntu.22.04, build on the others)
+#                      on ubuntu.22.04, unit-tests and functional-tests on
+#                      debian.13, build on the others)
 #   --workdir DIR      where clones, caches and logs go (default: a new
 #                      directory under ${TMPDIR:-/tmp}); kept if a mode fails
 #   --keep             keep the workdir also when everything passes
@@ -61,6 +62,7 @@ done
 default_modes() {
     case "$1" in
         ubuntu.22.04) echo build,unit-tests,functional-tests,build-low-difficulty ;;
+        debian.13) echo unit-tests,functional-tests ;;
         *) echo build ;;
     esac
 }
