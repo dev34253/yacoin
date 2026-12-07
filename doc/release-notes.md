@@ -122,6 +122,8 @@ Unreleased
 - depends builds libX11 1.8.14, libXau 1.0.12, libxcb 1.17.0, xcb-proto 1.17.0 and xtrans 1.6.0, and xorgproto
   2026.1 in place of the separate xproto and xextproto packages. It no longer builds libXext: none of the libraries
   depends installs links it, and `yacoin-qt` does not need it.
+- depends builds Berkeley DB 4.8.30 with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of
+  the CI builds.
 - Running `make` in `depends` again with nothing changed leaves the install prefix as it is (before, it was removed
   and unpacked again on every run). The prefix is unpacked again when a package is built again, or when the packages,
   their build ids or `config.site.in` change.
