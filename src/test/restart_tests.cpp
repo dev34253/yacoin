@@ -1573,15 +1573,22 @@ BOOST_AUTO_TEST_CASE(load_genesis_block)
  * and stop there. Today the process ends with a segmentation fault instead: after the failed
  * connect, the mempool is updated for the tip of the still empty chain. The calls run in a
  * child process. Once the block can be read, both succeed. */
-/* When the UBSan runtime is linked, it reports the null member access and the child exits with
- * status 1 before the fault; otherwise the child ends with the fault. */
-#if defined(__ELF__)
-// Null unless the UBSan runtime is linked.
+/* The child exits with status 1 in a build with UBSan, and in a clang build with AddressSanitizer;
+ * in any other build it ends with the fault. */
+#if !defined(__has_feature) && defined(__ELF__)
+// gcc before 14 (no __has_feature): null unless the UBSan runtime is linked, which gcc's
+// AddressSanitizer and ThreadSanitizer runtimes do not contain.
 extern "C" void __ubsan_handle_type_mismatch_v1(void*, void*) __attribute__((weak));
 #endif
-static bool UBSanRuntimeLinked()
+static bool ChildExitsWithStatus1()
 {
-#if defined(__ELF__)
+#if defined(__has_feature)
+#if __has_feature(undefined_behavior_sanitizer) || (defined(__clang__) && __has_feature(address_sanitizer))
+    return true;
+#else
+    return false;
+#endif
+#elif defined(__ELF__)
     return &__ubsan_handle_type_mismatch_v1 != nullptr;
 #else
     return false;
@@ -1623,7 +1630,7 @@ BOOST_AUTO_TEST_CASE(genesis_unreadable_on_empty_chain)
         }, DataFile("child-stderr.log"));
     }
     KNOWN_FAILURE_EQUAL("MG-081", child.status, "exit 0",
-                        UBSanRuntimeLinked() ? std::string("exit 1") : strprintf("signal %d", SIGSEGV));
+                        ChildExitsWithStatus1() ? std::string("exit 1") : strprintf("signal %d", SIGSEGV));
 
     {
         LOCK(cs_main);
