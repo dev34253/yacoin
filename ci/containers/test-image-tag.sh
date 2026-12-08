@@ -19,9 +19,10 @@
 #     has one;
 #   - each job runs its image: the test, sanitizer, fuzz and coverage jobs
 #     debian.13, build-ubuntu-2204, build-low-difficulty and warnings
-#     ubuntu.22.04, the cross builds their own; exactly functional-tests and
-#     the three release builds publish their image, each logged in to the
-#     registry (registry-login 'true', packages: write);
+#     ubuntu.22.04, the cross builds their own (build-macos-arm64 the macos
+#     image); exactly functional-tests, build-ubuntu-2204, build-windows and
+#     build-macos publish their image, each logged in to the registry
+#     (registry-login 'true', packages: write);
 #   - the sanitizer jobs run their modes (unit-tests-asan, unit-tests-tsan,
 #     fuzz-corpus, functional-tests-asan), with ccache off; the warnings job
 #     runs its mode with ccache on; a job runs the no-wallet mode;
@@ -762,7 +763,7 @@ image_checks() {
                 unit-tests-asan=debian.13 unit-tests-tsan=debian.13 fuzz-corpus=debian.13 coverage-unit=debian.13 \
                 coverage-functional-1=debian.13 coverage-functional-2=debian.13 coverage-report=debian.13 \
                 build-ubuntu-2204=ubuntu.22.04 build-low-difficulty=ubuntu.22.04 warnings=ubuntu.22.04 \
-                build-windows=windows build-macos=macos; do
+                build-windows=windows build-macos=macos build-macos-arm64=macos; do
         job=${want%%=*} image=${want#*=}
         check "$job: runs the $image image" test "$(job_text_of "$1" "$job" | sed -n 's/^      IMAGE: *//p')" = "$image"
     done
@@ -942,6 +943,9 @@ plant "functional-tests: runs the debian.13 image" functional-tests "s/^      IM
 plant "warnings: runs the ubuntu.22.04 image" warnings "s/^      IMAGE: ubuntu\.22\.04$/      IMAGE: debian.13/"
 plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" functional-tests \
     "/^          publish: /d"
+plant "build-macos-arm64: runs the macos image" build-macos-arm64 "s/^      IMAGE: macos$/      IMAGE: windows/"
+plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" build-macos-arm64 \
+    "s|^          image: \${{ env\.IMAGE }}$|&\n          publish: \${{ $master_push }}|"
 plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" unit-tests \
     "s|^          image: \${{ env\.IMAGE }}$|&\n          publish: \${{ $master_push }}|"
 plant "functional-tests: publishes with registry-login 'true' and packages: write" functional-tests \
