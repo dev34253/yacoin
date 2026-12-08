@@ -19,7 +19,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include <boost/program_options/errors.hpp>
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(util_tests, BasicTestingSetup)
@@ -1170,7 +1169,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_empty, UtilDataDirSetup)
     }
 }
 
-static bool MentionsJustakey(const boost::program_options::invalid_config_file_syntax& e)
+static bool MentionsJustakey(const std::runtime_error& e)
 {
     return std::string(e.what()).find("'justakey'") != std::string::npos;
 }
@@ -1181,7 +1180,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_invalid_line, UtilDataDirSetup)
     WriteFile(conf, "a=1\njustakey\nb=2\n");
     TestArgsManager testArgs;
     BOOST_CHECK_EXCEPTION(testArgs.ReadConfigFile(conf.string()),
-                          boost::program_options::invalid_config_file_syntax, MentionsJustakey);
+                          std::runtime_error, MentionsJustakey);
     // Parsing stops at the bad line (yacoind aborts startup on the exception)
     BOOST_CHECK_EQUAL(testArgs.GetArg("-a", ""), "1");
     BOOST_CHECK(!testArgs.IsArgSet("-b"));
@@ -1189,7 +1188,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_invalid_line, UtilDataDirSetup)
     // A line with an empty name is rejected as well
     WriteFile(conf, "=v\n");
     TestArgsManager testArgs2;
-    BOOST_CHECK_THROW(testArgs2.ReadConfigFile(conf.string()), boost::program_options::error);
+    BOOST_CHECK_THROW(testArgs2.ReadConfigFile(conf.string()), std::runtime_error);
     BOOST_CHECK(testArgs2.GetMapArgs().empty());
 }
 
@@ -1226,6 +1225,8 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_sections, UtilDataDirSetup)
         // A name that ends with '.' gets no second one
         {"[sect.]\na=1\n", {{"-sect.a", "1"}}},
         {"[.]\na=1\n", {{"-.a", "1"}}},
+        // An empty name gives the prefix ".", as "[.]" does
+        {"[]\na=1\n", {{"-.a", "1"}}},
         // A header holds until the next one
         {"a=0\n[s1]\na=1\n[s2]\na=2\nb=3\n", {{"-a", "0"}, {"-s1.a", "1"}, {"-s2.a", "2"}, {"-s2.b", "3"}}},
         // Spaces inside the brackets are part of the name, spaces around them are not
@@ -1290,6 +1291,9 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_line_errors, UtilDataDirSetup)
         {"]\n", INVALID_LINE + "']'"},
         {"\xEF\xBB\xBF# c\na=1\n", INVALID_LINE + "'\xEF\xBB\xBF'"},
         {"\xEF\xBB\xBF[sect]\na=1\n", INVALID_LINE + "'\xEF\xBB\xBF[sect]'"},
+        // The line is quoted as written
+        {"x%prefix%y\n", INVALID_LINE + "'x%prefix%y'"},
+        {"x%invalid_line%\n", INVALID_LINE + "'x%invalid_line%'"},
     };
     for (const auto& c : cases) {
         BOOST_TEST_MESSAGE("config text: " + c.first);
