@@ -1193,6 +1193,123 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_invalid_line, UtilDataDirSetup)
     BOOST_CHECK(testArgs2.GetMapArgs().empty());
 }
 
+/** Writes body to conf and reads it into args; returns the message of the exception the read throws, or "" */
+static std::string ReadConfigText(TestArgsManager& args, const fs::path& conf, const std::string& body)
+{
+    WriteFile(conf, body);
+    try {
+        args.ReadConfigFile(conf.string());
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return "";
+}
+
+/** args holds exactly the given keys, each with the one given value */
+static void CheckConfigArgs(TestArgsManager& args, const std::map<std::string, std::string>& expected)
+{
+    for (const auto& kv : expected) {
+        BOOST_CHECK_MESSAGE(args.GetArg(kv.first, "unset") == kv.second, "key " + kv.first);
+        BOOST_CHECK_MESSAGE(args.GetArgs(kv.first) == std::vector<std::string>({kv.second}), "key " + kv.first);
+    }
+    BOOST_CHECK_EQUAL(args.GetMapArgs().size(), expected.size());
+    BOOST_CHECK_EQUAL(args.GetMapMultiArgs().size(), expected.size());
+}
+
+static const std::string INVALID_LINE = "the options configuration file contains an invalid line ";
+
+BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_sections, UtilDataDirSetup)
+{
+    const fs::path conf = pathTemp / "sections.conf";
+    const std::vector<std::pair<std::string, std::map<std::string, std::string>>> cases = {
+        {"[sect]\na=1\n", {{"-sect.a", "1"}}},
+        // A name that ends with '.' gets no second one
+        {"[sect.]\na=1\n", {{"-sect.a", "1"}}},
+        {"[.]\na=1\n", {{"-.a", "1"}}},
+        // A header holds until the next one
+        {"a=0\n[s1]\na=1\n[s2]\na=2\nb=3\n", {{"-a", "0"}, {"-s1.a", "1"}, {"-s2.a", "2"}, {"-s2.b", "3"}}},
+        // Spaces inside the brackets are part of the name, spaces around them are not
+        {"[ sect ]\na=1\n", {{"- sect .a", "1"}}},
+        {"  [sect]  \na=1\n", {{"-sect.a", "1"}}},
+        {"[sect] # c\na=1\n", {{"-sect.a", "1"}}},
+        {"[a=b]\nc=1\n", {{"-a=b.c", "1"}}},
+        // A line that does not end with ']' is no header
+        {"[sect]x=1\n", {{"-[sect]x", "1"}}},
+        {"[sect]\n=v\n", {{"-sect.", "v"}}},
+    };
+    for (const auto& c : cases) {
+        BOOST_TEST_MESSAGE("config text: " + c.first);
+        TestArgsManager testArgs;
+        BOOST_CHECK_EQUAL(ReadConfigText(testArgs, conf, c.first), "");
+        CheckConfigArgs(testArgs, c.second);
+    }
+
+    // A second file read into the same arguments starts outside any section
+    TestArgsManager testArgs;
+    BOOST_CHECK_EQUAL(ReadConfigText(testArgs, conf, "a=1\n[sect]\n"), "");
+    BOOST_CHECK_EQUAL(ReadConfigText(testArgs, conf, "b=2\n"), "");
+    CheckConfigArgs(testArgs, {{"-a", "1"}, {"-b", "2"}});
+}
+
+BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_line_forms, UtilDataDirSetup)
+{
+    const fs::path conf = pathTemp / "forms.conf";
+    const std::vector<std::pair<std::string, std::map<std::string, std::string>>> cases = {
+        {"a b=1\n", {{"-a b", "1"}}},
+        // Only space, tab, CR and LF are trimmed
+        {"a=1\f\nb\v=2\n", {{"-a", "1\f"}, {"-b\v", "2"}}},
+        // Lines end at LF only
+        {"a=1\r\rb=2\r\n", {{"-a", "1\r\rb=2"}}},
+        {"a=1\nb=2", {{"-a", "1"}, {"-b", "2"}}},
+        // Bytes before the first key are part of the key
+        {"\xEF\xBB\xBF" "a=1\nb=2\n", {{"-\xEF\xBB\xBF" "a", "1"}, {"-b", "2"}}},
+        {std::string("a=1\0x\n", 6), {{"-a", std::string("1\0x", 3)}}},
+    };
+    for (const auto& c : cases) {
+        BOOST_TEST_MESSAGE("config text: " + c.first);
+        TestArgsManager testArgs;
+        BOOST_CHECK_EQUAL(ReadConfigText(testArgs, conf, c.first), "");
+        CheckConfigArgs(testArgs, c.second);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_line_errors, UtilDataDirSetup)
+{
+    const fs::path conf = pathTemp / "errors.conf";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"=\n", "unrecognised option"},
+        {" =v\n", "unrecognised option"},
+        {"\t=v\n", "unrecognised option"},
+        {"=v\n", "unrecognised option"},
+        // The line is quoted without its comment and without the white space around it
+        {"a#=1\n", INVALID_LINE + "'a'"},
+        {"b # c\n", INVALID_LINE + "'b'"},
+        {"[sect\na=1\n", INVALID_LINE + "'[sect'"},
+        {"[se#ct]\na=1\n", INVALID_LINE + "'[se'"},
+        {"[\n", INVALID_LINE + "'['"},
+        {"]\n", INVALID_LINE + "']'"},
+        {"\xEF\xBB\xBF# c\na=1\n", INVALID_LINE + "'\xEF\xBB\xBF'"},
+        {"\xEF\xBB\xBF[sect]\na=1\n", INVALID_LINE + "'\xEF\xBB\xBF[sect]'"},
+    };
+    for (const auto& c : cases) {
+        BOOST_TEST_MESSAGE("config text: " + c.first);
+        TestArgsManager testArgs;
+        BOOST_CHECK_EQUAL(ReadConfigText(testArgs, conf, c.first), c.second);
+        CheckConfigArgs(testArgs, {});
+    }
+
+    // The lines before the bad one are read, none after it
+    const std::vector<std::pair<std::string, std::string>> bad_lines = {
+        {"b", INVALID_LINE + "'b'"},
+        {"=v", "unrecognised option"},
+    };
+    for (const auto& bad : bad_lines) {
+        TestArgsManager testArgs;
+        BOOST_CHECK_EQUAL(ReadConfigText(testArgs, conf, "a=1\n" + bad.first + "\nc=3\n"), bad.second);
+        CheckConfigArgs(testArgs, {{"-a", "1"}});
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_creates_default, UtilDataDirSetup)
 {
     // A missing default config file is generated and then read

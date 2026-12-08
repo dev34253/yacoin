@@ -146,6 +146,8 @@ class ConfArgsTest(BitcoinTestFramework):
             self.write_conf(node, 'bad.conf', extra=[line])
             node.assert_start_raises_init_error(['-conf=bad.conf'],
                 "Error reading configuration file: the options configuration file contains an invalid line '%s'" % line)
+        self.write_conf(node, 'bad.conf', extra=['=v'])
+        node.assert_start_raises_init_error(['-conf=bad.conf'], "Error reading configuration file: unrecognised option")
 
         self.log.info("Invalid argument combinations and removed options")
         for args, message in [
