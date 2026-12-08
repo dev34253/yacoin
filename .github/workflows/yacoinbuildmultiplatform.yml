@@ -592,11 +592,11 @@ jobs:
         # release-ccache-<image tag>-<commit>. A push to master saves each
         # entry whose key is missing, and prune-caches deletes the superseded
         # ones. The build jobs (build-ubuntu-2204, build-low-difficulty,
-        # build-windows, build-macos) start without a cache on a push to
-        # master, where their restores only look up the keys (lookup-only),
-        # and on a tag push, where the restores are skipped; other runs
-        # restore the depends entry by its key and the newest ccache entry by
-        # the key's prefix.
+        # build-windows, build-macos, build-macos-arm64) start without a
+        # cache on a push to master, where their restores only look up the
+        # keys (lookup-only), and on a tag push, where the restores are
+        # skipped; other runs restore the depends entry by its key and the
+        # newest ccache entry by the key's prefix.
         env:
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: |
@@ -847,6 +847,89 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         with:
           name: yacoin-cli-macos
+          path: ${{ github.workspace }}/release-root/bin/yacoin-cli
+          if-no-files-found: error
+  build-macos-arm64:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    env:
+      IMAGE: macos
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - name: image
+        id: image
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: ${{ env.IMAGE }}
+      - name: cache dir and keys
+        # Cache entries as in build-ubuntu-2204, of the kind release-arm64.
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          image_key=${IMAGE_TAG##*:}
+          echo "REL_CACHE=$RUNNER_TEMP/yacoin-cache" >> "$GITHUB_ENV"
+          echo "KEY_DEPENDS=release-arm64-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE_PREFIX=release-arm64-ccache-$image_key-" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE=release-arm64-ccache-$image_key-$GITHUB_SHA" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: depends
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: |
+            ${{ env.REL_CACHE }}/${{ env.IMAGE }}/depends-built
+            ${{ env.REL_CACHE }}/depends-sources
+          key: ${{ env.KEY_DEPENDS }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: ccache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: ${{ env.REL_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ env.KEY_CCACHE }}
+          restore-keys: ${{ env.KEY_CCACHE_PREFIX }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: build
+        # Below the job timeout. The build-arm64 mode: yacoind, yacoin-cli
+        # and test_bitcoin for aarch64-apple-darwin, without the GUI. Builds
+        # with the depends packages and the ccache restored above (the
+        # entrypoint keeps both in /cache/macos); on a push to master and on
+        # a tag push the cache starts empty.
+        timeout-minutes: 50
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          mkdir -p "$REL_CACHE"
+          docker run --rm --init --name macos-arm64-build -v "$GITHUB_WORKSPACE":/src -v "$REL_CACHE":/cache \
+            -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=250M \
+            -e BUILDVERSION="$GITHUB_RUN_NUMBER" "$IMAGE_TAG" build-arm64
+      - name: stop the container and make the cache readable for saving
+        if: always()
+        run: |
+          # A step timeout may kill docker run without stopping the container.
+          docker rm -f macos-arm64-build 2>/dev/null || true
+          if [ -d "$REL_CACHE" ]; then sudo chown -R "$(id -u):$(id -g)" "$REL_CACHE"; fi
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.depends.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ${{ env.REL_CACHE }}/${{ env.IMAGE }}/depends-built
+            ${{ env.REL_CACHE }}/depends-sources
+          key: ${{ steps.depends.outputs.cache-primary-key }}
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.ccache.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ env.REL_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: yacoind-macos-arm64
+          path: ${{ github.workspace }}/release-root/bin/yacoind
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: yacoin-cli-macos-arm64
           path: ${{ github.workspace }}/release-root/bin/yacoin-cli
           if-no-files-found: error
   warnings:
@@ -1251,7 +1334,7 @@ jobs:
     # newest (the highest cache id) per kind, image, type (depends or ccache)
     # and cache version and deletes the others. A group with more than one
     # cache version gets a warning. Builds nothing.
-    needs: [functional-tests, unit-tests, build-low-difficulty, build-ubuntu-2204, build-windows, build-macos, warnings]
+    needs: [functional-tests, unit-tests, build-low-difficulty, build-ubuntu-2204, build-windows, build-macos, build-macos-arm64, warnings]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     permissions:
@@ -1296,6 +1379,7 @@ jobs:
       - build-ubuntu-2204
       - build-windows
       - build-macos
+      - build-macos-arm64
       - warnings
       - coverage-unit
       - coverage-functional-1
