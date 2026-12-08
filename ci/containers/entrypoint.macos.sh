@@ -2,10 +2,15 @@
 # Entrypoint of the macOS yacoin-build image (cross-compiles with clang and lld).
 #
 # Usage (the YaCoin source tree is mounted at /src):
-#   docker run -v <yacoin>:/src [-v <cache>:/cache] [-e JOBS=n] IMAGE
+#   docker run -v <yacoin>:/src [-v <cache>:/cache] [-e JOBS=n] IMAGE [MODE]
 #
-# Release build of yacoind, yacoin-cli, yacoin-qt and test_bitcoin: depends,
-# configure, make, make install into /src/release-root.
+# Modes:
+#   build         release build for x86_64 (x86_64-apple-darwin15; default) of
+#                 yacoind, yacoin-cli, yacoin-qt and test_bitcoin: depends,
+#                 configure, make, make install into /src/release-root
+#   build-arm64   the same for arm64 (aarch64-apple-darwin) without the GUI
+#                 (depends with NO_QT=1, configure --without-gui): yacoind,
+#                 yacoin-cli and test_bitcoin
 # If a cache dir is mounted at /cache, depends packages, depends sources, the
 # macOS SDK file and ccache data are kept there between runs (only one
 # container should use the cache at a time).
@@ -15,8 +20,9 @@
 # the cache does not hold it (without a cache, on every run), checks its
 # SHA-256 before unpacking it, unpacks it to SDK_PATH and passes SDK_PATH to
 # depends. XCODE_VERSION and XCODE_BUILD_ID in depends/hosts/darwin.mk name
-# the same SDK. After the install it prints the version load command
-# (LC_BUILD_VERSION) of yacoind, yacoin-cli, yacoin-qt and test_bitcoin.
+# the same SDK. After the install it prints, for each program of the mode,
+# its file type (file, without the flags), its architectures (llvm-lipo
+# -archs) and its version load command (LC_BUILD_VERSION).
 #
 # Environment: JOBS (default 4), BUILDVERSION (passed through to the version
 # string). SRC_DIR and CACHE_DIR override /src and /cache.
@@ -25,8 +31,6 @@ set -euo pipefail
 SRC="${SRC_DIR:-/src}"
 CACHE="${CACHE_DIR:-/cache}"
 IMAGE="${YACOIN_BUILD_IMAGE:-macos}"
-HOST_TRIPLET=x86_64-apple-darwin15
-DEPENDS_PREFIX="$SRC/depends/$HOST_TRIPLET"
 JOBS="${JOBS:-4}"
 SDK_NAME=Xcode-15.0-15A240d-extracted-SDK-with-libcxx-headers
 SDK_FILE="$SDK_NAME.tar.gz"
@@ -34,7 +38,14 @@ SDK_URL="https://bitcoincore.org/depends-sources/sdks/$SDK_FILE"
 SDK_SHA256=c0c2e7bb92c1fee0c4e9f3a485e4530786732d6c6dd9e9f418c282aa6892f55d
 SDK_PATH=/opt/macos-sdk
 
-[[ $# -eq 0 ]] || { echo "this image takes no arguments" >&2; exit 2; }
+[[ $# -le 1 ]] || { echo "this image takes one mode at most" >&2; exit 2; }
+MODE="${1:-build}"
+case "$MODE" in
+    build) HOST_TRIPLET=x86_64-apple-darwin15 depends_mode=() configure_mode=() programs=(yacoind yacoin-cli yacoin-qt test_bitcoin) ;;
+    build-arm64) HOST_TRIPLET=aarch64-apple-darwin depends_mode=(NO_QT=1) configure_mode=(--without-gui) programs=(yacoind yacoin-cli test_bitcoin) ;;
+    *) echo "unknown mode '$MODE' (build, build-arm64)" >&2; exit 2 ;;
+esac
+DEPENDS_PREFIX="$SRC/depends/$HOST_TRIPLET"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "error: JOBS must be a positive integer" >&2; exit 1; }
 
 echo "== Building yacoin for macOS in $SRC with $JOBS jobs =="
@@ -55,7 +66,7 @@ for tool in clang ld64.lld; do
 done
 dpkg-query -W -f='${Package} ${Version}\n' clang-18 lld-18 llvm-18
 
-depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
+depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET" ${depends_mode[@]+"${depends_mode[@]}"})
 if [[ -d "$CACHE" ]]; then
     echo "== Using cache in $CACHE/$IMAGE =="
     mkdir -p "$CACHE/$IMAGE/depends-built" "$CACHE/depends-sources" "$CACHE/$IMAGE/ccache"
@@ -121,16 +132,22 @@ echo "== Building yacoin for macOS =="
 ./autogen.sh
 # Exported so that configure re-runs started by make also find the depends.
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
-./configure --prefix=/
+./configure --prefix=/ ${configure_mode[@]+"${configure_mode[@]}"}
 make -j"$JOBS"
 make install DESTDIR="$SRC/release-root"
 
-# Of each binary's LC_BUILD_VERSION load command: its platform, minimum macOS
-# version and SDK version.
-echo "== Version load commands =="
-for bin in yacoind yacoin-cli yacoin-qt test_bitcoin; do
+# Of each program: its file type without the flags, its architectures, and
+# of its LC_BUILD_VERSION load command its platform, minimum macOS version and
+# SDK version.
+echo "== Architectures and version load commands =="
+for bin in "${programs[@]}"; do
+    path="$SRC/release-root/bin/$bin"
     echo "$bin:"
-    llvm-otool -l "$SRC/release-root/bin/$bin" |
+    desc=$(file -b "$path")
+    archs=$(llvm-lipo -archs "$path")
+    echo "  file: ${desc%%, flags:*}"
+    echo "  archs: ${archs% }"
+    llvm-otool -l "$path" |
         awk '$1 == "cmd" { show = ($2 == "LC_BUILD_VERSION") }
              show && ($1 == "cmd" || $1 == "platform" || $1 == "minos" || $1 == "sdk")'
 done

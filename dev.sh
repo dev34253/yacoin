@@ -102,7 +102,9 @@ Usage: ./dev.sh <command> [args]
   container [options] [image] [mode]
                           Build a CI image from ci/containers/ and run a mode
                           in it on this checkout (default: ubuntu.22.04 build;
-                          options, e.g. --cpus N: ci/containers/run.sh --help)
+                          options, e.g. --cpus N: ci/containers/run.sh --help;
+                          "container macos build-arm64": the arm64 macOS
+                          daemon build)
 
 Variants: dev (mainnet consensus, no GUI, -O1 -g),
           release (default optimisation),
