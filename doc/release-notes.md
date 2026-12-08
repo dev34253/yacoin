@@ -138,5 +138,6 @@ Unreleased
   depends (`--disable-ccache` turns it off). A build directory configured against a depends prefix of an earlier
   version names depends' own ccache in `CC` and `CXX`; run `configure` there again. The build images install
   their distribution's ccache, and `./dev.sh` needs ccache on `PATH`.
-- YACoin no longer needs the Boost.Program_options library: depends no longer builds it and configure no longer looks
-  for it.
+- YACoin no longer needs the Boost.Program_options library: depends no longer builds it, and `configure` no longer
+  looks for it, no longer has the `--with-boost-program-options` option and ignores it when it is given (it warns
+  about it only with `--enable-option-checking`).
