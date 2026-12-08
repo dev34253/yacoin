@@ -82,11 +82,13 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container build-low-difficulty      # low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
 ./dev.sh container build                     # release build, as the CI release jobs (see below)
 ./dev.sh container windows                   # Windows release build; macos for macOS
+./dev.sh container macos build-arm64         # yacoind and yacoin-cli for arm64 macOS, without the GUI
 ```
 
 Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image: `build` (default), `build-low-difficulty`,
 `unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit`,
-`cov-functional` and `warnings`; `windows` and `macos` only build.
+`cov-functional` and `warnings`; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
+`build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
   in `build/docker-<image>/depends/`. Unit test logs are in `build/docker-<image>/unit-tests/unit-test-logs/`, functional test data in
@@ -262,11 +264,11 @@ the same paths. To clear the cache, remove the directory; the next
   again. The host builds of
   `dev.sh` do not use `depends/<host>/`, `depends/built/`, `depends/sources/`,
   `depends/work/` or `.devbuild/ccache/` in the checkout. The release modes of
-  `./dev.sh container` (`build`, `build-low-difficulty`, `windows`, `macos`)
-  install their dependencies into `depends/<host>/`, and all container modes
-  use `depends/work/`; with `--no-cache` they also use `depends/sources/`,
-  and the release modes `depends/built/`. Remove these only when no container
-  build needs them.
+  `./dev.sh container` (`build`, `build-low-difficulty`, `windows`, `macos`,
+  `macos build-arm64`) install their dependencies into `depends/<host>/`,
+  and all container modes use `depends/work/`; with `--no-cache` they also
+  use `depends/sources/`, and the release modes `depends/built/`. Remove
+  these only when no container build needs them.
 - `./dev.sh container` keeps its caches in `container/<key>/` of this cache
   (see [Building in the CI containers](#building-in-the-ci-containers)); the
   host builds do not use them.

@@ -159,3 +159,15 @@ make install DESTDIR=`pwd`/release-root
 ```
 
 After building, the executables are in release-root/bin directory
+
+For arm64 macOS (Apple silicon) build `yacoind` and `yacoin-cli` without the GUI, in a separate clone of the source code (the
+build configures the tree in place): depends with `NO_QT=1`, and `configure` with `--without-gui`
+```
+make -C depends -j 4 HOST=aarch64-apple-darwin NO_QT=1
+./autogen.sh
+CONFIG_SITE=$PWD/depends/aarch64-apple-darwin/share/config.site ./configure --prefix=/ --without-gui
+make -j 4
+make install DESTDIR=`pwd`/release-root
+```
+This makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 in release-root/bin; `./dev.sh container macos build-arm64`
+runs these steps in the CI image.

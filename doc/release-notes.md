@@ -76,6 +76,9 @@ Unreleased
   only with `--enable-option-checking`); `src/compat/glibc_compat.cpp`, which only that option compiled, is deleted.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.
 - The macOS binaries are built on Ubuntu 24.04 with clang 18.1.3 and lld 18.1.3, against the macOS 14.0 SDK of Xcode 15.0.
+- depends builds its packages for arm64 macOS without the GUI packages (`make -C depends HOST=aarch64-apple-darwin NO_QT=1`),
+  and `./dev.sh container macos build-arm64` builds `yacoind` and `yacoin-cli` for arm64 macOS against them, without the
+  GUI; CI builds them on every pull request and uploads them.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
   build machine and the libc++ headers of the SDK (see `doc/cross-compilation-with-depends-system.md`).
 - The macOS SDK file is made with `contrib/macdeploy/gen-sdk` from Xcode 15.0 (see `depends/README.md`).

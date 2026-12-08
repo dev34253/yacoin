@@ -8,7 +8,7 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | File | What it is |
 |---|---|
 | `Dockerfile.<image>` | One image each: `ubuntu.22.04`, `windows`, `macos` |
-| `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, and the Windows and macOS release builds |
+| `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, the Windows release build, and the macOS release builds for x86_64 and arm64 |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, and of `all-jobs-passed.sh` |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
@@ -19,6 +19,7 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 ```bash
 ./dev.sh container unit-tests                  # ubuntu.22.04 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
+ci/containers/run.sh macos build-arm64          # yacoind and yacoin-cli for arm64 macOS
 ci/containers/check.sh                          # all images: lint, tag, static, depends, devsh, build, smoke, ccache
 ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
 ci/containers/image-tag.sh ubuntu.22.04         # the tag CI runs the ubuntu.22.04 image under
@@ -151,10 +152,16 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
 
 ## Windows and macOS images, cache
 
-The cross images (`Dockerfile.windows`, `Dockerfile.macos`) do one thing, the
-release build (depends, configure, make, `make install` into
-`/src/release-root`), and take no mode argument. Like the Ubuntu 22.04 image, they
-keep built depends packages, depends source tarballs and ccache data in
+The cross images (`Dockerfile.windows`, `Dockerfile.macos`) do the release
+build (depends, configure, make, `make install` into `/src/release-root`).
+The Windows image takes no mode argument. The macOS image has two modes:
+`build` (the default, run without an argument) for x86_64
+(`x86_64-apple-darwin15`) with the GUI, and `build-arm64` for arm64
+(`aarch64-apple-darwin`) without the GUI (depends with `NO_QT=1`, configure
+with `--without-gui`), which makes `yacoind`, `yacoin-cli` and
+`test_bitcoin`; an unknown mode is refused with exit status 2. Like the
+Ubuntu 22.04 image, they keep built depends packages, depends source
+tarballs and ccache data in
 `/cache` if a directory is mounted there (under `/cache/windows` or
 `/cache/macos`), print ccache's counters at the end of every run, and stop
 at the first failing step. The macOS image also keeps its SDK file there (see
@@ -176,13 +183,16 @@ The binaries are built against the macOS 14.0 SDK of Xcode 15.0 (build 15A240d; 
 The macOS entrypoint takes `Xcode-15.0-15A240d-extracted-SDK-with-libcxx-headers.tar.gz` from the depends cache, or downloads it
 from `https://bitcoincore.org/depends-sources/sdks/` when the cache does not hold it, and checks its SHA-256
 (`c0c2e7bb92c1fee0c4e9f3a485e4530786732d6c6dd9e9f418c282aa6892f55d`) before unpacking it. With a cache mounted, the file is kept
-in `/cache/depends-sources/sdks/<SHA-256>/`, inside the depends entry the CI job saves; without one, every run downloads it. The
+in `/cache/depends-sources/sdks/<SHA-256>/`, inside the depends entry each macOS CI job saves; without one, every run downloads it. The
 entrypoint unpacks it to `/opt/macos-sdk` (`SDK_PATH`). How the SDK file is made from Xcode is in `depends/README.md` (macOS
-SDK). After the install the entrypoint prints the version load command (`LC_BUILD_VERSION`: platform, `minos`, `sdk`) of
-`yacoind`, `yacoin-cli`, `yacoin-qt` and `test_bitcoin`.
+SDK). After the install the entrypoint prints, for each program of the mode, its file type (`file`, without the flags), its
+architectures (`llvm-lipo -archs`) and its version load command (`LC_BUILD_VERSION`: platform, `minos`, `sdk`).
 
-The macOS build makes `yacoind`, `yacoin-cli`, `yacoin-qt` and `test_bitcoin`; depends builds Qt with clang 18 against the
-SDK. CI uploads `yacoind-macos`, `yacoin-qt-macos` and `yacoin-cli-macos`.
+The `build` mode makes `yacoind`, `yacoin-cli`, `yacoin-qt` and `test_bitcoin` for x86_64; depends builds Qt with clang 18
+against the SDK. CI's `build-macos` job uploads `yacoind-macos`, `yacoin-qt-macos` and `yacoin-cli-macos`. The `build-arm64`
+mode makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 (`aarch64-apple-darwin`), against depends built with
+`NO_QT=1` and configured with `--without-gui`; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64` and
+`yacoin-cli-macos-arm64`.
 
 ## Lint
 
@@ -235,8 +245,8 @@ How a job gets its image:
    (the scripts, this README) do not.
 2. The job asks the GitHub Container Registry whether the tag exists (`registry-state.sh` in the action: the registry API, so "missing"
    and "error" are told apart) and pulls it if so. The release job of each image (`build-ubuntu-2204`, `build-windows`,
-   `build-macos`) logs in first with the job's token (`packages: write`); the other jobs ask anonymously, which needs
-   the package to be public.
+   `build-macos`) logs in first with the job's token (`packages: write`); the other jobs, `build-macos-arm64` among them,
+   ask anonymously, which needs the package to be public.
 3. If the tag is missing, the job builds the image with `docker buildx`. The layer cache is the tag `<image>-buildcache` in the same
    registry repository (`ghcr.io/<owner>/yacoin-build:<image>-buildcache`, `mode=max`); every build reads it, and a failed read (no cache
    yet, or an anonymous read of a private package) only means a build without cache. A pull request that changes an image therefore
@@ -286,11 +296,12 @@ locations of every class above its value or without one, and the tables go to th
 value in `contrib/devtools/warning-counts.json`, or with no value there, fails the job; a class with fewer gets a note, and the pull request
 that lowers a count lowers its value in the same change. A value rises only in a pull request of its own for a toolchain change (a compiler
 or library version, or the warning flags) that adds locations without a code change, with the old and the new count of each class in its
-description. `test-image-tag.sh` checks that the job runs its mode with ccache on and its caches (below), and that the workflow has 17 jobs.
+description. `test-image-tag.sh` checks that the job runs its mode with ccache on and its caches (below), and that the workflow has 18 jobs.
 
 The jobs also keep the depends packages, depends sources and ccache in the GitHub Actions cache: a ccache entry per job kind and image, and
 a depends entry per depends kind and image (the low-difficulty job shares the 22.04 release job's); the kinds are `release`,
-`functional-tests` and, with a ccache entry only, `low-difficulty`, `unit-tests` and `warnings`. The depends entry holds the depends packages and
+`release-arm64` (`build-macos-arm64`, the macOS image's `build-arm64` mode), `functional-tests` and, with a ccache entry only,
+`low-difficulty`, `unit-tests` and `warnings`. The depends entry holds the depends packages and
 sources, keyed `<kind>-depends-<image>-<tag hash>-<depends hash>` (the content hash in the image tag and a hash of the depends definitions,
 `depends/packages/*.mk`, `patches/`, `Makefile`, `funcs.mk`, `hosts/*.mk` and `builders/*.mk`), and is restored by that exact key only.
 The ccache entry is keyed `<kind>-ccache-<image>-<tag hash>-<commit>`; a restoring run takes the newest entry of its kind and image tag. The
@@ -299,7 +310,7 @@ ccache is limited to 250 MB in the build jobs, to 1 GB in `unit-tests` (both its
 `build-low-difficulty` uses the `release` depends entry of `ubuntu.22.04` (the same packages) and a ccache entry of its own.
 Only pushes to `master` save the entries, each one whose key is missing; after the saving jobs, `prune-caches` keeps the newest entry
 per kind, image, entry type and cache version and deletes the others. On a push to `master` the build jobs (`build-ubuntu-2204`,
-`build-low-difficulty`, `build-windows`, `build-macos`) only look up their keys (`lookup-only`) and
+`build-low-difficulty`, `build-windows`, `build-macos`, `build-macos-arm64`) only look up their keys (`lookup-only`) and
 build without a restored cache; they save the entries pull request runs restore. On a tag push they start without a cache. The other
 jobs with a cache step restore on every run. The coverage jobs (`coverage-unit`, `coverage-functional-1`, `coverage-functional-2`) and
 the sanitizer jobs (`unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`), every leg included, restore the
