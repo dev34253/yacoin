@@ -400,10 +400,15 @@ runs only in the Debian 13 image (its gcc 14 is the setup it is verified
 with); `run.sh` starts it with ccache off (`CCACHE_DISABLE=1`), as CI does.
 
 gcc 14's ThreadSanitizer runtime stops at start under the address
-randomisation of current kernels, so the suites run under `setarch -R`, which
-Docker's default seccomp filter refuses: `run.sh` starts this mode with
+randomisation of current kernels, so configure, whose test programs are
+linked with it, and the suites run under `setarch -R`, which Docker's default
+seccomp filter refuses: `run.sh` starts this mode with
 `--security-opt seccomp=unconfined`, and the mode stops before the build with
-a message when it cannot turn the randomisation off.
+a message when it cannot turn the randomisation off. After configure, the
+mode stops with a message naming the `config.log` and the check, or the
+missing `config.log`, unless the build and its two sub-configures answered as
+a native build does (not cross compiling, not big-endian, a working native
+compiler for `src/secp256k1` when it checks for one).
 
 `test/sanitizer_suppressions/tsan` holds the ThreadSanitizer suppressions.
 Each entry names a library or one of its functions, never a test or a suite,

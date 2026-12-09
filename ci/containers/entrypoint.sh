@@ -41,10 +41,15 @@
 #                     left out, with each choice. Debian 13 image only
 #   unit-tests-tsan   unit-tests under ThreadSanitizer, with the suppressions
 #                     of test/sanitizer_suppressions/tsan; any report fails
-#                     its suite. The suites run with address randomisation
-#                     off (setarch -R), which needs the container started
-#                     with --security-opt seccomp=unconfined (run.sh and the
-#                     CI job do); Debian 13 image only
+#                     its suite. configure and the suites run with address
+#                     randomisation off (setarch -R), which needs the
+#                     container started with --security-opt
+#                     seccomp=unconfined (run.sh and the CI job do); the mode
+#                     stops after configure when the config.log of the build
+#                     or of a sub-configure (src/secp256k1, src/univalue)
+#                     does not hold a native build's answers on cross
+#                     compiling, byte order or the native compiler. Debian 13
+#                     image only
 #   fuzz-corpus       build the libFuzzer binary src/test/fuzz/fuzz with clang
 #                     (--enable-fuzz) under AddressSanitizer, LeakSanitizer
 #                     and UBSan, then run every input of the corpus in
@@ -112,6 +117,38 @@ HOST_TRIPLET=x86_64-pc-linux-gnu
 BENCH_TIME=0.01
 
 die() { echo "error: $*" >&2; exit 1; }
+
+# check_configure_answers <build dir>: stops the mode unless the config.log
+# of the build and of its two sub-configures hold the answers of a native
+# build: not cross compiling, not big-endian, and a working native compiler
+# for src/secp256k1 (when it checks for one). Each answer is the first
+# "configure:<n>: result: " line after the check's "configure:<n>: checking"
+# line. configure's test programs are linked with the build's sanitizer; when
+# they fail to start, configure's answers can differ from run to run.
+check_configure_answers() {
+    local dir="$1" log check want required got
+    while IFS='|' read -r log check want required; do
+        [[ -f "$dir/$log" ]] || die "${dir#"$SRC/"}/$log is missing"
+        got=$(awk -v check="$check" '
+            !found && /^configure:[0-9]+: checking / {
+                line = $0; sub(/^configure:[0-9]+: checking /, "", line)
+                if (index(line, check) == 1) found = 1
+                next
+            }
+            found && /^configure:[0-9]+: result: / { sub(/^configure:[0-9]+: result: /, ""); print; exit }' "$dir/$log")
+        [[ -n "$got" || "$required" == required ]] || continue
+        [[ "$got" == "$want" ]] ||
+            die "configure answered '$check' with '${got:-none}' in ${dir#"$SRC/"}/$log (want '$want')"
+    done <<'EOF'
+config.log|whether we are cross compiling|no|required
+config.log|whether byte ordering is bigendian|no|required
+src/secp256k1/config.log|whether we are cross compiling|no|required
+src/secp256k1/config.log|native compiler|ok|optional
+src/secp256k1/config.log|whether byte ordering is bigendian|no|required
+src/univalue/config.log|whether we are cross compiling|no|required
+EOF
+    echo "== configure answers: ok =="
+}
 
 # CPUs available to this container: nproc, limited by a cgroup v2 CPU quota
 # (docker run --cpus), which nproc doesn't see.
@@ -223,19 +260,23 @@ if [[ -n "${FTEST_SHARD:-}" ]]; then
 fi
 # ThreadSanitizer fails every run when its suppression file can't be read.
 tsan_suppressions="$SRC/test/sanitizer_suppressions/tsan"
+# The command prefix that turns address randomisation off (unit-tests-tsan).
+aslr_off=()
 if [[ "$MODE" == unit-tests-tsan ]]; then
     # The mode, its runtime options and the tests are verified with this
     # image's compiler (gcc 14) only.
     [[ "$IMAGE" == debian.13 ]] || die "unit-tests-tsan runs only in the Debian 13 image (this is $IMAGE)"
     [[ -f "$tsan_suppressions" ]] || die "this YaCoin tree has no test/sanitizer_suppressions/tsan"
     # gcc 14's ThreadSanitizer runtime stops at start under the address
-    # randomisation of current kernels, so the suites run with it turned off
-    # for their processes. Docker's default
+    # randomisation of current kernels, so configure (whose test programs
+    # are linked with it) and the suites run with it turned off for their
+    # processes. Docker's default
     # seccomp filter refuses that. The personality is read back, since an
     # older setarch (util-linux 2.27) ignores the refusal.
     personality=$(setarch "$(uname -m)" -R cat /proc/self/personality 2>/dev/null) || personality=""
     [[ "$personality" =~ ^[0-9a-f]+$ ]] && (( (16#$personality & 16#0040000) != 0 )) ||
         die "unit-tests-tsan cannot turn address randomisation off (setarch -R); start the container with --security-opt seccomp=unconfined"
+    aslr_off=(setarch "$(uname -m)" -R)
 fi
 # The fuzz binary is built with this image's clang 19 (its libFuzzer and
 # sanitizer runtimes; llvm-symbolizer for the stack traces).
@@ -417,7 +458,10 @@ else
         cov-unit|cov-functional) flags+=(--enable-lcov "CXXFLAGS=-O0 -g" "CFLAGS=-O0 -g") ;;
         warnings) flags+=("CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
     esac
-    (cd "$builddir" && "$SRC/configure" "${flags[@]}")
+    # ${aslr_off[@]+...}: an empty array is "unbound" under set -u in
+    # bash < 4.4.
+    (cd "$builddir" && ${aslr_off[@]+"${aslr_off[@]}"} "$SRC/configure" "${flags[@]}")
+    [[ "$MODE" != unit-tests-tsan ]] || check_configure_answers "$builddir"
     export TMPDIR="$builddir/test/tmp"; mkdir -p "$TMPDIR"
     case "$MODE" in
         unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan)
@@ -443,7 +487,7 @@ else
                 # (the process goes on and exits with a failure status at
                 # the end), and lock-order reports show both stacks.
                 export TSAN_OPTIONS="suppressions=$tsan_suppressions:halt_on_error=0:second_deadlock_stack=1"
-                runner=(setarch "$(uname -m)" -R)
+                runner=("${aslr_off[@]}")
             fi
             # ${runner[@]+...}: an empty array is "unbound" under set -u in
             # bash < 4.4.
