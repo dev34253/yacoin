@@ -1,0 +1,59 @@
+# debian:trixie (Debian 13) as pulled on 2026-12-07. Pinned by digest so the
+# base cannot change without a change here.
+FROM debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+
+ENV DEBIAN_FRONTEND=noninteractive
+# Used by entrypoint.sh to keep caches and build dirs separate per image.
+ENV YACOIN_BUILD_IMAGE=debian.13
+
+# The apt packages come from the Debian snapshot of 2026-12-01, so a rebuild
+# installs the same versions. The base image's deb822 sources file is
+# replaced by one-line sources. The snapshot's Release files of
+# trixie-updates and trixie-security are past their Valid-Until date. The
+# packages: the build tools with the distribution's gcc and g++ (14) and
+# gcc-multilib, clang 19 with libFuzzer and the sanitizer runtimes and LLVM 19
+# (llvm-symbolizer) for the fuzz-corpus mode, and the Perl modules lcov needs.
+RUN snapshot=20261201T000000Z && \
+    rm -f /etc/apt/sources.list.d/debian.sources && \
+    printf '%s\n' \
+        "deb http://snapshot.debian.org/archive/debian/$snapshot trixie main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/$snapshot trixie-updates main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/$snapshot trixie-security main" \
+        > /etc/apt/sources.list && \
+    apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends build-essential libtool \
+        autotools-dev automake pkg-config bsdextrautils bzip2 xz-utils \
+        curl git ca-certificates python3 ccache gcc-multilib \
+        clang-19 libclang-rt-19-dev llvm-19 \
+        libcapture-tiny-perl libdatetime-perl libdevel-stacktrace-perl libjson-xs-perl \
+        libtimedate-perl && \
+    rm -rf /var/lib/apt/lists/*
+
+# lcov 2.6 for the coverage modes (Debian 13 ships 2.3.1; the coverage
+# targets need 2.6 or newer, see configure.ac), the Perl modules above are its
+# dependencies. From the release tarball, checked against its SHA-256 (the
+# digest GitHub lists for the release asset). "make install" copies the Perl
+# scripts, the library and the man pages that come prebuilt in the tarball:
+# "-o doc" keeps make from rebuilding the man pages (that needs Sphinx), and
+# LCOV_NO_XS leaves out the optional C++ extension, so nothing is compiled.
+RUN cd /tmp && \
+    curl -fsSLO https://github.com/linux-test-project/lcov/releases/download/v2.6/lcov-2.6.tar.gz && \
+    echo "67a45db99b8ef0260c3fac9a2e3749fd8fa350a15e235dd3c29b356d97755c75  lcov-2.6.tar.gz" | sha256sum -c && \
+    tar xzf lcov-2.6.tar.gz && \
+    make -C lcov-2.6 -o doc LCOV_NO_XS=1 install PREFIX=/usr/local && \
+    rm -rf lcov-2.6 lcov-2.6.tar.gz
+
+# The versions of the tools the modes use.
+RUN gcc --version && g++ --version && clang++-19 --version && \
+    /usr/lib/llvm-19/bin/llvm-symbolizer --version && \
+    lcov --version && python3 --version && ccache --version
+
+COPY entrypoint.sh /entrypoint.sh
+
+RUN chmod +x /entrypoint.sh
+
+RUN mkdir -p /src
+
+WORKDIR "/src"
+
+ENTRYPOINT ["/entrypoint.sh"]

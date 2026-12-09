@@ -37,8 +37,8 @@ images.
 ### In the CI images (needs only Docker)
 
 `./dev.sh container` builds an image from [`ci/containers/`](ci/containers/) and runs one of its modes on this checkout. The images are
-`ubuntu.22.04` (default), `windows` and `macos`; the `macos` image builds for x86_64 by default and, with the mode
-`build-arm64`, `yacoind` and `yacoin-cli` for arm64 without the GUI.
+`debian.13` (the test modes, by default), `ubuntu.22.04` (the release builds and `warnings`, by default for them), `windows` and `macos`;
+the `macos` image builds for x86_64 by default and, with the mode `build-arm64`, `yacoind` and `yacoin-cli` for arm64 without the GUI.
 
 ```sh
 ./dev.sh container unit-tests                # build test_bitcoin and run all unit test suites
