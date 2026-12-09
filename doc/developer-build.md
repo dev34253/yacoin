@@ -69,9 +69,9 @@ use the CI build images. They need only Docker; `./dev.sh container` builds the 
 the first time) and runs one mode of it with this checkout mounted:
 
 ```sh
-./dev.sh container unit-tests                # ubuntu.22.04 image: test_bitcoin, all suites in parallel, then bench_yacoin once (short)
+./dev.sh container unit-tests                # debian.13 image: test_bitcoin, all suites in parallel, then bench_yacoin once (short)
 ./dev.sh container no-wallet                 # the build without the wallet: its unit tests, bench_yacoin, feature_help.py and rpc_help.py
-./dev.sh container functional-tests          # ubuntu.22.04 image: mainnet build, the functional tests on regtest, 4 in parallel
+./dev.sh container functional-tests          # debian.13 image: mainnet build, the functional tests on regtest, 4 in parallel
 ./dev.sh container unit-tests-asan           # all unit test suites under ASan/LSan/UBSan (see AddressSanitizer below)
 ./dev.sh container unit-tests-tsan           # all unit test suites under ThreadSanitizer (see ThreadSanitizer below)
 ./dev.sh container fuzz-corpus               # the fuzz binary (clang), every input of the fuzz corpus once (doc/fuzzing.md)
@@ -79,14 +79,18 @@ the first time) and runs one mode of it with this checkout mounted:
 SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit-tests-asan: UBSan only (address: ASan and LSan only)
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
 ./dev.sh container warnings                  # ubuntu.22.04 image: build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json
-./dev.sh container build-low-difficulty      # low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
-./dev.sh container build                     # release build, as the CI release jobs (see below)
+./dev.sh container build-low-difficulty      # ubuntu.22.04 image: low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
+./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
 ./dev.sh container windows                   # Windows release build; macos for macOS
 ```
 
-Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image: `build` (default), `build-low-difficulty`,
-`unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit`,
-`cov-functional` and `warnings`; `windows` and `macos` only build.
+Images: `debian.13`, `ubuntu.22.04`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19): `unit-tests`,
+`no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit` and
+`cov-functional`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default), `build-low-difficulty`, `unit-tests`, `no-wallet`,
+`functional-tests`, `cov-unit`, `cov-functional` and `warnings`; `windows` and `macos` only build. Without an image, `build`,
+`build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, every other mode in `debian.13`. The release programs
+are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the Debian 13 image refuses `build` and
+`build-low-difficulty`.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
   in `build/docker-<image>/depends/`. Unit test logs are in `build/docker-<image>/unit-tests/unit-test-logs/`, functional test data in
@@ -134,10 +138,10 @@ Images: `ubuntu.22.04` (default), `windows`, `macos`. Modes of the Ubuntu image:
   `FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan`, not exported: `make cov-functional` reads it from the environment
   too. `./dev.sh cov` always runs every script.
 - Options of `ci/containers/run.sh` (`--help`) go before the image, for example `./dev.sh container --no-cache unit-tests`,
-  `--cpus 4` (a CPU limit for the container, as on a CI runner; in the Ubuntu 22.04 image the default `JOBS` follows it) or `--src <dir>` for another tree.
+  `--cpus 4` (a CPU limit for the container, as on a CI runner; in the Linux images the default `JOBS` follows it) or `--src <dir>` for another tree.
 - CI runs these images, built from `ci/containers/`, under tags that name the files they were built from:
   `ci/containers/image-tag.sh <image>` prints the tag (`ghcr.io/dev34253/yacoin-build:<image>-<hash>`). Images built on `master` are
-  published under it, so `docker pull "$(ci/containers/image-tag.sh ubuntu.22.04)"` gets the image CI uses for this checkout once
+  published under it, so `docker pull "$(ci/containers/image-tag.sh debian.13)"` gets the image CI uses for this checkout once
   `master` has it; `./dev.sh container` builds it locally instead.
 - `ci/containers/README.md` describes the images, how CI builds and publishes them, the image checks (`check.sh`) and the comparison
   with the images CI uses (`parity.sh`).
@@ -332,7 +336,7 @@ listed case that is not a test case of `test_bitcoin` fails the run before any
 suite runs.
 
 CI runs the same sanitizers, runtime options and left-out list in the
-`unit-tests-asan` job (the `unit-tests-asan` mode of the Ubuntu 22.04 image;
+`unit-tests-asan` job (the `unit-tests-asan` mode of the Debian 13 image;
 the other images refuse it), like the other jobs on every pull request commit
 and every push to `master`. The mode compiles with `-g1` instead of `-g`:
 `-g1` keeps symbolized stack traces with file and line; the generated code is
@@ -344,7 +348,7 @@ only and running every suite; both legs read the same left-out lists.
 `./dev.sh container unit-tests-asan` runs the mode locally with
 both sanitizers in one build, `SANITIZE=address` or `SANITIZE=undefined` in
 front runs one leg; ccache is off (`CCACHE_DISABLE=1`), as in CI. Its logs are
-in `build/docker-ubuntu.22.04/unit-tests-asan/unit-test-logs/`.
+in `build/docker-debian.13/unit-tests-asan/unit-test-logs/`.
 
 The functional tests run under the same sanitizers in the
 `functional-tests-asan` job; `./dev.sh container functional-tests-asan` runs
@@ -366,7 +370,7 @@ script runs directly) writes its reports to
 script with a report fails, whatever its own outcome, and the runner prints
 the report with it; the mode prints every report file at the end and fails if
 there is one. The files are in
-`build/docker-ubuntu.22.04/functional-tests-asan/sanitizer-logs/`, the data of
+`build/docker-debian.13/functional-tests-asan/sanitizer-logs/`, the data of
 failed scripts in the mode's `test/tmp/`. In CI the job runs as two legs,
 each building the same binaries (with `-g1`, as `unit-tests-asan`) and
 running one shard of the scripts (`FTEST_SHARD=1/2` and `2/2`, below);
@@ -384,24 +388,20 @@ that is not a test script of the runner fails the run.
 ### ThreadSanitizer
 
 `./dev.sh container unit-tests-tsan` builds `test_bitcoin` in
-`build/docker-ubuntu.22.04/unit-tests-tsan/` with `-O1 -g -fsanitize=thread
+`build/docker-debian.13/unit-tests-tsan/` with `-O1 -g -fsanitize=thread
 -fno-omit-frame-pointer` (mainnet consensus) and runs every suite like
 `unit-tests`, with
 `TSAN_OPTIONS=suppressions=<checkout>/test/sanitizer_suppressions/tsan:halt_on_error=0:second_deadlock_stack=1`:
 every report of a run is printed, the process goes on and ends with a failure
 status, so the suite fails. Logs are in the mode's `unit-test-logs/`. The mode
-runs only in the Ubuntu 22.04 image (its gcc 11 is the setup it is verified
+runs only in the Debian 13 image (its gcc 14 is the setup it is verified
 with); `run.sh` starts it with ccache off (`CCACHE_DISABLE=1`), as CI does.
 
-gcc 11's ThreadSanitizer runtime stops at start ("unexpected memory mapping")
-under the address randomisation of current kernels, so the suites run under
-`setarch -R`, which Docker's default seccomp filter refuses: `run.sh` starts
-this mode with `--security-opt seccomp=unconfined`, and the mode stops before
-the build with a message when it cannot turn the randomisation off. The same
-runtime does not see `std::condition_variable` waits on the steady clock
-(`wait_for`, which calls `pthread_cond_clockwait`), so it reports races on
-data such a wait protects; tests wait until a `std::chrono::system_clock`
-deadline instead.
+gcc 14's ThreadSanitizer runtime stops at start under the address
+randomisation of current kernels, so the suites run under `setarch -R`, which
+Docker's default seccomp filter refuses: `run.sh` starts this mode with
+`--security-opt seccomp=unconfined`, and the mode stops before the build with
+a message when it cannot turn the randomisation off.
 
 `test/sanitizer_suppressions/tsan` holds the ThreadSanitizer suppressions.
 Each entry names a library or one of its functions, never a test or a suite,
@@ -430,8 +430,9 @@ the output.
 
 ### Functional tests
 
-The functional test framework is supported on Python 3.10 or later (the
-version in the CI image); older versions are not tested.
+The functional test framework is supported on Python 3.10 or later (CI runs
+it with Python 3.13 in the Debian 13 image and 3.10 in the Ubuntu 22.04
+image); older versions are not tested.
 
 `./dev.sh ftest` runs the scripts on the `dev` build, on regtest, but those
 listed in `test/functional/regtest-excluded-scripts` (scripts named on the
@@ -515,12 +516,13 @@ so it only needs `TEST_RUNNER_PORT_MIN` to stay clear of a runner's ports.
 ## Code coverage
 
 Needs lcov 2.6 or newer, which configure checks for. Ubuntu 22.04 and 24.04
-ship older versions; the Ubuntu 22.04 build image has it
-(`./dev.sh container ubuntu.22.04 cov-unit`, `cov-functional`), or install a
-release from <https://github.com/linux-test-project/lcov/releases> as
-`ci/containers/Dockerfile.ubuntu.22.04` does, with its Perl modules
+and Debian 13 ship older versions; both Linux build images have it
+(`./dev.sh container cov-unit`, `cov-functional`, in the Debian 13 image as
+CI), or install a release from
+<https://github.com/linux-test-project/lcov/releases> as
+`ci/containers/Dockerfile.debian.13` does, with its Perl modules
 (`libcapture-tiny-perl libdatetime-perl libdevel-stacktrace-perl
-libjson-xs-perl libtimedate-perl` on Ubuntu). `gcov` must match the compiler
+libjson-xs-perl libtimedate-perl` on Debian and Ubuntu). `gcov` must match the compiler
 version.
 
 ```sh
@@ -642,7 +644,7 @@ nothing is an error. The script's own tests:
 
 CI measures the same in four jobs: `coverage-unit`, and `coverage-functional-1`
 and `coverage-functional-2` (the `cov-unit` and `cov-functional` modes of the
-Ubuntu 22.04 image; the two functional jobs run shard 1/2 and 2/2 of the
+Debian 13 image; the two functional jobs run shard 1/2 and 2/2 of the
 scripts, `FTEST_SHARD`) upload their tracefiles, function extents and HTML
 reports as artifacts; `coverage-report` merges the unit tracefile with both
 shards', passes every function extents file to the check, uploads the
