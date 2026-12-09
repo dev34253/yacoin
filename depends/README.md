@@ -27,9 +27,10 @@ Common `host-platform-triplets` for cross compilation are:
 
 - `x86_64-w64-mingw32` for Win64
 - `x86_64-apple-darwin15` for macOS
+- `aarch64-apple-darwin` for macOS on arm64, which `config.sub` accepts; it is built with `NO_QT=1`
 - `aarch64-linux-gnu` for Linux ARM 64 bit
 
-No other options are needed, the paths are automatically configured.
+No other options are needed (but `NO_QT=1` for `aarch64-apple-darwin`); the paths are automatically configured.
 
 Dependency Options:
 The following can be set when running make: make FOO=bar
@@ -87,6 +88,7 @@ A macOS build needs the macOS 14.0 SDK of Xcode 15.0 (build 15A240d), unpacked i
        mkdir -p /opt/macos-sdk
        tar -C /opt/macos-sdk -xf Xcode-15.0-15A240d-extracted-SDK-with-libcxx-headers.tar.gz
        make -C depends HOST=x86_64-apple-darwin15 SDK_PATH=/opt/macos-sdk
+       make -C depends HOST=aarch64-apple-darwin NO_QT=1 SDK_PATH=/opt/macos-sdk   # arm64, without the GUI packages
 
 Where CI takes the SDK file from is in `ci/containers/README.md` (macOS Build Notes).
 

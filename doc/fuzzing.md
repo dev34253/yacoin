@@ -57,7 +57,7 @@ libFuzzer, such as clang (configure stops with a message otherwise); libFuzzer i
 of the node's libraries are built with the coverage instrumentation libFuzzer uses (`-fsanitize=fuzzer-no-link`; C sources, secp256k1
 and univalue are not). The sanitizers come from the flags you pass.
 
-The Ubuntu 22.04 CI image has clang 14. Its `fuzz-corpus` mode builds the binary and replays the corpus, as the CI job does:
+The Debian 13 CI image has clang 19. Its `fuzz-corpus` mode builds the binary and replays the corpus, as the CI job does:
 
 ```sh
 ./dev.sh container fuzz-corpus
@@ -65,11 +65,9 @@ The Ubuntu 22.04 CI image has clang 14. Its `fuzz-corpus` mode builds the binary
 
 It configures with `--enable-fuzz --with-asm=no`, `CC=clang CXX=clang++` and
 `-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined` (the flags of the `unit-tests-asan` mode)
-in `CFLAGS`, `CXXFLAGS` and `LDFLAGS`, against the depends of the test modes. `LDFLAGS` also has `-no-pie`: clang 14's
-AddressSanitizer runtime fails at random at start in a position-independent executable under the address randomisation of current
-Linux kernels, and configure runs test programs with these flags. The binary is
-`build/docker-ubuntu.22.04/fuzz-corpus/src/test/fuzz/fuzz`, the logs of the replay are in
-`build/docker-ubuntu.22.04/fuzz-corpus/fuzz-corpus-logs/`.
+in `CFLAGS`, `CXXFLAGS` and `LDFLAGS`, against the depends of the test modes. The binary is
+`build/docker-debian.13/fuzz-corpus/src/test/fuzz/fuzz`, the logs of the replay are in
+`build/docker-debian.13/fuzz-corpus/fuzz-corpus-logs/`.
 
 ## Replaying the corpus
 
@@ -91,10 +89,10 @@ what fuzzing finds, for example:
 ```sh
 mkdir -p "$HOME/yacoin-fuzz"
 docker run --rm -it -v "$PWD":/src -v "$HOME/yacoin-fuzz":/work -w /src --entrypoint bash \
-    "$(ci/containers/run.sh --print-tag ubuntu.22.04)"
+    "$(ci/containers/run.sh --print-tag debian.13)"
 # in the container:
-export PATH=/usr/lib/llvm-14/bin:$PATH ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1
-fuzz=build/docker-ubuntu.22.04/fuzz-corpus/src/test/fuzz/fuzz
+export PATH=/usr/lib/llvm-19/bin:$PATH ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1
+fuzz=build/docker-debian.13/fuzz-corpus/src/test/fuzz/fuzz
 mkdir -p /work/new/coins_deserialize /work/crashes
 FUZZ=coins_deserialize $fuzz -max_total_time=600 -artifact_prefix=/work/crashes/ \
     /work/new/coins_deserialize test/fuzz/corpus/coins_deserialize
@@ -108,7 +106,7 @@ FUZZ=coins_deserialize $fuzz -merge=1 test/fuzz/corpus/coins_deserialize /work/n
 ```
 
 The container runs as root, so the files it writes (into the checkout too) belong to root; give them back afterwards, for example with
-`docker run --rm -v "$PWD":/src --entrypoint chown "$(ci/containers/run.sh --print-tag ubuntu.22.04)" -R "$(id -u):$(id -g)" /src/test/fuzz/corpus`.
+`docker run --rm -v "$PWD":/src --entrypoint chown "$(ci/containers/run.sh --print-tag debian.13)" -R "$(id -u):$(id -g)" /src/test/fuzz/corpus`.
 
 The file names are libFuzzer's (the SHA-1 of the content). Keep the corpus small: it is replayed on every pull request commit.
 Every input added must replay without any report (`./dev.sh container fuzz-corpus`).
