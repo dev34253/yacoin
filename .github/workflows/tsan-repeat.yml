@@ -1,0 +1,199 @@
+name: Unit tests under ThreadSanitizer, repeated
+
+# Measures an intermittent unit-test failure under ThreadSanitizer. The bins
+# job builds test_bitcoin twice: with the unit-tests-tsan mode of the
+# yacoin-build image (Debian 13, gcc 14), as CI's unit-tests-tsan job runs
+# it, and with the same configuration in the Ubuntu 22.04 image (gcc 11).
+# Each leg of the leg job prints the runner's CPU, runs the unit-tests-tsan
+# mode as that job does, and then repeats key_tests and script_tests with its
+# own build and with the two builds of the bins job
+# (contrib/devtools/repeat-unit-suites.sh). Of the test runs only counts and
+# the names of failing suites are printed; a leg with a failing run of these
+# suites keeps its own test_bitcoin and the exit statuses as an artifact. Test
+# failures do not fail a job; a broken build does.
+on:
+  push:
+    branches: ['scratch/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bins:
+    name: build ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: tsan-gcc14
+            image: debian.13
+          - build: tsan-gcc11
+            image: ubuntu.22.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: image
+        id: image
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: ${{ matrix.image }}
+      - name: build test_bitcoin under ThreadSanitizer
+        timeout-minutes: 80
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+          BUILD: ${{ matrix.build }}
+        run: |
+          out="$RUNNER_TEMP/build.out"
+          status=0
+          if [ "$BUILD" = tsan-gcc14 ]; then
+            mkdir -p "$RUNNER_TEMP/yacoin-cache"
+            docker run --rm --init --name unit-tests-tsan -v "$GITHUB_WORKSPACE":/src -v "$RUNNER_TEMP/yacoin-cache":/cache \
+              --security-opt seccomp=unconfined -e CCACHE_DISABLE=1 "$IMAGE_TAG" unit-tests-tsan > "$out" 2>&1 || status=$?
+            contrib/devtools/repeat-unit-suites.sh mode-summary "$out" "$status"
+          else
+            docker run --rm --init --name build-tsan -v "$GITHUB_WORKSPACE":/src -e CCACHE_DISABLE=1 \
+              --entrypoint /src/contrib/devtools/repeat-unit-suites.sh "$IMAGE_TAG" build > "$out" 2>&1 || status=$?
+            contrib/devtools/repeat-unit-suites.sh build-summary "$BUILD" "$out" "$status"
+          fi
+      - name: stop the container and make the build readable
+        if: always()
+        env:
+          BUILD: ${{ matrix.build }}
+        run: |
+          if [ "$BUILD" = tsan-gcc14 ]; then name=unit-tests-tsan; else name=build-tsan; fi
+          docker rm -f "$name" > /dev/null 2>&1 || true
+          if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
+      - name: collect test_bitcoin
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp "build/docker-$IMAGE/unit-tests-tsan/src/test/test_bitcoin" "$RUNNER_TEMP/bin/test_bitcoin"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: test-bitcoin-${{ matrix.build }}
+          path: ${{ runner.temp }}/bin/test_bitcoin
+          if-no-files-found: error
+          retention-days: 14
+
+  leg:
+    name: leg ${{ matrix.leg }}
+    needs: bins
+    # The legs also run when a build of the bins job broke; its repeats then
+    # print "no binary".
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        leg: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    env:
+      RUNS: '25'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: runner CPU
+        run: contrib/devtools/repeat-unit-suites.sh cpu
+      - name: image debian.13
+        id: debian
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: debian.13
+      - name: image ubuntu.22.04
+        id: ubuntu
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: ubuntu.22.04
+      - name: build and run the unit tests under ThreadSanitizer
+        timeout-minutes: 90
+        env:
+          IMAGE_TAG: ${{ steps.debian.outputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/yacoin-cache"
+          status=0
+          docker run --rm --init --name unit-tests-tsan -v "$GITHUB_WORKSPACE":/src -v "$RUNNER_TEMP/yacoin-cache":/cache \
+            --security-opt seccomp=unconfined -e CCACHE_DISABLE=1 "$IMAGE_TAG" unit-tests-tsan > "$RUNNER_TEMP/mode.out" 2>&1 || status=$?
+          contrib/devtools/repeat-unit-suites.sh mode-summary "$RUNNER_TEMP/mode.out" "$status" "$RUNNER_TEMP/mode-failed"
+      - name: stop the container and make the build readable
+        if: always()
+        run: |
+          docker rm -f unit-tests-tsan > /dev/null 2>&1 || true
+          if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: test-bitcoin-tsan-gcc14
+          path: build/bins/tsan-gcc14
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        with:
+          name: test-bitcoin-tsan-gcc11
+          path: build/bins/tsan-gcc11
+      - name: repeat key_tests and script_tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        env:
+          DEBIAN_TAG: ${{ steps.debian.outputs.tag }}
+          UBUNTU_TAG: ${{ steps.ubuntu.outputs.tag }}
+        run: |
+          for b in tsan-gcc14 tsan-gcc11; do
+            if [ -f "build/bins/$b/test_bitcoin" ]; then chmod +x "build/bins/$b/test_bitcoin"; fi
+          done
+          # repeat <label> <image tag> <test_bitcoin, relative to the tree>
+          repeat() {
+            docker run --rm --init --name "repeat-$1" -v "$GITHUB_WORKSPACE":/src --security-opt seccomp=unconfined \
+              --entrypoint /src/contrib/devtools/repeat-unit-suites.sh "$2" \
+              repeat "$1" "/src/$3" "$RUNS" /src/build/repeat-status key_tests script_tests
+          }
+          repeat own-tsan-gcc14 "$DEBIAN_TAG" build/docker-debian.13/unit-tests-tsan/src/test/test_bitcoin
+          repeat tsan-gcc14 "$DEBIAN_TAG" build/bins/tsan-gcc14/test_bitcoin
+          repeat tsan-gcc11 "$UBUNTU_TAG" build/bins/tsan-gcc11/test_bitcoin
+      - name: collect the build of a leg with a failing run
+        id: collect
+        if: ${{ !cancelled() }}
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          docker rm -f repeat-own-tsan-gcc14 repeat-tsan-gcc14 repeat-tsan-gcc11 > /dev/null 2>&1 || true
+          if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
+          failing=no
+          if [ -f "$RUNNER_TEMP/mode-failed" ]; then
+            while read -r suite; do
+              case "$suite" in key_tests|script_tests) failing=yes ;; esac
+            done < "$RUNNER_TEMP/mode-failed"
+          fi
+          for f in build/repeat-status/exit-status-*.txt; do
+            [ -f "$f" ] || continue
+            while read -r status; do
+              [ "$status" = 0 ] || failing=yes
+            done < "$f"
+          done
+          tail="${GITHUB_REF_NAME##*-}"
+          echo "name=test-bitcoin-leg-${tail##*/}-$LEG" >> "$GITHUB_OUTPUT"
+          echo "upload=$failing" >> "$GITHUB_OUTPUT"
+          if [ "$failing" = yes ]; then
+            mkdir -p "$RUNNER_TEMP/leg"
+            own=build/docker-debian.13/unit-tests-tsan/src/test/test_bitcoin
+            if [ -f "$own" ]; then cp "$own" "$RUNNER_TEMP/leg/"; fi
+            for f in build/repeat-status/exit-status-*.txt; do
+              if [ -f "$f" ]; then cp "$f" "$RUNNER_TEMP/leg/"; fi
+            done
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: ${{ !cancelled() && steps.collect.outputs.upload == 'yes' }}
+        with:
+          name: ${{ steps.collect.outputs.name }}
+          path: ${{ runner.temp }}/leg/
+          retention-days: 14
