@@ -28,7 +28,8 @@
 #   --modes LIST       comma-separated modes, or "none" (default: build,
 #                      unit-tests, functional-tests and build-low-difficulty
 #                      on ubuntu.22.04, unit-tests and functional-tests on
-#                      debian.13, build on the others)
+#                      debian.13, build and build-arm64 on macos, build on
+#                      the others)
 #   --workdir DIR      where clones, caches and logs go (default: a new
 #                      directory under ${TMPDIR:-/tmp}); kept if a mode fails
 #   --keep             keep the workdir also when everything passes
@@ -63,6 +64,7 @@ default_modes() {
     case "$1" in
         ubuntu.22.04) echo build,unit-tests,functional-tests,build-low-difficulty ;;
         debian.13) echo unit-tests,functional-tests ;;
+        macos) echo build,build-arm64 ;;
         *) echo build ;;
     esac
 }
@@ -177,6 +179,12 @@ check_mode() {
                 [[ -s "$src/release-root/bin/$b$ext" ]] || { echo "    missing release-root/bin/$b$ext"; return 1; }
             done
             echo "    release-root/bin:$(printf ' %s' "${bins[@]/%/$ext}")" ;;
+        build-arm64)
+            for b in yacoind yacoin-cli; do
+                [[ -s "$src/release-root/bin/$b" ]] || { echo "    missing release-root/bin/$b"; return 1; }
+            done
+            [[ ! -e "$src/release-root/bin/yacoin-qt" ]] || { echo "    release-root/bin/yacoin-qt exists"; return 1; }
+            echo "    release-root/bin: yacoind yacoin-cli" ;;
         unit-tests)
             grep -E '^[0-9]+ passed, 0 failed' "$log" | sed 's/^/    unit test suites: /' | grep . ||
                 { echo "    no '<n> passed, 0 failed' line"; return 1; } ;;

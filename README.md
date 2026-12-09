@@ -37,7 +37,8 @@ images.
 ### In the CI images (needs only Docker)
 
 `./dev.sh container` builds an image from [`ci/containers/`](ci/containers/) and runs one of its modes on this checkout. The images are
-`debian.13` (the test modes, by default), `ubuntu.22.04` (the release builds and `warnings`, by default for them), `windows` and `macos`.
+`debian.13` (the test modes, by default), `ubuntu.22.04` (the release builds and `warnings`, by default for them), `windows` and `macos`;
+the `macos` image builds for x86_64 by default and, with the mode `build-arm64`, `yacoind` and `yacoin-cli` for arm64 without the GUI.
 
 ```sh
 ./dev.sh container unit-tests                # build test_bitcoin and run all unit test suites
@@ -51,7 +52,7 @@ FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container warnings                  # build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json, as CI's warnings job
 ```
 
-The build modes (`build`, `build-low-difficulty`, `windows`, `macos`) configure the source tree in place
+The build modes (`build`, `build-low-difficulty`, `windows`, `macos`, `macos build-arm64`) configure the source tree in place
 ([`ci/containers/entrypoint.sh`](ci/containers/entrypoint.sh), [`entrypoint.windows.sh`](ci/containers/entrypoint.windows.sh),
 [`entrypoint.macos.sh`](ci/containers/entrypoint.macos.sh)). Host builds and the test modes refuse such a tree; `make distclean` clears it. Run the release builds in separate clones, one per platform:
 
@@ -59,6 +60,7 @@ The build modes (`build`, `build-low-difficulty`, `windows`, `macos`) configure 
 git clone . ../yacoin-linux && ../yacoin-linux/dev.sh container build         # yacoind, yacoin-cli, yacoin-qt in ../yacoin-linux/release-root/bin/
 git clone . ../yacoin-windows && ../yacoin-windows/dev.sh container windows   # likewise
 git clone . ../yacoin-macos && ../yacoin-macos/dev.sh container macos         # likewise
+git clone . ../yacoin-macos-arm64 && ../yacoin-macos-arm64/dev.sh container macos build-arm64   # yacoind, yacoin-cli for arm64 macOS
 ```
 
 `ci/containers/run.sh --help` lists the options.

@@ -51,15 +51,18 @@
 #           seccomp option for unit-tests-tsan only and CCACHE_DISABLE=1 for
 #           the sanitizer modes (unit-tests-asan, unit-tests-tsan,
 #           fuzz-corpus, functional-tests-asan) only and passing SANITIZE
-#           and FTEST_SHARD on when set (stub docker), cov running both
-#           coverage targets in one build and every functional test script
-#           whatever FTEST_SHARD says, ftest running the scripts on regtest
-#           with the regtest list left out, the variants func and cov-func
-#           refused, build passing its target to make in src/ (src/<path>
-#           as <path>, with one line on stderr; other targets unchanged; none
-#           for the whole build directory) and make's error and exit status
-#           for an unknown target, the help saying the target is relative to
-#           src/, asan's
+#           and FTEST_SHARD on when set (stub docker), run.sh passing the
+#           macOS image's build-arm64 mode on, no mode for its build mode,
+#           and refusing build-arm64 for the Windows image (first on
+#           planted copies of run.sh, each failing its named check), cov
+#           running both coverage targets in one build and every functional
+#           test script whatever FTEST_SHARD says, ftest running the scripts
+#           on regtest with the regtest list left out, the variants func and
+#           cov-func refused, build passing its target to make in src/
+#           (src/<path> as <path>, with one line on stderr; other targets
+#           unchanged; none for the whole build directory) and make's error
+#           and exit status for an unknown target, the help saying the target
+#           is relative to src/, asan's
 #           sanitizer options (the suppression file, the caller's own options
 #           kept) and its list of test cases left out, which unit does not
 #           pass; depends skipping make unless its stamp's inputs changed
@@ -84,10 +87,24 @@
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
 #   smoke   tools present (ccache as /usr/bin/ccache with the system config
-#           /etc/ccache.conf), unknown modes and arguments rejected, the
-#           Windows, macOS and Debian 13 images' apt sources (at least one
-#           deb or deb-src line, each naming the Ubuntu or Debian snapshot of
-#           its Dockerfile, no other line and no .sources file), the modes
+#           /etc/ccache.conf; file and llvm-lipo in the macOS image, each
+#           checked on its own, first with a name that is no tool),
+#           unknown modes and arguments rejected, the macOS image's modes on
+#           a stub tree (it downloads the SDK file, so this step needs the
+#           network for the macOS image): an unknown mode refused before
+#           anything runs, two modes refused, build-arm64 passing
+#           HOST=aarch64-apple-darwin and NO_QT=1 to depends, --without-gui
+#           and that host's depends config.site to configure and printing
+#           the file type, architectures and version load command of
+#           yacoind, yacoin-cli and test_bitcoin and nothing for yacoin-qt,
+#           the build mode (no argument) the same for x86_64-apple-darwin15
+#           with yacoin-qt and without NO_QT and --without-gui (then an
+#           unchanged copy of entrypoint.macos.sh run in the image in place
+#           of its entrypoint passing every check, and planted copies run
+#           the same way, each failing its named check), the Windows, macOS
+#           and Debian 13 images' apt sources (at least one deb or deb-src
+#           line, each naming the Ubuntu or Debian snapshot of its
+#           Dockerfile, no other line and no .sources file), the modes
 #           that run tests stop early on a tree without the scripts,
 #           targets and files they need, the Linux release build modes
 #           (build, build-low-difficulty; 22.04 image, refused by the Debian
@@ -1142,6 +1159,42 @@ step_depends() {
     fi
 }
 
+# devsh_macos_modes <copy> <bin> <cache> <docker log> [<old> <new>]: run.sh
+# (with <old> replaced by <new> when given) through dev.sh container with a
+# stub docker: the macOS image's modes and build-arm64 for the Windows image.
+devsh_macos_modes() {
+    local a="$1" bin="$2" c="$3" dlog="$4" tag got st
+    if [[ $# -ge 6 ]]; then
+        local old="$5" new="$6"
+        awk -v old="$old" -v new="$new" '{ i = index($0, old); if (i) $0 = substr($0, 1, i - 1) new substr($0, i + length(old)); print }' \
+            "$HERE/run.sh" > "$a/ci/containers/run.sh"
+        chmod +x "$a/ci/containers/run.sh"
+        if cmp -s "$HERE/run.sh" "$a/ci/containers/run.sh"; then fail "devsh: planted run.sh ($old): the copy is unchanged"; fi
+    else
+        cp "$HERE/run.sh" "$a/ci/containers/"
+    fi
+    tag=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag macos 2>/dev/null) || tag="(no --print-tag)"
+    rm -f "$dlog"
+    PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u LOCAL_REPO "$a/dev.sh" container --no-image-build \
+        --no-cache macos build-arm64 > "$work/devsh/a.log" 2>&1 || true
+    got=$(grep -m1 -- '--cidfile' "$dlog" 2>/dev/null || echo "no docker run")
+    [[ "$got" == *" $tag build-arm64" ]] && pass "devsh: container macos build-arm64 runs the image with the mode build-arm64" ||
+        { echo "  $got"; fail "devsh: container macos build-arm64 runs the image with the mode build-arm64"; }
+    rm -f "$dlog"
+    PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u LOCAL_REPO "$a/dev.sh" container --no-image-build \
+        --no-cache macos > "$work/devsh/a.log" 2>&1 || true
+    got=$(grep -m1 -- '--cidfile' "$dlog" 2>/dev/null || echo "no docker run")
+    [[ "$got" == *" $tag" ]] && pass "devsh: container macos runs the image without a mode" ||
+        { echo "  $got"; fail "devsh: container macos runs the image without a mode"; }
+    rm -f "$dlog"
+    st=0
+    PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u LOCAL_REPO "$a/dev.sh" container --no-image-build \
+        --no-cache windows build-arm64 > "$work/devsh/a.log" 2>&1 || st=$?
+    [[ $st == 2 && ! -s "$dlog" ]] && grep -q 'only has the build mode' "$work/devsh/a.log" &&
+        pass "devsh: container windows build-arm64 is refused" ||
+        { echo "  exit status $st"; fail "devsh: container windows build-arm64 is refused"; }
+}
+
 step_devsh() {
     local a="$work/devsh/a" b="$work/devsh/other/b" c="$work/devsh/cache" out want got pa pb
     make_devsh_copy "$a"; make_devsh_copy "$b"
@@ -1296,6 +1349,21 @@ step_devsh() {
         [[ " $got " == *" -e $v "* ]] && pass "devsh: container passes $v when it is set: $got" ||
             fail "devsh: container does not pass $v: $got"
     done
+    # run.sh passes the macOS image's build-arm64 mode on and none for its
+    # build mode, and refuses build-arm64 for the Windows image (first on
+    # planted copies of run.sh).
+    : > "$a/ci/containers/Dockerfile.macos"; : > "$a/ci/containers/Dockerfile.windows"
+    local plant want out
+    local label old new
+    for plant in "passes nothing for build-arm64|build-arm64) ;;" "passes build for build-arm64|build-arm64) args=(build) ;;"; do
+        label=${plant%%|*} old='build-arm64) args=("$mode") ;;' new=${plant#*|}
+        want="devsh: container macos build-arm64 runs the image with the mode build-arm64"
+        out=$(devsh_macos_modes "$a" "$bin" "$c" "$dlog" "$old" "$new") || true
+        grep -qxF "FAIL  $want" <<< "$out" && pass "devsh: planted run.sh ($label) fails: $want" ||
+            fail "devsh: planted run.sh ($label) fails: $want"
+    done
+    devsh_macos_modes "$a" "$bin" "$c" "$dlog"
+    cp "$HERE/run.sh" "$a/ci/containers/"
     # cov runs both coverage targets in one build, and every functional test
     # script, also with an FTEST_SHARD in the environment (the stub make
     # records the arguments; a configured build directory, so cov only runs
@@ -1521,7 +1589,18 @@ step_smoke() {
             bash -n "$(ls /entrypoint*.sh)"
             case "$YACOIN_BUILD_IMAGE" in ubuntu.22.04|debian.13) lcov --version ;; esac'
         [[ "$image" != windows && "$image" != macos && "$image" != "$TEST_IMAGE" ]] || check_snapshot_sources "$image" "$tag"
-        if is_cross "$image"; then
+        if [[ "$image" == macos ]]; then
+            # The tools the entrypoint prints each program's lines with, each
+            # on its own (first with a name that is no tool).
+            status=0; macos_tools "$tag" file nosuchtool > "$work/out.txt" 2>&1 || status=$?
+            [[ $status != 0 ]] && pass "smoke: macos: the tools check fails for a missing tool (nosuchtool)" ||
+                fail "smoke: macos: the tools check fails for a missing tool (nosuchtool)"
+            expect_status 0 "smoke: macos: file and llvm-lipo present" macos_tools "$tag" file llvm-lipo
+            macos_mode_checks "$tag"
+            macos_plants "$tag"
+            docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf /w/macos-stub /w/macos-stub-cache
+            continue
+        elif is_cross "$image"; then
             expect_status 2 "smoke: $image: an argument is rejected" docker run --rm "$tag" build
             continue
         fi
@@ -2258,6 +2337,175 @@ make_warnings_stub() {
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'cp /src/stub.mk Makefile' > "$d/configure"
     chmod +x "$d/configure"
+}
+
+# A stub source tree for the macOS modes: depends/Makefile records the HOST
+# and NO_QT it gets in /src/depends-args and writes a config.site naming the
+# host into depends/<HOST>/share/; configure records its arguments in
+# /src/configure-args and CONFIG_SITE in /src/configure-site and writes a
+# Makefile whose install target links a one-line C program for that host
+# against the SDK as each program the arguments ask for (yacoin-qt unless
+# --without-gui) into $(DESTDIR)/bin.
+# make_macos_stub <dir> <tag>
+make_macos_stub() {
+    local d="$1" tag="$2"
+    # Written as root by the previous run.
+    [[ ! -e "$d" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}"
+    mkdir -p "$d/depends"
+    # shellcheck disable=SC2016 # expanded by make
+    printf '%s\n' 'all:' $'\t@echo "HOST=$(HOST) NO_QT=$(NO_QT)" > /src/depends-args' $'\t@mkdir -p $(HOST)/share' \
+        $'\t@echo "stub_host=$(HOST)" > $(HOST)/share/config.site' > "$d/depends/Makefile"
+    printf '#!/bin/sh\nexit 0\n' > "$d/autogen.sh"
+    cat > "$d/configure" <<'EOF'
+#!/bin/sh
+echo "$@" > /src/configure-args
+echo "$CONFIG_SITE" > /src/configure-site
+. "$CONFIG_SITE"
+bins="yacoind yacoin-cli test_bitcoin"
+case " $* " in *" --without-gui "*) ;; *) bins="$bins yacoin-qt" ;; esac
+sdk=$(echo /opt/macos-sdk/*/)
+{
+    printf 'all:\n\ninstall:\n\tmkdir -p $(DESTDIR)/bin\n\techo "int main(void) { return 0; }" > stub.c\n'
+    for b in $bins; do
+        printf '\tclang --target=%s -mmacosx-version-min=11.0 -isysroot%s -nostdlibinc -iwithsysroot/usr/include -mlinker-version=711 -Wl,-platform_version,macos,11.0,14.0 -Wl,-no_adhoc_codesign -fuse-ld=lld stub.c -o $(DESTDIR)/bin/%s\n' \
+            "$stub_host" "$sdk" "$b"
+    done
+} > Makefile
+EOF
+    chmod +x "$d/autogen.sh" "$d/configure"
+}
+
+# macos_block <log> <program>: the lines the macOS entrypoint prints for the
+# program after the install, from its "<program>:" line to the next program
+# or section.
+macos_block() {
+    awk -v head="$2:" '$0 == head { on = 1; next } on && (/^[A-Za-z0-9_-]+:$/ || /^== /) { exit } on' "$1"
+}
+
+# macos_mode_checks <tag> [dir]: the macOS image's modes on a stub tree, with
+# the image's entrypoint or the entrypoint.macos.sh in <dir> in its place.
+# The SDK file is downloaded once into a cache of its own.
+macos_mode_checks() {
+    local tag="$1" plant="${2:-}" d="$work/macos-stub" cache="$work/macos-stub-cache" st mode what host noqt gui
+    local arch b block ok args site list
+    local -a opts=() bins
+    [[ -z "$plant" ]] || opts=(--entrypoint /plant/entrypoint.macos.sh -v "$plant:/plant:ro")
+    mkdir -p "$cache"
+    make_macos_stub "$d" "$tag"
+    st=0
+    docker run --rm "${opts[@]}" -v "$d:/src" -v "$cache:/cache" "$tag" nosucharch \
+        > "$work/macos-out.txt" 2> "$work/macos-err.txt" || st=$?
+    if [[ $st == 2 ]] && grep -qxF "unknown mode 'nosucharch' (build, build-arm64)" "$work/macos-err.txt" &&
+        ! grep -qE '^(Downloading |== Building)' "$work/macos-out.txt" "$work/macos-err.txt"; then
+        pass "smoke: macos: an unknown mode is refused before anything runs"
+    else
+        cat "$work/macos-out.txt" "$work/macos-err.txt" | tail -n 5
+        fail "smoke: macos: an unknown mode is refused before anything runs"
+    fi
+    st=0
+    docker run --rm "${opts[@]}" -v "$d:/src" -v "$cache:/cache" "$tag" build build-arm64 > "$work/macos-out.txt" 2>&1 || st=$?
+    [[ $st == 2 ]] && pass "smoke: macos: two modes are refused" || { echo "  exit status $st"; fail "smoke: macos: two modes are refused"; }
+    for mode in build-arm64 build; do
+        if [[ $mode == build-arm64 ]]; then
+            what=build-arm64 host=aarch64-apple-darwin noqt=1 gui=" --without-gui " arch=arm64 bins=(yacoind yacoin-cli test_bitcoin)
+        else
+            what="no mode" host=x86_64-apple-darwin15 noqt="" gui="" arch=x86_64 bins=(yacoind yacoin-cli yacoin-qt test_bitcoin)
+        fi
+        make_macos_stub "$d" "$tag"
+        st=0
+        # The build mode is run without an argument, as CI runs it.
+        if [[ $mode == build ]]; then
+            docker run --rm "${opts[@]}" -v "$d:/src" -v "$cache:/cache" "$tag" > "$work/macos-$mode.log" 2>&1 || st=$?
+        else
+            docker run --rm "${opts[@]}" -v "$d:/src" -v "$cache:/cache" "$tag" "$mode" > "$work/macos-$mode.log" 2>&1 || st=$?
+        fi
+        [[ $st == 0 ]] && pass "smoke: macos: $what: exits 0" ||
+            { tail -n 5 "$work/macos-$mode.log"; echo "  exit status $st"; fail "smoke: macos: $what: exits 0"; }
+        args=$(cat "$d/depends-args" 2>/dev/null) || args="depends did not run"
+        [[ " $args " == *" HOST=$host "* ]] && pass "smoke: macos: $what: depends gets HOST=$host" ||
+            { echo "  $args"; fail "smoke: macos: $what: depends gets HOST=$host"; }
+        if [[ -n $noqt ]]; then
+            [[ " $args " == *" NO_QT=1 "* ]] && pass "smoke: macos: $what: depends gets NO_QT=1" ||
+                { echo "  $args"; fail "smoke: macos: $what: depends gets NO_QT=1"; }
+        else
+            [[ " $args " == *" NO_QT= "* ]] && pass "smoke: macos: $what: depends gets no NO_QT" ||
+                { echo "  $args"; fail "smoke: macos: $what: depends gets no NO_QT"; }
+        fi
+        args=$(cat "$d/configure-args" 2>/dev/null) || args="configure did not run"
+        if [[ -n $gui ]]; then
+            [[ " $args " == *"$gui"* ]] && pass "smoke: macos: $what: configure gets --without-gui" ||
+                { echo "  $args"; fail "smoke: macos: $what: configure gets --without-gui"; }
+        else
+            [[ " $args " != *" --without-gui "* && "$args" != "configure did not run" ]] &&
+                pass "smoke: macos: $what: configure gets no --without-gui" ||
+                { echo "  $args"; fail "smoke: macos: $what: configure gets no --without-gui"; }
+        fi
+        site=$(cat "$d/configure-site" 2>/dev/null) || site="configure did not run"
+        [[ "$site" == "/src/depends/$host/share/config.site" ]] &&
+            pass "smoke: macos: $what: configure reads the config.site of depends/$host" ||
+            { echo "  $site"; fail "smoke: macos: $what: configure reads the config.site of depends/$host"; }
+        ok=1
+        for b in "${bins[@]}"; do
+            block=$(macos_block "$work/macos-$mode.log" "$b")
+            grep -qxF "  file: Mach-O 64-bit $arch executable" <<< "$block" && grep -qxF "  archs: $arch" <<< "$block" &&
+                grep -qE '^ *platform 1$' <<< "$block" && grep -qE '^ *minos 11\.0$' <<< "$block" &&
+                grep -qE '^ *sdk 14\.0$' <<< "$block" || { echo "  $b: $block"; ok=0; }
+        done
+        list=$(IFS=,; echo "${bins[*]}")
+        [[ $ok == 1 ]] && pass "smoke: macos: $what: prints $list as Mach-O 64-bit $arch executables for macOS 11.0, SDK 14.0" ||
+            fail "smoke: macos: $what: prints $list as Mach-O 64-bit $arch executables for macOS 11.0, SDK 14.0"
+        if [[ $mode == build-arm64 ]]; then
+            grep -qx 'yacoin-qt:' "$work/macos-$mode.log" && fail "smoke: macos: build-arm64: prints no yacoin-qt" ||
+                pass "smoke: macos: build-arm64: prints no yacoin-qt"
+        fi
+    done
+}
+
+# plant_macos <tag> <check> <sed script>: a copy of entrypoint.macos.sh with the
+# script applied, run in the image in place of its entrypoint, must fail
+# <check>.
+plant_macos() {
+    local tag="$1" want="$2" dir="$work/macos-plant" out
+    rm -rf "$dir"; mkdir -p "$dir"
+    sed -e "$3" "$HERE/entrypoint.macos.sh" > "$dir/entrypoint.macos.sh"
+    chmod +x "$dir/entrypoint.macos.sh"
+    if cmp -s "$HERE/entrypoint.macos.sh" "$dir/entrypoint.macos.sh"; then fail "planted ($want): the copy is unchanged"; return; fi
+    out=$(macos_mode_checks "$tag" "$dir") || true
+    if grep -qxF "FAIL  $want" <<< "$out"; then pass "smoke: planted entrypoint.macos.sh fails: $want"
+    else fail "smoke: planted entrypoint.macos.sh fails: $want"; fi
+}
+
+# macos_tools <tag> <tool>...: each tool is a command in the image.
+macos_tools() {
+    # shellcheck disable=SC2016 # expanded inside the container
+    docker run --rm --entrypoint bash "$1" -c 'set -e; for t in "$@"; do command -v "$t"; done' tools "${@:2}"
+}
+
+# macos_plants <tag>: an unchanged copy of entrypoint.macos.sh, run in the
+# image in place of its entrypoint, passes every check; then planted copies,
+# one change each.
+macos_plants() {
+    local tag="$1" a="smoke: macos: build-arm64" dir="$work/macos-plant" out
+    rm -rf "$dir"; mkdir -p "$dir"
+    cp "$HERE/entrypoint.macos.sh" "$dir/"; chmod +x "$dir/entrypoint.macos.sh"
+    out=$(macos_mode_checks "$tag" "$dir") || true
+    if [[ "$out" == *"PASS  "* ]] && ! grep -q '^FAIL' <<< "$out"; then
+        pass "smoke: an unchanged copy of entrypoint.macos.sh in place of the image's entrypoint passes every check"
+    else
+        sed -n 's/^FAIL  /  control run: /p' <<< "$out"
+        fail "smoke: an unchanged copy of entrypoint.macos.sh in place of the image's entrypoint passes every check"
+    fi
+    plant_macos "$tag" "$a: depends gets NO_QT=1" 's/depends_mode=(NO_QT=1)/depends_mode=()/'
+    plant_macos "$tag" "$a: configure gets --without-gui" 's/configure_mode=(--without-gui)/configure_mode=()/'
+    plant_macos "$tag" "$a: depends gets HOST=aarch64-apple-darwin" \
+        '/^ *build-arm64)/s/HOST_TRIPLET=aarch64-apple-darwin/HOST_TRIPLET=x86_64-apple-darwin15/'
+    plant_macos "$tag" "$a: configure reads the config.site of depends/aarch64-apple-darwin" \
+        '/^ *build-arm64)/s/HOST_TRIPLET=aarch64-apple-darwin/HOST_TRIPLET=x86_64-apple-darwin15/'
+    plant_macos "$tag" "$a: prints no yacoin-qt" \
+        '/^ *build-arm64)/s/programs=(yacoind yacoin-cli test_bitcoin)/programs=(yacoind yacoin-cli yacoin-qt test_bitcoin)/'
+    plant_macos "$tag" "$a: prints yacoind,yacoin-cli,test_bitcoin as Mach-O 64-bit arm64 executables for macOS 11.0, SDK 14.0" \
+        '/^ *echo "  \(file\|archs\): /d'
+    plant_macos "$tag" "smoke: macos: an unknown mode is refused before anything runs" "/^ *\*) echo \"unknown mode /d"
 }
 
 # A stub source tree for the release build modes: depends and autogen.sh are

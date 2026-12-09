@@ -20,7 +20,8 @@ Usage: ci/containers/run.sh [options] <image> [mode]
           cov-functional
           ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
           no-wallet, functional-tests, cov-unit, cov-functional, warnings
-          windows, macos: build (the only mode)
+          windows: build (the only mode)
+          macos: build (default; x86_64), build-arm64 (arm64, without the GUI)
 
 Options:
   --src DIR         source tree mounted at /src (default: $ROOT)
@@ -170,9 +171,16 @@ main() {
     [[ -f "$HERE/Dockerfile.$image" ]] || { echo "unknown image '$image'" >&2; usage >&2; exit 2; }
     local args=()
     case "$image" in
-        windows|macos)
-            # The cross images take no arguments and only do the release build.
+        windows)
+            # The Windows image takes no argument and only does the release build.
             [[ "$mode" == build ]] || { echo "the $image image only has the build mode" >&2; exit 2; } ;;
+        macos)
+            # The macOS image's build mode is its default, run without an argument.
+            case "$mode" in
+                build) ;;
+                build-arm64) args=("$mode") ;;
+                *) echo "the $image image has the modes build and build-arm64" >&2; exit 2 ;;
+            esac ;;
         *) args=("$mode") ;;
     esac
     command -v docker >/dev/null 2>&1 ||

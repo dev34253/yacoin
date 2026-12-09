@@ -105,7 +105,9 @@ Usage: ./dev.sh <command> [args]
                           ubuntu.22.04 image; without an image, build,
                           build-low-difficulty and warnings run in
                           ubuntu.22.04 and the other modes in debian.13;
-                          options, e.g. --cpus N: ci/containers/run.sh --help)
+                          options, e.g. --cpus N: ci/containers/run.sh --help;
+                          "container macos build-arm64": the arm64 macOS
+                          daemon build)
 
 Variants: dev (mainnet consensus, no GUI, -O1 -g),
           release (default optimisation),
