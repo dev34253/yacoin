@@ -335,7 +335,8 @@ reason in a comment above it (`#` starts a comment). `run-unit-suites.sh
 cases of their suites still run, and the other unit test runs (`./dev.sh unit`,
 the `unit-tests`, `unit-tests-tsan` and coverage jobs) run them as usual. A
 listed case that is not a test case of `test_bitcoin` fails the run before any
-suite runs.
+suite runs. `run-unit-suites.sh` runs under bash 3.2 and newer; `--exclude-cases`
+needs bash 4 or newer and is refused under an older bash.
 
 CI runs the same sanitizers, runtime options and left-out list in the
 `unit-tests-asan` job (the `unit-tests-asan` mode of the Debian 13 image;
