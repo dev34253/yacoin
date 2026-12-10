@@ -53,6 +53,13 @@
 #   - all-jobs-passed.sh passes only when every needed job succeeded (and
 #     prune-caches succeeded or, outside a push to master, was skipped), and
 #     fails on any other result and on empty, malformed or missing input;
+#     unit-tests-macos-arm64 cancelled passes, with a warning, only when the
+#     jobs API (a fake gh) shows that no runner was acquired for it, or for
+#     the original of a copy carried over from an earlier attempt, and its
+#     check run has GitHub's "not acquired" annotation; every other case of
+#     that job, any other job, a missing variable or gh, and an API error
+#     fail; a run where every job passed reads no API; planted copies of the
+#     script, each with one condition changed, must fail their named case;
 #   - macos-arm64-tests.sh, on fake programs: prints the bash version, both
 #     -version outputs with their exit statuses (also into LOGDIR/version.txt)
 #     and run-unit-suites.sh's lines (logs in LOGDIR/suites), from any working
@@ -371,6 +378,221 @@ input_error "NEEDS_JSON unset" false - "NEEDS_JSON is empty or unset"
 input_error "MASTER_PUSH unset" - "$all_ok" "not true or false"
 input_error "MASTER_PUSH not true or false" yes "$all_ok" "not true or false"
 
+# The cancelled unit-tests-macos-arm64 without a runner. A fake gh answers
+# "gh api [--paginate] <path>" for the jobs of attempt <n> of run 7 of o/r
+# with the file jobs-<n> of the case's directory (several JSON documents for
+# several pages) and for the annotations of check run <id> with
+# annotations-<id>; without the file it fails as an HTTP error. Every call is
+# recorded in calls.
+nr_job=unit-tests-macos-arm64
+ghstub="$work/gh-stub"
+mkdir -p "$ghstub"
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$GH_STUB_DIR/calls"' '[ "$1" = api ] || exit 2' 'shift' \
+    '[ "$1" = --paginate ] && shift' 'case "$1" in' \
+    '    "repos/o/r/actions/runs/7/attempts/"*"/jobs?per_page=100")' \
+    '        f=${1#repos/o/r/actions/runs/7/attempts/}; f="jobs-${f%%/*}" ;;' \
+    '    repos/o/r/check-runs/*/annotations) f=${1#repos/o/r/check-runs/}; f="annotations-${f%%/*}" ;;' \
+    '    *) echo "unexpected: $1" >&2; exit 3 ;;' 'esac' \
+    '[ -f "$GH_STUB_DIR/$f" ] || { echo "gh: HTTP 404 ($f)" >&2; exit 1; }' 'cat "$GH_STUB_DIR/$f"' > "$ghstub/gh"
+chmod +x "$ghstub/gh"
+# A PATH with bash and jq only, no gh.
+nogh="$work/no-gh"
+mkdir -p "$nogh"
+ln -s "$(command -v bash)" "$nogh/bash"; ln -s "$(command -v jq)" "$nogh/jq"
+# The times of the jobs API as GitHub gives them: an original that got no
+# runner started when it was created (T0) and was cancelled later (T1); its
+# copy in a later attempt was created and started with that attempt (T2, T3)
+# and keeps the original's completed_at (T1). A job cancelled while it was
+# queued completed at T4.
+T0=2026-12-10T11:05:28Z T1=2026-12-10T11:44:13Z T2=2026-12-10T12:19:46Z T3=2026-12-10T12:40:00Z T4=2026-12-10T12:20:07Z
+# nr_jobj <id> <name> <conclusion> <runner_name JSON> <steps JSON> <created> <started> <completed>
+nr_jobj() {
+    printf '{"id": %s, "name": "%s", "conclusion": "%s", "runner_name": %s, "steps": %s, "created_at": "%s", "started_at": "%s", "completed_at": "%s"}' "$@"
+}
+# nr_page <job JSON>...: one page of the jobs API.
+nr_page() { local IFS=,; printf '{"total_count": %s, "jobs": [%s]}\n' "$#" "$*"; }
+nr_ok_job=$(nr_jobj 10 job-a success '"GitHub Actions 1"' '[{"name": "Set up job"}]' "$T0" "$T0" "$T1")
+nr_original=$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")
+nr_annotations='[{"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"},
+ {"annotation_level": "notice", "message": "A notice."}]'
+nr_notice_only='[{"annotation_level": "notice", "message": "A notice."}]'
+# nr_case <name>: a new directory for the case's files, in nr_dir.
+nr_n=0
+nr_case() { nr_n=$((nr_n + 1)); nr_dir="$work/no-runner-$nr_n"; mkdir -p "$nr_dir"; : > "$nr_dir/calls"; }
+# nr_run <script> <needs JSON> [-<VAR> | <VAR>=<value>]...: runs the script
+# with MASTER_PUSH=false, the needs, GITHUB_REPOSITORY=o/r, GITHUB_RUN_ID=7,
+# GITHUB_RUN_ATTEMPT=1, GH_TOKEN=x and the fake gh first on PATH; -<VAR>
+# leaves a variable out, <VAR>=<value> sets one. Sets nr_st and nr_out.
+nr_run() {
+    local script="$1" needs="$2" a k
+    shift 2
+    local -A nr_vars=([PATH]="$ghstub:$PATH" [GH_STUB_DIR]="$nr_dir" [MASTER_PUSH]=false [NEEDS_JSON]="$needs"
+                      [GITHUB_REPOSITORY]=o/r [GITHUB_RUN_ID]=7 [GITHUB_RUN_ATTEMPT]=1 [GH_TOKEN]=x)
+    for a in "$@"; do
+        if [[ "$a" == -* ]]; then unset "nr_vars[${a#-}]"; else nr_vars[${a%%=*}]=${a#*=}; fi
+    done
+    local cmd=(env -i)
+    for k in "${!nr_vars[@]}"; do cmd+=("$k=${nr_vars[$k]}"); done
+    nr_st=0
+    nr_out=$("${cmd[@]}" "$script" 2>&1) || nr_st=$?
+}
+# nr_expect <name> <exit> [<line>]: the last run exited with <exit> and, if
+# given, printed <line>; a failing run printed "FAIL ..." for the job.
+nr_expect() {
+    check "all-jobs-passed.sh: no runner: $1: exit $2" test "$nr_st" = "$2"
+    if [[ -n "${3:-}" ]]; then check "all-jobs-passed.sh: no runner: $1: prints '$3'" grep -qxF "$3" <<< "$nr_out"; fi
+}
+# no_runner_cases <script>: the cases of the exception, run on <script>.
+no_runner_cases() {
+    local s="$1" cancelled ok_line warn_line
+    cancelled=$(needs_json job-a=success "$nr_job"=cancelled)
+    ok_line="ok   $nr_job: cancelled (no runner acquired)"
+    warn_line="::warning::$nr_job: no runner acquired; its tests did not run in this run attempt"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "not acquired passes" 0 "$ok_line"
+    check "all-jobs-passed.sh: no runner: not acquired passes: with a warning" grep -qxF "$warn_line" <<< "$nr_out"
+    check "all-jobs-passed.sh: no runner: not acquired passes: 2 of 2" grep -qxF "2 of 2 needed jobs passed" <<< "$nr_out"
+    # The original in an attempt of its own, on pages of their own.
+    nr_case; { nr_page "$nr_ok_job"; nr_page "$nr_original"; } > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "jobs on two pages" 0 "$ok_line"
+    # A copy carried over into attempt 2 (new id, no runner_name, created and
+    # started with the attempt, completed when its original did): the
+    # original of attempt 1 decides; the copy has no annotations.
+    nr_case
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=2
+    nr_expect "a copy with its original passes" 0 "$ok_line"
+    check "all-jobs-passed.sh: no runner: a copy with its original passes: reads the original's annotations" \
+        grep -qx 'api --paginate repos/o/r/check-runs/11/annotations' "$nr_dir/calls"
+    nr_case
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_ok_job" > "$nr_dir/jobs-1"; echo '[]' > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=2
+    nr_expect "a copy without an original fails" 1 "FAIL $nr_job: cancelled"
+    nr_case
+    nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo "$nr_annotations" > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
+    nr_expect "a copy with two originals fails" 1 "FAIL $nr_job: cancelled"
+    # A chain of copies: attempt 3 copies attempt 2's copy of attempt 1's
+    # original; only the original counts.
+    nr_case
+    nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"; echo '[]' > "$nr_dir/annotations-31"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
+    nr_expect "a chain of copies passes" 0 "$ok_line"
+    nr_case
+    nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-2"
+    echo "$nr_annotations" > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
+    nr_expect "an earlier attempt's jobs that cannot be read fail" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '"GitHub Actions 2"' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled with a runner fails" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[{"name": "Set up job"}]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled with steps fails" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_notice_only" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled without the annotation fails" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 10 job-a cancelled '""' '[]' "$T0" "$T0" "$T1")" "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-10"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$(needs_json job-a=cancelled "$nr_job"=success)"
+    nr_expect "another job without a runner fails" 1 "FAIL job-a: cancelled"
+    check "all-jobs-passed.sh: no runner: another job without a runner fails: no API call" test ! -s "$nr_dir/calls"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$(needs_json job-a=success "$nr_job"=failure)"
+    nr_expect "the job's failure fails" 1 "FAIL $nr_job: failure"
+    check "all-jobs-passed.sh: no runner: the job's failure fails: no API call" test ! -s "$nr_dir/calls"
+    nr_case
+    nr_run "$s" "$(needs_json job-a=success "$nr_job"=success)" -GITHUB_REPOSITORY -GITHUB_RUN_ID -GITHUB_RUN_ATTEMPT \
+        -GH_TOKEN PATH="$nogh"
+    nr_expect "every job passed: no API, no variables, no gh needed" 0 "2 of 2 needed jobs passed"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"
+    nr_run "$s" "$cancelled"
+    nr_expect "the annotations cannot be read" 1 "FAIL $nr_job: cancelled"
+    nr_case; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the jobs cannot be read" 1 "FAIL $nr_job: cancelled"
+    nr_case; echo 'not json' > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "malformed jobs" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_ok_job" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the job not in the attempt's jobs" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_original" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the job twice in the attempt's jobs" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" success '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the API's conclusion not cancelled" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T0" "$T2" "$T3")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "started after it was created" 1 "FAIL $nr_job: cancelled"
+    nr_case
+    nr_page '{"id": 11, "name": "'"$nr_job"'", "conclusion": "cancelled", "runner_name": "", "steps": [], "created_at": null, "started_at": null, "completed_at": "'"$T1"'"}' > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "no created_at and started_at" 1 "FAIL $nr_job: cancelled"
+    # Cancelled by hand while queued: no runner and no steps either, but
+    # GitHub's annotation says so instead.
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T2" "$T2" "$T4")" > "$nr_dir/jobs-1"
+    printf '%s\n' '[{"annotation_level": "failure", "message": "The run was canceled by @someone."},' \
+        ' {"annotation_level": "notice", "message": "A notice."}]' > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled while queued fails" 1 "FAIL $nr_job: cancelled"
+    local v
+    for v in GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GH_TOKEN; do
+        nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+        nr_run "$s" "$cancelled" "-$v"
+        nr_expect "$v unset" 1 "FAIL $nr_job: cancelled"
+    done
+    # The jobs of an attempt "x" exist here, so only the check of the
+    # variable rejects it.
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-x"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=x
+    nr_expect "GITHUB_RUN_ATTEMPT not a number" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled" PATH="$nogh"
+    nr_expect "gh missing" 1 "FAIL $nr_job: cancelled"
+}
+no_runner_cases "$passed"
+# Planted copies of the script, one condition of the exception changed each,
+# must fail their named case.
+nr_plant() {
+    local case="$1" sed_script="$2" copy="$work/all-jobs-passed-planted.sh" cases_out
+    sed -e "$sed_script" "$passed" > "$copy"; chmod +x "$copy"
+    if cmp -s "$passed" "$copy"; then fail "all-jobs-passed.sh: planted ($case): the copy is unchanged"; return; fi
+    cases_out=$(no_runner_cases "$copy") || true
+    check "all-jobs-passed.sh: planted copy fails: $case" grep -qxF "FAIL  all-jobs-passed.sh: no runner: $case" <<< "$cases_out"
+}
+nr_plant "cancelled with a runner fails: exit 1" 's/ and (\.runner_name \/\/ "") == ""//'
+nr_plant "cancelled with steps fails: exit 1" 's/ and ((\.steps \/\/ \[\]) | length) == 0//'
+nr_plant "cancelled without the annotation fails: exit 1" 's/(\.message \/\/ "") | startswith(\$t)/true/'
+nr_plant "an earlier attempt's jobs that cannot be read fail: exit 1" \
+    's/^\( *\)jobs=\$(jobs_of "\$a") || {.*}$/\1jobs=$(jobs_of "$a") || true/'
+nr_plant "another job without a runner fails: exit 1" 's/\[\[ "\$job" == "\$NO_RUNNER_JOB" && /[[ /'
+nr_plant "cancelled without the annotation fails: exit 1" 's/ \]\] && not_acquired "\$job"; then/ ]]; then/'
+nr_plant "a copy without an original fails: exit 1" 's/# Carried over from an earlier attempt: its original decides\./return 0/'
+nr_plant "started after it was created: exit 1" 's/ and \.started_at == \.created_at//'
+nr_plant "no created_at and started_at: exit 1" 's/(\.created_at | type) == "string" and //'
+nr_plant "a chain of copies passes: exit 0" 's/and \.completed_at == \$c and original)/and .completed_at == $c and no_runner)/'
+nr_plant "a copy with two originals fails: exit 1" 's/^\( *\)id=\${originals# }$/\1id=${originals##* }/'
+nr_plant "GITHUB_RUN_ATTEMPT not a number: exit 1" 's/^\( *\)\[\[ "\$GITHUB_RUN_ATTEMPT" =~ .* \]\] ||$/\1true ||/'
+
 echo "== macos-arm64-tests.sh =="
 mat="$HERE/macos-arm64-tests.sh"
 # mat_tree <dir>: fakes of the three programs in <dir>/bin. Each call is
@@ -392,13 +614,13 @@ mat_tree() {
 # mat_run <dir> [VAR=value...] -- [argument...]: runs the script in <dir>
 # with these variables; sets st (exit status) and out (stdout and stderr).
 mat_run() {
-    local dir="$1" vars=()
+    local dir="$1" mat_vars=()
     shift
-    while [[ "$1" != -- ]]; do vars+=("$1"); shift; done
+    while [[ "$1" != -- ]]; do mat_vars+=("$1"); shift; done
     shift
     : > "$dir/calls"
     st=0
-    out=$(cd "$dir" && env MAT_CALLS="$dir/calls" ${vars[@]+"${vars[@]}"} bash "$mat" "$@" 2>&1) || st=$?
+    out=$(cd "$dir" && env MAT_CALLS="$dir/calls" ${mat_vars[@]+"${mat_vars[@]}"} bash "$mat" "$@" 2>&1) || st=$?
 }
 has_line() { grep -qxF "$1" <<< "$out"; }
 d="$work/mat-pass"; mat_tree "$d"
@@ -870,6 +1092,10 @@ aggregate_job="  all-jobs-passed:
     needs:
     if: \${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # the jobs of this run attempt
+      checks: read  # a job's annotations
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
@@ -879,6 +1105,7 @@ aggregate_job="  all-jobs-passed:
         env:
           NEEDS_JSON: \${{ toJSON(needs) }}
           MASTER_PUSH: \${{ $master_push }}
+          GH_TOKEN: \${{ github.token }}
         run: ci/containers/all-jobs-passed.sh"
 layout="the workflow's jobs are plain keys at two spaces"
 

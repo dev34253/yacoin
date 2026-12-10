@@ -1389,8 +1389,11 @@ jobs:
     # run is not a push to master (ci/containers/all-jobs-passed.sh prints
     # each job's result). Runs whatever the needed jobs' results are
     # (always()); a needed job that failed, was cancelled or was skipped
-    # makes it fail. test-image-tag.sh checks that needs: lists every other
-    # job and that the job is written as here.
+    # makes it fail, except the one cancelled job for which the jobs API and
+    # its annotations show that GitHub acquired no runner (the script's
+    # NO_RUNNER_JOB, which passes with a warning; the script reads the API
+    # only then). test-image-tag.sh checks that needs: lists every other job
+    # and that the job is written as here.
     needs:
       - functional-tests
       - functional-tests-asan
@@ -1411,6 +1414,10 @@ jobs:
       - prune-caches
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # the jobs of this run attempt
+      checks: read  # a job's annotations
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
@@ -1420,4 +1427,5 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           MASTER_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          GH_TOKEN: ${{ github.token }}
         run: ci/containers/all-jobs-passed.sh
