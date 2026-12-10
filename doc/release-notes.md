@@ -66,6 +66,8 @@ Unreleased
   permissions; when that file belongs to another user and the node can write to it but not change its permissions, the
   backup is written but the call fails. Onto an existing target that is neither a regular file nor a directory (such as
   `/dev/null` or a named pipe) they fail. A backup into a directory works as before.
+- The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
+  `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
   `configure` with address randomisation off, and stops after `configure`, naming the `config.log` and the check (or
   the missing `config.log`), when the build or one of its sub-configures (`src/secp256k1`, `src/univalue`) answered as
@@ -144,3 +146,6 @@ Unreleased
   depends (`--disable-ccache` turns it off). A build directory configured against a depends prefix of an earlier
   version names depends' own ccache in `CC` and `CXX`; run `configure` there again. The build images install
   their distribution's ccache, and `./dev.sh` needs ccache on `PATH`.
+- YACoin no longer needs the Boost.Program_options library: depends no longer builds it, and `configure` no longer
+  looks for it, no longer has the `--with-boost-program-options` option and ignores it when it is given (it warns
+  about it only with `--enable-option-checking`).

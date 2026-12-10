@@ -18,6 +18,7 @@
 #include "threadsafety.h"
 
 #include <stdarg.h>
+#include <stdexcept>
 
 #if (defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__))
 #include <pthread.h>
@@ -60,7 +61,7 @@
 #include <malloc.h>
 #endif
 
-#include <boost/program_options/detail/config_file.hpp>
+#include <boost/lexical_cast.hpp>
 #include <boost/thread.hpp>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
@@ -68,7 +69,6 @@
 
 #include "sync.h"
 #include "ui_interface.h"
-#include <boost/program_options/parsers.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
 #include <boost/foreach.hpp>
@@ -743,6 +743,47 @@ void ClearDatadirCache()
     pathCachedNetSpecific = fs::path();
 }
 
+/** str without the spaces, tabs, CRs and LFs at its start and end */
+static std::string TrimConfigToken(const std::string& str)
+{
+    static const char* const CONFIG_WHITESPACE = " \t\r\n";
+    const std::string::size_type front = str.find_first_not_of(CONFIG_WHITESPACE);
+    if (front == std::string::npos)
+        return std::string();
+    return str.substr(front, str.find_last_not_of(CONFIG_WHITESPACE) - front + 1);
+}
+
+/**
+ * Reads one line of a configuration file. Text from the first '#' on is a comment, and the rest is
+ * trimmed. A "[name]" line makes prefix "name." ("name" if it already ends with '.'), which is put
+ * before the names of the following lines. A "name=value" line sets name (with the prefix) and the
+ * trimmed value and returns true; an empty line and a "[name]" line return false.
+ * Throws std::runtime_error for a line without '=' and for an empty name.
+ */
+static bool ParseConfigLine(std::string line, std::string& prefix, std::string& name, std::string& value)
+{
+    const std::string::size_type hash = line.find('#');
+    if (hash != std::string::npos)
+        line.erase(hash);
+    line = TrimConfigToken(line);
+    if (line.empty())
+        return false;
+    if (line[0] == '[' && line[line.size() - 1] == ']') {
+        prefix = line.substr(1, line.size() - 2);
+        if (prefix.empty() || prefix[prefix.size() - 1] != '.')
+            prefix += '.';
+        return false;
+    }
+    const std::string::size_type equals = line.find('=');
+    if (equals == std::string::npos)
+        throw std::runtime_error("the options configuration file contains an invalid line '" + line + "'");
+    name = prefix + TrimConfigToken(line.substr(0, equals));
+    if (name.empty())
+        throw std::runtime_error("unrecognised option");
+    value = TrimConfigToken(line.substr(equals + 1));
+    return true;
+}
+
 string randomStrGen(int length) {
     static string charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890";
     string result;
@@ -775,14 +816,15 @@ void ArgsManager::ReadConfigFile(const std::string& confPath)
 
     {
         LOCK(cs_args);
-        std::set<std::string> setOptions;
-        setOptions.insert("*");
+        std::string strLine, strPrefix, strName, strConfigValue;
 
-        for (boost::program_options::detail::config_file_iterator it(streamConfig, setOptions), end; it != end; ++it)
+        while (std::getline(streamConfig, strLine))
         {
+            if (!ParseConfigLine(strLine, strPrefix, strName, strConfigValue))
+                continue;
             // Don't overwrite existing settings so command line settings override bitcoin.conf
-            std::string strKey = std::string("-") + it->string_key;
-            std::string strValue = it->value[0];
+            std::string strKey = std::string("-") + strName;
+            std::string strValue = strConfigValue;
             InterpretNegativeSetting(strKey, strValue);
             if (mapArgs.count(strKey) == 0)
                 mapArgs[strKey] = strValue;
