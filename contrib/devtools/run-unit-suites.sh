@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs Boost unit test suites of test_bitcoin as separate parallel processes.
 # Used by dev.sh (unit, asan), the unit test modes of the CI images
-# (ci/containers/entrypoint.sh) and "make cov-unit".
+# (ci/containers/entrypoint.sh), "make cov-unit" and
+# ci/containers/macos-arm64-tests.sh.
 #
 # Usage: run-unit-suites.sh [--exclude-cases LIST] BIN LOGDIR JOBS [SELECTOR...]
 #
@@ -28,11 +29,15 @@
 # it and the cases. A selector that runs no test case at all (Boost.Test's
 # setup error, e.g. a filter such as suite/* of whose cases the list leaves
 # none) fails with that reason on its FAIL line.
+#
+# Runs under bash 3.2 (macOS's /bin/bash), except --exclude-cases, which
+# needs bash 4 or newer and refuses to start under an older bash.
 set -euo pipefail
 
 exclude_list=""
 if [[ "${1:-}" == --exclude-cases ]]; then
     [[ $# -ge 2 && -n "$2" ]] || { echo "$0: --exclude-cases needs a file" >&2; exit 2; }
+    (( BASH_VERSINFO[0] >= 4 )) || { echo "$0: --exclude-cases needs bash 4 or newer" >&2; exit 2; }
     exclude_list="$2"
     shift 2
 fi
@@ -114,7 +119,10 @@ fi
 if [[ $# -gt 0 ]]; then
     suites=("$@")
 else
-    mapfile -t listed < <(sed -n 's/^\([A-Za-z0-9_][A-Za-z0-9_]*\)\*$/\1/p' <<< "$content")
+    listed=()
+    while IFS= read -r name; do
+        listed+=("$name")
+    done < <(sed -n 's/^\([A-Za-z0-9_][A-Za-z0-9_]*\)\*$/\1/p' <<< "$content")
     if [[ ${#listed[@]} -eq 0 ]]; then
         echo "No unit test suites found; '$bin --list_content' failed?" >&2
         exit 1

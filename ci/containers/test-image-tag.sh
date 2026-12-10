@@ -53,13 +53,34 @@
 #   - all-jobs-passed.sh passes only when every needed job succeeded (and
 #     prune-caches succeeded or, outside a push to master, was skipped), and
 #     fails on any other result and on empty, malformed or missing input;
+#     unit-tests-macos-arm64 cancelled passes, with a warning, only when the
+#     jobs API (a fake gh) shows that no runner was acquired for it, or for
+#     the original of a copy carried over from an earlier attempt, and its
+#     check run has GitHub's "not acquired" annotation; every other case of
+#     that job, any other job, a missing variable or gh, and an API error
+#     fail; a run where every job passed reads no API; planted copies of the
+#     script, each with one condition changed, must fail their named case;
+#   - macos-arm64-tests.sh, on fake programs: prints the bash version, both
+#     -version outputs with their exit statuses (also into LOGDIR/version.txt)
+#     and run-unit-suites.sh's lines (logs in LOGDIR/suites), from any working
+#     directory; exits 1 when a -version run or a suite fails, after running
+#     every part; names a missing or not executable program and runs nothing;
+#     exits 2 for a wrong number of arguments;
 #   - the workflow's jobs are plain keys at two spaces under jobs:, the last
 #     top-level key; the workflow holds no continue-on-error; all-jobs-passed
 #     needs every other job, runs always and is written as expected; exactly
 #     one step of one job runs this script, with no if: on the step or the
 #     job. Planted copies of the workflow, each with one change, must fail
 #     their named check;
-#   - the workflow has 18 jobs.
+#   - unit-tests-macos-arm64 needs exactly build-macos-arm64, runs on
+#     macos-26, has no if: and only contents: read, downloads exactly the
+#     three arm64 programs (name and path only, from this run), which
+#     build-macos-arm64 uploads (test_bitcoin too), makes them executable,
+#     runs macos-arm64-tests.sh on them in one step as written here, and
+#     uploads its LOGDIR only on failure, named per attempt; it runs no
+#     docker, image step or cache; all-jobs-passed.sh's NO_RUNNER_JOB is that
+#     job. Planted copies, each with one change, must fail their named check;
+#   - the workflow has 19 jobs.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -364,6 +385,299 @@ input_error "NEEDS_JSON empty" false '' "NEEDS_JSON is empty or unset"
 input_error "NEEDS_JSON unset" false - "NEEDS_JSON is empty or unset"
 input_error "MASTER_PUSH unset" - "$all_ok" "not true or false"
 input_error "MASTER_PUSH not true or false" yes "$all_ok" "not true or false"
+
+# The cancelled unit-tests-macos-arm64 without a runner. A fake gh answers
+# "gh api [--paginate] <path>" for the jobs of attempt <n> of run 7 of o/r
+# with the file jobs-<n> of the case's directory (several JSON documents for
+# several pages) and for the annotations of check run <id> with
+# annotations-<id>; without the file it fails as an HTTP error. Every call is
+# recorded in calls.
+nr_job=unit-tests-macos-arm64
+ghstub="$work/gh-stub"
+mkdir -p "$ghstub"
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$GH_STUB_DIR/calls"' '[ "$1" = api ] || exit 2' 'shift' \
+    '[ "$1" = --paginate ] && shift' 'case "$1" in' \
+    '    "repos/o/r/actions/runs/7/attempts/"*"/jobs?per_page=100")' \
+    '        f=${1#repos/o/r/actions/runs/7/attempts/}; f="jobs-${f%%/*}" ;;' \
+    '    repos/o/r/check-runs/*/annotations) f=${1#repos/o/r/check-runs/}; f="annotations-${f%%/*}" ;;' \
+    '    *) echo "unexpected: $1" >&2; exit 3 ;;' 'esac' \
+    '[ -f "$GH_STUB_DIR/$f" ] || { echo "gh: HTTP 404 ($f)" >&2; exit 1; }' 'cat "$GH_STUB_DIR/$f"' > "$ghstub/gh"
+chmod +x "$ghstub/gh"
+# A PATH with bash and jq only, no gh.
+nogh="$work/no-gh"
+mkdir -p "$nogh"
+ln -s "$(command -v bash)" "$nogh/bash"; ln -s "$(command -v jq)" "$nogh/jq"
+# The times of the jobs API as GitHub gives them: an original that got no
+# runner started when it was created (T0) and was cancelled later (T1); its
+# copy in a later attempt was created and started with that attempt (T2, T3)
+# and keeps the original's completed_at (T1). A job cancelled while it was
+# queued completed at T4.
+T0=2026-12-10T11:05:28Z T1=2026-12-10T11:44:13Z T2=2026-12-10T12:19:46Z T3=2026-12-10T12:40:00Z T4=2026-12-10T12:20:07Z
+# nr_jobj <id> <name> <conclusion> <runner_name JSON> <steps JSON> <created> <started> <completed>
+nr_jobj() {
+    printf '{"id": %s, "name": "%s", "conclusion": "%s", "runner_name": %s, "steps": %s, "created_at": "%s", "started_at": "%s", "completed_at": "%s"}' "$@"
+}
+# nr_page <job JSON>...: one page of the jobs API.
+nr_page() { local IFS=,; printf '{"total_count": %s, "jobs": [%s]}\n' "$#" "$*"; }
+nr_ok_job=$(nr_jobj 10 job-a success '"GitHub Actions 1"' '[{"name": "Set up job"}]' "$T0" "$T0" "$T1")
+nr_original=$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")
+nr_annotations='[{"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"},
+ {"annotation_level": "notice", "message": "A notice."}]'
+nr_notice_only='[{"annotation_level": "notice", "message": "A notice."}]'
+# nr_case <name>: a new directory for the case's files, in nr_dir.
+nr_n=0
+nr_case() { nr_n=$((nr_n + 1)); nr_dir="$work/no-runner-$nr_n"; mkdir -p "$nr_dir"; : > "$nr_dir/calls"; }
+# nr_run <script> <needs JSON> [-<VAR> | <VAR>=<value>]...: runs the script
+# with MASTER_PUSH=false, the needs, GITHUB_REPOSITORY=o/r, GITHUB_RUN_ID=7,
+# GITHUB_RUN_ATTEMPT=1, GH_TOKEN=x and the fake gh first on PATH; -<VAR>
+# leaves a variable out, <VAR>=<value> sets one. Sets nr_st and nr_out.
+nr_run() {
+    local script="$1" needs="$2" a k
+    shift 2
+    local -A nr_vars=([PATH]="$ghstub:$PATH" [GH_STUB_DIR]="$nr_dir" [MASTER_PUSH]=false [NEEDS_JSON]="$needs"
+                      [GITHUB_REPOSITORY]=o/r [GITHUB_RUN_ID]=7 [GITHUB_RUN_ATTEMPT]=1 [GH_TOKEN]=x)
+    for a in "$@"; do
+        if [[ "$a" == -* ]]; then unset "nr_vars[${a#-}]"; else nr_vars[${a%%=*}]=${a#*=}; fi
+    done
+    local cmd=(env -i)
+    for k in "${!nr_vars[@]}"; do cmd+=("$k=${nr_vars[$k]}"); done
+    nr_st=0
+    nr_out=$("${cmd[@]}" "$script" 2>&1) || nr_st=$?
+}
+# nr_expect <name> <exit> [<line>]: the last run exited with <exit> and, if
+# given, printed <line>; a failing run printed "FAIL ..." for the job.
+nr_expect() {
+    check "all-jobs-passed.sh: no runner: $1: exit $2" test "$nr_st" = "$2"
+    if [[ -n "${3:-}" ]]; then check "all-jobs-passed.sh: no runner: $1: prints '$3'" grep -qxF "$3" <<< "$nr_out"; fi
+}
+# no_runner_cases <script>: the cases of the exception, run on <script>.
+no_runner_cases() {
+    local s="$1" cancelled ok_line warn_line
+    cancelled=$(needs_json job-a=success "$nr_job"=cancelled)
+    ok_line="ok   $nr_job: cancelled (no runner acquired)"
+    warn_line="::warning::$nr_job: no runner acquired; its tests did not run in this run attempt"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "not acquired passes" 0 "$ok_line"
+    check "all-jobs-passed.sh: no runner: not acquired passes: with a warning" grep -qxF "$warn_line" <<< "$nr_out"
+    check "all-jobs-passed.sh: no runner: not acquired passes: 2 of 2" grep -qxF "2 of 2 needed jobs passed" <<< "$nr_out"
+    # The original in an attempt of its own, on pages of their own.
+    nr_case; { nr_page "$nr_ok_job"; nr_page "$nr_original"; } > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "jobs on two pages" 0 "$ok_line"
+    # A copy carried over into attempt 2 (new id, no runner_name, created and
+    # started with the attempt, completed when its original did): the
+    # original of attempt 1 decides; the copy has no annotations.
+    nr_case
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=2
+    nr_expect "a copy with its original passes" 0 "$ok_line"
+    check "all-jobs-passed.sh: no runner: a copy with its original passes: reads the original's annotations" \
+        grep -qx 'api --paginate repos/o/r/check-runs/11/annotations' "$nr_dir/calls"
+    nr_case
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_ok_job" > "$nr_dir/jobs-1"; echo '[]' > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=2
+    nr_expect "a copy without an original fails" 1 "FAIL $nr_job: cancelled"
+    nr_case
+    nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo "$nr_annotations" > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
+    nr_expect "a copy with two originals fails" 1 "FAIL $nr_job: cancelled"
+    # A chain of copies: attempt 3 copies attempt 2's copy of attempt 1's
+    # original; only the original counts.
+    nr_case
+    nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"; echo '[]' > "$nr_dir/annotations-31"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
+    nr_expect "a chain of copies passes" 0 "$ok_line"
+    nr_case
+    nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-2"
+    echo "$nr_annotations" > "$nr_dir/annotations-21"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
+    nr_expect "an earlier attempt's jobs that cannot be read fail" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '"GitHub Actions 2"' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled with a runner fails" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[{"name": "Set up job"}]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled with steps fails" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_notice_only" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled without the annotation fails" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 10 job-a cancelled '""' '[]' "$T0" "$T0" "$T1")" "$nr_original" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-10"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$(needs_json job-a=cancelled "$nr_job"=success)"
+    nr_expect "another job without a runner fails" 1 "FAIL job-a: cancelled"
+    check "all-jobs-passed.sh: no runner: another job without a runner fails: no API call" test ! -s "$nr_dir/calls"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$(needs_json job-a=success "$nr_job"=failure)"
+    nr_expect "the job's failure fails" 1 "FAIL $nr_job: failure"
+    check "all-jobs-passed.sh: no runner: the job's failure fails: no API call" test ! -s "$nr_dir/calls"
+    nr_case
+    nr_run "$s" "$(needs_json job-a=success "$nr_job"=success)" -GITHUB_REPOSITORY -GITHUB_RUN_ID -GITHUB_RUN_ATTEMPT \
+        -GH_TOKEN PATH="$nogh"
+    nr_expect "every job passed: no API, no variables, no gh needed" 0 "2 of 2 needed jobs passed"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"
+    nr_run "$s" "$cancelled"
+    nr_expect "the annotations cannot be read" 1 "FAIL $nr_job: cancelled"
+    nr_case; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the jobs cannot be read" 1 "FAIL $nr_job: cancelled"
+    nr_case; echo 'not json' > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "malformed jobs" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_ok_job" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the job not in the attempt's jobs" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_original" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the job twice in the attempt's jobs" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" success '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "the API's conclusion not cancelled" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T0" "$T2" "$T3")" > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "started after it was created" 1 "FAIL $nr_job: cancelled"
+    nr_case
+    nr_page '{"id": 11, "name": "'"$nr_job"'", "conclusion": "cancelled", "runner_name": "", "steps": [], "created_at": null, "started_at": null, "completed_at": "'"$T1"'"}' > "$nr_dir/jobs-1"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "no created_at and started_at" 1 "FAIL $nr_job: cancelled"
+    # Cancelled by hand while queued: no runner and no steps either, but
+    # GitHub's annotation says so instead.
+    nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T2" "$T2" "$T4")" > "$nr_dir/jobs-1"
+    printf '%s\n' '[{"annotation_level": "failure", "message": "The run was canceled by @someone."},' \
+        ' {"annotation_level": "notice", "message": "A notice."}]' > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled"
+    nr_expect "cancelled while queued fails" 1 "FAIL $nr_job: cancelled"
+    local v
+    for v in GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GH_TOKEN; do
+        nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+        nr_run "$s" "$cancelled" "-$v"
+        nr_expect "$v unset" 1 "FAIL $nr_job: cancelled"
+    done
+    # The jobs of an attempt "x" exist here, so only the check of the
+    # variable rejects it.
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-x"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=x
+    nr_expect "GITHUB_RUN_ATTEMPT not a number" 1 "FAIL $nr_job: cancelled"
+    nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    nr_run "$s" "$cancelled" PATH="$nogh"
+    nr_expect "gh missing" 1 "FAIL $nr_job: cancelled"
+}
+no_runner_cases "$passed"
+# Planted copies of the script, one condition of the exception changed each,
+# must fail their named case.
+nr_plant() {
+    local case="$1" sed_script="$2" copy="$work/all-jobs-passed-planted.sh" cases_out
+    sed -e "$sed_script" "$passed" > "$copy"; chmod +x "$copy"
+    if cmp -s "$passed" "$copy"; then fail "all-jobs-passed.sh: planted ($case): the copy is unchanged"; return; fi
+    cases_out=$(no_runner_cases "$copy") || true
+    check "all-jobs-passed.sh: planted copy fails: $case" grep -qxF "FAIL  all-jobs-passed.sh: no runner: $case" <<< "$cases_out"
+}
+nr_plant "cancelled with a runner fails: exit 1" 's/ and (\.runner_name \/\/ "") == ""//'
+nr_plant "cancelled with steps fails: exit 1" 's/ and ((\.steps \/\/ \[\]) | length) == 0//'
+nr_plant "cancelled without the annotation fails: exit 1" 's/(\.message \/\/ "") | startswith(\$t)/true/'
+nr_plant "an earlier attempt's jobs that cannot be read fail: exit 1" \
+    's/^\( *\)jobs=\$(jobs_of "\$a") || {.*}$/\1jobs=$(jobs_of "$a") || true/'
+nr_plant "another job without a runner fails: exit 1" 's/\[\[ "\$job" == "\$NO_RUNNER_JOB" && /[[ /'
+nr_plant "cancelled without the annotation fails: exit 1" 's/ \]\] && not_acquired "\$job"; then/ ]]; then/'
+nr_plant "a copy without an original fails: exit 1" 's/# Carried over from an earlier attempt: its original decides\./return 0/'
+nr_plant "started after it was created: exit 1" 's/ and \.started_at == \.created_at//'
+nr_plant "no created_at and started_at: exit 1" 's/(\.created_at | type) == "string" and //'
+nr_plant "a chain of copies passes: exit 0" 's/and \.completed_at == \$c and original)/and .completed_at == $c and no_runner)/'
+nr_plant "a copy with two originals fails: exit 1" 's/^\( *\)id=\${originals# }$/\1id=${originals##* }/'
+nr_plant "GITHUB_RUN_ATTEMPT not a number: exit 1" 's/^\( *\)\[\[ "\$GITHUB_RUN_ATTEMPT" =~ .* \]\] ||$/\1true ||/'
+
+echo "== macos-arm64-tests.sh =="
+mat="$HERE/macos-arm64-tests.sh"
+# mat_tree <dir>: fakes of the three programs in <dir>/bin. Each call is
+# recorded in $MAT_CALLS. The -version runs exit with FAKE_YACOIND_STATUS and
+# FAKE_CLI_STATUS (default 0); test_bitcoin lists the suites alpha_tests and
+# beta_tests, and beta_tests fails when FAKE_FAIL_BETA is set.
+mat_tree() {
+    mkdir -p "$1/bin"
+    printf '%s\n' '#!/bin/sh' 'echo "yacoind $*" >> "$MAT_CALLS"' 'echo "Yacoin version: v0.0.0-fake"' \
+        'exit "${FAKE_YACOIND_STATUS:-0}"' > "$1/bin/yacoind"
+    printf '%s\n' '#!/bin/sh' 'echo "yacoin-cli $*" >> "$MAT_CALLS"' 'echo "Yacoin Core RPC client version v0.0.0-fake"' \
+        'exit "${FAKE_CLI_STATUS:-0}"' > "$1/bin/yacoin-cli"
+    printf '%s\n' '#!/bin/sh' 'echo "test_bitcoin $1" >> "$MAT_CALLS"' 'case "$1" in' \
+        "--list_content) printf 'alpha_tests*\\n    a_case*\\nbeta_tests*\\n    b_case*\\n' >&2; exit 0 ;;" \
+        '--run_test=beta_tests) if [ -n "${FAKE_FAIL_BETA:-}" ]; then echo "beta_tests failed" >&2; exit 201; fi ;;' \
+        'esac' "printf '\\n*** No errors detected\\n' >&2" > "$1/bin/test_bitcoin"
+    chmod +x "$1/bin/yacoind" "$1/bin/yacoin-cli" "$1/bin/test_bitcoin"
+}
+# mat_run <dir> [VAR=value...] -- [argument...]: runs the script in <dir>
+# with these variables; sets st (exit status) and out (stdout and stderr).
+mat_run() {
+    local dir="$1" mat_vars=()
+    shift
+    while [[ "$1" != -- ]]; do mat_vars+=("$1"); shift; done
+    shift
+    : > "$dir/calls"
+    st=0
+    out=$(cd "$dir" && env MAT_CALLS="$dir/calls" ${mat_vars[@]+"${mat_vars[@]}"} bash "$mat" "$@" 2>&1) || st=$?
+}
+has_line() { grep -qxF "$1" <<< "$out"; }
+d="$work/mat-pass"; mat_tree "$d"
+mat_run "$d" -- bin logs 2
+check "macos-arm64-tests.sh: all pass: exit 0" test "$st" = 0
+check "macos-arm64-tests.sh: all pass: prints the bash version" has_line "bash $BASH_VERSION, $(uname -sm)"
+check "macos-arm64-tests.sh: all pass: prints yacoind's version line" has_line "Yacoin version: v0.0.0-fake"
+check "macos-arm64-tests.sh: all pass: prints yacoin-cli's version line" has_line "Yacoin Core RPC client version v0.0.0-fake"
+check "macos-arm64-tests.sh: all pass: yacoind -version: exit status 0" has_line "yacoind -version: exit status 0"
+check "macos-arm64-tests.sh: all pass: yacoin-cli -version: exit status 0" has_line "yacoin-cli -version: exit status 0"
+check "macos-arm64-tests.sh: all pass: both suites pass" has_line "2 passed, 0 failed (logs: logs/suites)"
+check "macos-arm64-tests.sh: all pass: version.txt holds both exit statuses" \
+    test "$(grep -c -e '^yacoind -version: exit status 0$' -e '^yacoin-cli -version: exit status 0$' "$d/logs/version.txt")" = 2
+check "macos-arm64-tests.sh: all pass: the suites' summary is in LOGDIR/suites" test -f "$d/logs/suites/summary.txt"
+mat_run "$d" FAKE_YACOIND_STATUS=1 -- bin logs 2
+check "macos-arm64-tests.sh: yacoind -version fails: exit 1" test "$st" = 1
+check "macos-arm64-tests.sh: yacoind -version fails: prints its exit status" has_line "yacoind -version: exit status 1"
+check "macos-arm64-tests.sh: yacoind -version fails: the suites still run" has_line "2 passed, 0 failed (logs: logs/suites)"
+mat_run "$d" FAKE_CLI_STATUS=3 -- bin logs 2
+check "macos-arm64-tests.sh: yacoin-cli -version fails: exit 1" test "$st" = 1
+check "macos-arm64-tests.sh: yacoin-cli -version fails: prints its exit status" has_line "yacoin-cli -version: exit status 3"
+check "macos-arm64-tests.sh: yacoin-cli -version fails: the suites still run" has_line "2 passed, 0 failed (logs: logs/suites)"
+mat_run "$d" FAKE_FAIL_BETA=1 -- bin logs 2
+check "macos-arm64-tests.sh: a suite fails: exit 1" test "$st" = 1
+check "macos-arm64-tests.sh: a suite fails: its FAIL line" has_line "FAIL beta_tests"
+check "macos-arm64-tests.sh: a suite fails: its log in LOGDIR/suites" grep -q 'beta_tests failed' "$d"/logs/suites/*-beta_tests.log
+for p in test_bitcoin yacoind yacoin-cli; do
+    d="$work/mat-no-$p"; mat_tree "$d"; rm "$d/bin/$p"
+    mat_run "$d" -- bin logs 2
+    check "macos-arm64-tests.sh: $p missing: exit 1" test "$st" = 1
+    check "macos-arm64-tests.sh: $p missing: named" has_line "bin/$p: missing or not executable"
+    check "macos-arm64-tests.sh: $p missing: nothing runs" test ! -s "$d/calls" -a ! -e "$d/logs"
+done
+d="$work/mat-noexec"; mat_tree "$d"; chmod -x "$d/bin/test_bitcoin"
+mat_run "$d" -- bin logs 2
+check "macos-arm64-tests.sh: test_bitcoin not executable: exit 1 and named" \
+    test "$st:$(has_line "bin/test_bitcoin: missing or not executable" && echo y)" = 1:y
+d="$work/mat-pass"
+mat_run "$d" -- bin logs
+check "macos-arm64-tests.sh: two arguments: exit 2" test "$st" = 2
+mat_run "$d" -- bin logs 2 extra
+check "macos-arm64-tests.sh: four arguments: exit 2" test "$st" = 2
+# Relative paths from another working directory: run-unit-suites.sh is found
+# from the script's own directory.
+mkdir -p "$d/elsewhere"
+mat_run "$d/elsewhere" -- ../bin ../logs-elsewhere 1
+check "macos-arm64-tests.sh: from another working directory: exit 0" test "$st" = 0
+check "macos-arm64-tests.sh: from another working directory: both suites pass" \
+    has_line "2 passed, 0 failed (logs: ../logs-elsewhere/suites)"
 
 echo "== the workflow's caches =="
 # The cache steps of a workflow, read without a YAML parser from the layout
@@ -786,6 +1100,10 @@ aggregate_job="  all-jobs-passed:
     needs:
     if: \${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # the jobs of this run attempt
+      checks: read  # a job's annotations
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
@@ -795,6 +1113,7 @@ aggregate_job="  all-jobs-passed:
         env:
           NEEDS_JSON: \${{ toJSON(needs) }}
           MASTER_PUSH: \${{ $master_push }}
+          GH_TOKEN: \${{ github.token }}
         run: ci/containers/all-jobs-passed.sh"
 layout="the workflow's jobs are plain keys at two spaces"
 
@@ -854,6 +1173,97 @@ tag_test_steps() {
 echo "== the workflow's jobs and all-jobs-passed =="
 aggregate_checks "$wf"
 
+# The job that runs the arm64 macOS programs on an arm64 macOS runner.
+mt_job=unit-tests-macos-arm64
+mt_label=macos-26
+mt_bindir=build/macos-arm64/bin
+mt_logdir=build/macos-arm64/unit-test-logs
+mt_run="/bin/bash ci/containers/macos-arm64-tests.sh $mt_bindir $mt_logdir \"\$(sysctl -n hw.ncpu)\""
+mt_chmod="chmod +x $mt_bindir/yacoind $mt_bindir/yacoin-cli $mt_bindir/test_bitcoin"
+mt_artifacts="test_bitcoin-macos-arm64 yacoin-cli-macos-arm64 yacoind-macos-arm64"
+mt_download="actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0"
+mt_upload_name="unit-test-logs-macos-arm64-\${{ github.run_attempt }}"
+# step_records <workflow> <job>: one tab-separated line per key of each step
+# of the job, "<step number>\t<key>\t<value>", the keys under with: as
+# with.<key>, from the layout the workflow is written in (steps at
+# "      - ", their keys at eight spaces, the keys under with: at ten);
+# any other line of a step gives "<n>\tother\t<line>".
+step_records() {
+    job_text_of "$1" "$2" | awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function kv(s, prefix,   k, v) { s = trim(s); k = s; sub(/:.*/, "", k); v = substr(s, length(k) + 2)
+                                     printf "%d\t%s%s\t%s\n", n, prefix, k, trim(v) }
+    /^    steps:[ ]*$/ { on = 1; next }
+    on && /^    [^ ]/ { on = 0 }
+    !on { next }
+    /^      - / { n++; sec = ""; line = "        " substr($0, 9) } !/^      - / { line = $0 }
+    trim(line) == "" || trim(line) ~ /^#/ { next }
+    line ~ /^        [^ ]/ { k = trim(line); sub(/:.*/, "", k); sec = k; kv(line, ""); next }
+    line ~ /^          [^ ]/ && sec == "with" { kv(line, "with."); next }
+    { printf "%d\tother\t%s\n", n, trim(line) }'
+}
+# macos_test_checks <workflow>: the checks of the job that runs the arm64
+# macOS programs.
+macos_test_checks() {
+    local recs text steps n ok names keys run words got build_uploads name
+    recs=$(cache_records "$1")
+    text=$(job_text_of "$1" "$mt_job")
+    steps=$(step_records "$1" "$mt_job")
+    jfield() { awk -F'\t' -v j="$mt_job" -v f="$1" '$1 == "J" && $2 == j && $3 == f { print $4 }' <<< "$recs"; }
+    # sfield <n> <key>: the value of a key of step n; snums <key> <value regex>: the steps with a matching key.
+    sfield() { awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { print $3 }' <<< "$steps"; }
+    snums() { awk -F'\t' -v k="$1" -v v="$2" '$2 == k && $3 ~ v { print $1 }' <<< "$steps"; }
+    check "$mt_job: needs exactly build-macos-arm64" test "$(jfield needs)" = build-macos-arm64
+    check "$mt_job: runs on $mt_label" test "$(grep '^    runs-on:' <<< "$text")" = "    runs-on: $mt_label"
+    check "$mt_job: has no if:" test -z "$(jfield if)"
+    check "$mt_job: permissions are exactly contents: read" test "$(jfield perm)" = "contents: read"
+    # The downloads: the three programs of this run, by name only.
+    ok=1 names=""
+    for n in $(snums uses '^actions/download-artifact'); do
+        [[ "$(sfield "$n" uses)" == "$mt_download" ]] || ok=0
+        keys=$(awk -F'\t' -v n="$n" '$1 == n && $2 ~ /^with\./ { print $2 }' <<< "$steps" | LC_ALL=C sort | tr '\n' ' ')
+        [[ "$keys" == "with.name with.path " && "$(sfield "$n" with.path)" == "$mt_bindir" ]] || ok=0
+        names+="$(sfield "$n" with.name)"$'\n'
+    done
+    [[ "$(LC_ALL=C sort <<< "${names%$'\n'}" | tr '\n' ' ')" == "$mt_artifacts " ]] || ok=0
+    check "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" test "$ok" = 1
+    # Each of them is an upload of build-macos-arm64, test_bitcoin too.
+    build_uploads=$(step_records "$1" build-macos-arm64 |
+        awk -F'\t' '$2 == "with.name" { name[$1] = $3 } $2 == "with.path" { path[$1] = $3 }
+                    $2 == "with.if-no-files-found" { nf[$1] = $3 }
+                    END { for (n in name) print name[n] "\t" path[n] "\t" nf[n] }')
+    ok=1
+    for name in $mt_artifacts; do grep -q "^$name"$'\t' <<< "$build_uploads" || ok=0; done
+    grep -qxF "test_bitcoin-macos-arm64"$'\t'"\${{ github.workspace }}/release-root/bin/test_bitcoin"$'\t'error \
+        <<< "$build_uploads" || ok=0
+    check "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" test "$ok" = 1
+    # The test step: the script on the downloaded programs, as written here.
+    n=$(snums run 'macos-arm64-tests\.sh')
+    ok=0
+    if [[ -n "$n" && "$n" != *$'\n'* && "$(sfield "$n" run)" == "$mt_run" && -z "$(sfield "$n" if)" ]]; then ok=1; fi
+    check "$mt_job: one step runs '$mt_run', without if:" test "$ok" = 1
+    run=$(sfield "${n%%$'\n'*}" run)
+    read -ra words <<< "$run"
+    # The logs: uploaded only on failure, from the LOGDIR the test step passes.
+    ok=0
+    n=$(snums uses '^actions/upload-artifact')
+    if [[ -n "$n" && "$n" != *$'\n'* ]]; then
+        keys=$(awk -F'\t' -v n="$n" '$1 == n && $2 ~ /^with\./ { print $2 }' <<< "$steps" | LC_ALL=C sort | tr '\n' ' ')
+        got="$(sfield "$n" if)|$keys|$(sfield "$n" with.name)|$(sfield "$n" with.path)|"
+        got+="$(sfield "$n" with.if-no-files-found)|$(sfield "$n" with.retention-days)"
+        [[ "$got" == "failure()|with.if-no-files-found with.name with.path with.retention-days |$mt_upload_name|${words[3]:-}|error|14" ]] && ok=1
+    fi
+    check "$mt_job: one upload, on failure only, of the LOGDIR of the test step" test "$ok" = 1
+    check "$mt_job: makes the three programs executable" test "$(snums run '^chmod ' | wc -l):$(sfield "$(snums run '^chmod ')" run)" = "1:$mt_chmod"
+    ok=1
+    grep -qE '^[[:space:]]*(- )?(run: )?docker |yacoin-build-image|actions/cache|^ +publish:|^ +IMAGE:' <<< "$text" && ok=0
+    check "$mt_job: runs no docker, no image step, no cache, no publish" test "$ok" = 1
+    check "all-jobs-passed.sh: its NO_RUNNER_JOB is $mt_job, a job on $mt_label" \
+        test "$(sed -n 's/^NO_RUNNER_JOB=//p' "$HERE/all-jobs-passed.sh")|$(job_text_of "$1" "$mt_job" | grep -c "^    runs-on: $mt_label$")" = "$mt_job|1"
+}
+echo "== the arm64 macOS test job =="
+macos_test_checks "$wf"
+
 # image_step_checks <workflow>: each job that runs docker, or has an image
 # step, has exactly one image step and runs docker.
 image_step_checks() {
@@ -876,7 +1286,8 @@ plant() {
     if [[ -z "$range" ]]; then fail "planted ($want): the workflow has no job $job"; return; fi
     sed -e "$range{" -e "$script" -e "}" "$wf" > "$copy"
     if cmp -s "$wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
-    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy") || true
+    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy"
+          macos_test_checks "$copy") || true
     check "planted copy of $job fails: $want" grep -qxF "FAIL  $want" <<< "$out"
 }
 plant "unit-tests: one image step, and it runs docker" unit-tests \
@@ -983,9 +1394,51 @@ continued='  new-job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "ech
 plant "$layout: x\"" fuzz-corpus "/^  fuzz-corpus:$/i\\$continued"
 plant "$layout:   hidden-job:  # x" fuzz-corpus "/^  fuzz-corpus:$/i\\$continued"
 
+plant "$mt_job: needs exactly build-macos-arm64" "$mt_job" "/^    needs: /d"
+plant "$mt_job: needs exactly build-macos-arm64" "$mt_job" "s/^    needs: build-macos-arm64$/    needs: build-macos/"
+plant "$mt_job: runs on $mt_label" "$mt_job" "s/^    runs-on: $mt_label$/    runs-on: macos-latest/"
+plant "$mt_job: runs on $mt_label" "$mt_job" "s/^    runs-on: $mt_label$/    runs-on: macos-15/"
+plant "$mt_job: has no if:" "$mt_job" "/^    timeout-minutes: /a\    if: \${{ github.event_name == 'push' }}"
+plant "$mt_job: permissions are exactly contents: read" "$mt_job" "/^      contents: read$/a\      actions: write"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s/^          name: yacoin-cli-macos-arm64$/          name: yacoind-macos/"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s|^          path: $mt_bindir$|&\n          run-id: 1|"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s/^          name: test_bitcoin-macos-arm64$/          pattern: test_bitcoin-macos-arm64/"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s/^          name: yacoind-macos-arm64$/          name: yacoind-macos-arm64\n          github-token: x/"
+plant "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" build-macos-arm64 \
+    "s|/release-root/bin/test_bitcoin$|/release-root/bin/yacoind|"
+plant "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" build-macos-arm64 \
+    "s/^          name: test_bitcoin-macos-arm64$/          name: test_bitcoin/"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" "s/^        if: failure()$/        if: always()/"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" "/^        if: failure()$/d"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s|^          path: $mt_logdir$|          path: build/macos-arm64/logs|"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s| $mt_logdir \"| build/macos-arm64/logs \"|"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s/^          if-no-files-found: error$/          if-no-files-found: warn/"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s/-\${{ github\.run_attempt }}$//"
+plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" "s/hw\.ncpu)\"$/hw.ncpu)\" || true/"
+plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" "s|^        run: /bin/bash ci/|        run: bash ci/|"
+plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" \
+    "s|^        run: /bin/bash ci/|        if: \${{ github.event_name == 'push' }}\n&|"
+plant "$mt_job: makes the three programs executable" "$mt_job" "s| $mt_bindir/test_bitcoin$||"
+plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
+    "s|^        run: chmod +x |        run: docker run --rm x \&\& chmod +x |"
+plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
+    "/^    steps:$/a\      - uses: ./.github/actions/yacoin-build-image"
+plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
+    "/^    steps:$/a\      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0"
+plant "all-jobs-passed.sh: its NO_RUNNER_JOB is $mt_job, a job on $mt_label" "$mt_job" "s/^  $mt_job:$/  $mt_job-x:/"
+plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - $mt_job$/d"
+
 # A job added or removed is a deliberate change of this number.
 jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END { print n + 0 }' "$wf")
-check "${wf#"$ROOT"/}: 18 jobs ($jobs)" test "$jobs" = 18
+check "${wf#"$ROOT"/}: 19 jobs ($jobs)" test "$jobs" = 19
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
 for wf in "$ROOT"/.github/workflows/*.yml; do image_step_checks "$wf"; done

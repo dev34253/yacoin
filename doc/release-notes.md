@@ -89,6 +89,9 @@ Unreleased
 - When cross-built, the arm64 macOS programs (`yacoind`, `yacoin-cli`, `test_bitcoin`) are linked with an ad-hoc code
   signature, which macOS on Apple silicon needs to run arm64 code; the macOS image's `build-arm64` mode checks each
   program's signature after the install with the new `contrib/devtools/adhoc-signature-check.py`.
+- CI runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` of the cross-built arm64
+  macOS programs on a GitHub-hosted arm64 macOS runner (`macos-26`), from the programs built in the same run. When no
+  runner takes that job, `all-jobs-passed` passes with a warning; the tests did not run in that attempt.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
   build machine and the libc++ headers of the SDK (see `doc/cross-compilation-with-depends-system.md`).
 - The macOS SDK file is made with `contrib/macdeploy/gen-sdk` from Xcode 15.0 (see `depends/README.md`).
@@ -149,6 +152,8 @@ Unreleased
   depends (`--disable-ccache` turns it off). A build directory configured against a depends prefix of an earlier
   version names depends' own ccache in `CC` and `CXX`; run `configure` there again. The build images install
   their distribution's ccache, and `./dev.sh` needs ccache on `PATH`.
+- `contrib/devtools/run-unit-suites.sh` runs under bash 3.2 (macOS's `/bin/bash`); its `--exclude-cases` option needs
+  bash 4 or newer and is refused under an older bash.
 - YACoin no longer needs the Boost.Program_options library: depends no longer builds it, and `configure` no longer
   looks for it, no longer has the `--with-boost-program-options` option and ignores it when it is given (it warns
   about it only with `--enable-option-checking`).

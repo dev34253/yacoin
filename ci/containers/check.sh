@@ -22,8 +22,8 @@
 #           ruff on the Python files of test/functional/ and contrib/ (first
 #           on planted files), less contrib/devtools/lint-allow.txt
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
-#           workflow's use of them, its jobs and caches, and
-#           all-jobs-passed.sh (needs jq)
+#           workflow's use of them, its jobs and caches, all-jobs-passed.sh
+#           (needs jq) and macos-arm64-tests.sh (on fake programs)
 #   static  every Dockerfile pins its base image by digest and sets
 #           YACOIN_BUILD_IMAGE to its own name
 #   depends depends' prefix stamp, with the host's make, curl, tar and
@@ -260,7 +260,8 @@ LINT_RUFF=(ruff check --no-cache --config contrib/devtools/lint-ruff.toml --outp
 # The scripts the lint step checks, relative to the repository root.
 LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci/containers/entrypoint.macos.sh
               ci/containers/run.sh ci/containers/parity.sh ci/containers/check.sh ci/containers/image-tag.sh
-              ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh dev.sh contrib/devtools/run-unit-suites.sh
+              ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh ci/containers/macos-arm64-tests.sh
+              dev.sh contrib/devtools/run-unit-suites.sh
               .github/actions/yacoin-build-image/registry-state.sh ci/depends-sources.sh
               contrib/devtools/coverage-capture.sh)
 # The commands of the lint step; actionlint runs shellcheck over the run:

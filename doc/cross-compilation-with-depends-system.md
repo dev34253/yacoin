@@ -172,4 +172,7 @@ make install DESTDIR=`pwd`/release-root
 This makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 in release-root/bin, linked with an ad-hoc code signature,
 which macOS on Apple silicon needs to run arm64 code. `contrib/devtools/adhoc-signature-check.py release-root/bin/*` checks
 that each program carries one whose page hashes match its contents. `./dev.sh container macos build-arm64` runs these steps,
-and the check, in the CI image.
+and the check, in the CI image. CI runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin`
+of these programs on a GitHub-hosted arm64 macOS runner (`macos-26`, job `unit-tests-macos-arm64`);
+with the programs copied to an arm64 Mac, `ci/containers/macos-arm64-tests.sh <their directory> <log directory> <jobs>`
+does the same.
