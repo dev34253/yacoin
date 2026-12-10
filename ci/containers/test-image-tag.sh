@@ -53,7 +53,7 @@
 #   - all-jobs-passed.sh passes only when every needed job succeeded (and
 #     prune-caches succeeded or, outside a push to master, was skipped), and
 #     fails on any other result and on empty, malformed or missing input;
-#     unit-tests-macos-arm64 cancelled passes, with a warning, only when the
+#     unit-tests-macos-arm64 abandoned or cancelled passes, with a warning, only when the
 #     jobs API (a fake gh) shows that no runner was acquired for it, or for
 #     the original of a copy carried over from an earlier attempt, and its
 #     check run has GitHub's "not acquired" annotation; every other case of
@@ -452,18 +452,23 @@ nr_expect() {
 }
 # no_runner_cases <script>: the cases of the exception, run on <script>.
 no_runner_cases() {
-    local s="$1" cancelled ok_line warn_line
-    cancelled=$(needs_json job-a=success "$nr_job"=cancelled)
-    ok_line="ok   $nr_job: cancelled (no runner acquired)"
+    # GitHub gives a job that no runner acquired the result "abandoned" in
+    # the needs context ("cancelled" in the jobs API); one case passes
+    # "cancelled" too.
+    local s="$1" missed ok_line warn_line
+    missed=$(needs_json job-a=success "$nr_job"=abandoned)
+    ok_line="ok   $nr_job: abandoned (no runner acquired)"
     warn_line="::warning::$nr_job: no runner acquired; its tests did not run in this run attempt"
     nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
+    nr_run "$s" "$missed"
     nr_expect "not acquired passes" 0 "$ok_line"
     check "all-jobs-passed.sh: no runner: not acquired passes: with a warning" grep -qxF "$warn_line" <<< "$nr_out"
     check "all-jobs-passed.sh: no runner: not acquired passes: 2 of 2" grep -qxF "2 of 2 needed jobs passed" <<< "$nr_out"
+    nr_run "$s" "$(needs_json job-a=success "$nr_job"=cancelled)"
+    nr_expect "not acquired, cancelled in needs, passes" 0 "ok   $nr_job: cancelled (no runner acquired)"
     # The original in an attempt of its own, on pages of their own.
     nr_case; { nr_page "$nr_ok_job"; nr_page "$nr_original"; } > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
+    nr_run "$s" "$missed"
     nr_expect "jobs on two pages" 0 "$ok_line"
     # A copy carried over into attempt 2 (new id, no runner_name, created and
     # started with the attempt, completed when its original did): the
@@ -472,22 +477,22 @@ no_runner_cases() {
     nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
     nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"
-    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=2
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=2
     nr_expect "a copy with its original passes" 0 "$ok_line"
     check "all-jobs-passed.sh: no runner: a copy with its original passes: reads the original's annotations" \
         grep -qx 'api --paginate repos/o/r/check-runs/11/annotations' "$nr_dir/calls"
     nr_case
     nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
     nr_page "$nr_ok_job" > "$nr_dir/jobs-1"; echo '[]' > "$nr_dir/annotations-21"
-    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=2
-    nr_expect "a copy without an original fails" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=2
+    nr_expect "a copy without an original fails" 1 "FAIL $nr_job: abandoned"
     nr_case
     nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
     nr_page "$(nr_jobj 21 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-2"
     nr_page "$nr_original" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"; echo "$nr_annotations" > "$nr_dir/annotations-21"
-    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
-    nr_expect "a copy with two originals fails" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=3
+    nr_expect "a copy with two originals fails" 1 "FAIL $nr_job: abandoned"
     # A chain of copies: attempt 3 copies attempt 2's copy of attempt 1's
     # original; only the original counts.
     nr_case
@@ -495,30 +500,34 @@ no_runner_cases() {
     nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
     nr_page "$nr_original" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"; echo '[]' > "$nr_dir/annotations-31"
-    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=3
     nr_expect "a chain of copies passes" 0 "$ok_line"
     nr_case
     nr_page "$(nr_jobj 31 "$nr_job" cancelled null '[]' "$T3" "$T3" "$T1")" > "$nr_dir/jobs-3"
     nr_page "$(nr_jobj 21 "$nr_job" cancelled '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-2"
     echo "$nr_annotations" > "$nr_dir/annotations-21"
-    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=3
-    nr_expect "an earlier attempt's jobs that cannot be read fail" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=3
+    nr_expect "an earlier attempt's jobs that cannot be read fail" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '"GitHub Actions 2"' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "cancelled with a runner fails" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "cancelled with a runner fails" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[{"name": "Set up job"}]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "cancelled with steps fails" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "cancelled with steps fails" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_notice_only" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "cancelled without the annotation fails" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "cancelled without the annotation fails" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$(nr_jobj 10 job-a cancelled '""' '[]' "$T0" "$T0" "$T1")" "$nr_original" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-10"; echo "$nr_annotations" > "$nr_dir/annotations-11"
     nr_run "$s" "$(needs_json job-a=cancelled "$nr_job"=success)"
     nr_expect "another job without a runner fails" 1 "FAIL job-a: cancelled"
     check "all-jobs-passed.sh: no runner: another job without a runner fails: no API call" test ! -s "$nr_dir/calls"
+    : > "$nr_dir/calls"
+    nr_run "$s" "$(needs_json job-a=abandoned "$nr_job"=success)"
+    nr_expect "another job abandoned fails" 1 "FAIL job-a: abandoned"
+    check "all-jobs-passed.sh: no runner: another job abandoned fails: no API call" test ! -s "$nr_dir/calls"
     nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
     nr_run "$s" "$(needs_json job-a=success "$nr_job"=failure)"
     nr_expect "the job's failure fails" 1 "FAIL $nr_job: failure"
@@ -528,54 +537,54 @@ no_runner_cases() {
         -GH_TOKEN PATH="$nogh"
     nr_expect "every job passed: no API, no variables, no gh needed" 0 "2 of 2 needed jobs passed"
     nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"
-    nr_run "$s" "$cancelled"
-    nr_expect "the annotations cannot be read" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "the annotations cannot be read" 1 "FAIL $nr_job: abandoned"
     nr_case; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "the jobs cannot be read" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "the jobs cannot be read" 1 "FAIL $nr_job: abandoned"
     nr_case; echo 'not json' > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "malformed jobs" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "malformed jobs" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$nr_ok_job" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "the job not in the attempt's jobs" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "the job not in the attempt's jobs" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$nr_original" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "the job twice in the attempt's jobs" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "the job twice in the attempt's jobs" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$(nr_jobj 11 "$nr_job" success '""' '[]' "$T0" "$T0" "$T1")" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "the API's conclusion not cancelled" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "the API's conclusion not cancelled" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T0" "$T2" "$T3")" > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "started after it was created" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "started after it was created" 1 "FAIL $nr_job: abandoned"
     nr_case
     nr_page '{"id": 11, "name": "'"$nr_job"'", "conclusion": "cancelled", "runner_name": "", "steps": [], "created_at": null, "started_at": null, "completed_at": "'"$T1"'"}' > "$nr_dir/jobs-1"
     echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "no created_at and started_at" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "no created_at and started_at" 1 "FAIL $nr_job: abandoned"
     # Cancelled by hand while queued: no runner and no steps either, but
     # GitHub's annotation says so instead.
     nr_case; nr_page "$(nr_jobj 11 "$nr_job" cancelled '""' '[]' "$T2" "$T2" "$T4")" > "$nr_dir/jobs-1"
     printf '%s\n' '[{"annotation_level": "failure", "message": "The run was canceled by @someone."},' \
         ' {"annotation_level": "notice", "message": "A notice."}]' > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled"
-    nr_expect "cancelled while queued fails" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed"
+    nr_expect "cancelled while queued fails" 1 "FAIL $nr_job: abandoned"
     local v
     for v in GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GH_TOKEN; do
         nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-        nr_run "$s" "$cancelled" "-$v"
-        nr_expect "$v unset" 1 "FAIL $nr_job: cancelled"
+        nr_run "$s" "$missed" "-$v"
+        nr_expect "$v unset" 1 "FAIL $nr_job: abandoned"
     done
     # The jobs of an attempt "x" exist here, so only the check of the
     # variable rejects it.
     nr_case; nr_page "$nr_original" > "$nr_dir/jobs-x"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled" GITHUB_RUN_ATTEMPT=x
-    nr_expect "GITHUB_RUN_ATTEMPT not a number" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=x
+    nr_expect "GITHUB_RUN_ATTEMPT not a number" 1 "FAIL $nr_job: abandoned"
     nr_case; nr_page "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
-    nr_run "$s" "$cancelled" PATH="$nogh"
-    nr_expect "gh missing" 1 "FAIL $nr_job: cancelled"
+    nr_run "$s" "$missed" PATH="$nogh"
+    nr_expect "gh missing" 1 "FAIL $nr_job: abandoned"
 }
 no_runner_cases "$passed"
 # Planted copies of the script, one condition of the exception changed each,
@@ -594,6 +603,7 @@ nr_plant "an earlier attempt's jobs that cannot be read fail: exit 1" \
     's/^\( *\)jobs=\$(jobs_of "\$a") || {.*}$/\1jobs=$(jobs_of "$a") || true/'
 nr_plant "another job without a runner fails: exit 1" 's/\[\[ "\$job" == "\$NO_RUNNER_JOB" && /[[ /'
 nr_plant "cancelled without the annotation fails: exit 1" 's/ \]\] && not_acquired "\$job"; then/ ]]; then/'
+nr_plant "not acquired passes: exit 0" 's/ || "\$result" == abandoned//'
 nr_plant "a copy without an original fails: exit 1" 's/# Carried over from an earlier attempt: its original decides\./return 0/'
 nr_plant "started after it was created: exit 1" 's/ and \.started_at == \.created_at//'
 nr_plant "no created_at and started_at: exit 1" 's/(\.created_at | type) == "string" and //'

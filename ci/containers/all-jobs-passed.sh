@@ -15,10 +15,12 @@
 # Exit status 0 when every needed job passed; 1 when one did not, and when
 # an input is missing, empty or not as described (needs jq).
 #
-# NO_RUNNER_JOB also passes when it was cancelled because GitHub acquired no
-# runner for it, with a ::warning:: line and "ok   <job>: cancelled (no
-# runner acquired)". Only for that job and result does the script read the
-# GitHub API, with gh (GH_TOKEN, and GITHUB_REPOSITORY, GITHUB_RUN_ID and
+# NO_RUNNER_JOB also passes when GitHub acquired no runner for it, with a
+# ::warning:: line and "ok   <job>: <result> (no runner acquired)". GitHub
+# gives such a job the result "abandoned" in the needs context and the
+# conclusion "cancelled" in the jobs API; the script checks a job whose
+# result is abandoned or cancelled. Only for that job and those results does
+# the script read the GitHub API, with gh (GH_TOKEN, and GITHUB_REPOSITORY, GITHUB_RUN_ID and
 # GITHUB_RUN_ATTEMPT as the runner sets them). The jobs of this run attempt
 # must hold exactly one job of that name, cancelled, without a runner and
 # without steps, whose started_at equals its created_at. When its
@@ -28,8 +30,8 @@
 # original is the one job of an earlier attempt with the same name and
 # completed_at that is an original as above. The original's check run must
 # have an annotation that starts with NOT_ACQUIRED. Anything else, a missing
-# variable or gh, or a failed API call fails the job as any other cancelled
-# job.
+# variable or gh, or a failed API call fails the job as any other result
+# but success.
 set -euo pipefail
 
 NO_RUNNER_JOB=unit-tests-macos-arm64
@@ -113,7 +115,7 @@ while IFS=$'\t' read -r job result; do
         echo "ok   $job: $result"
     elif [[ "$job" == prune-caches && "$result" == skipped && "$MASTER_PUSH" == false ]]; then
         echo "ok   $job: $result (not a push to master)"
-    elif [[ "$job" == "$NO_RUNNER_JOB" && "$result" == cancelled ]] && not_acquired "$job"; then
+    elif [[ "$job" == "$NO_RUNNER_JOB" && ( "$result" == cancelled || "$result" == abandoned ) ]] && not_acquired "$job"; then
         echo "::warning::$job: no runner acquired; its tests did not run in this run attempt"
         echo "ok   $job: $result (no runner acquired)"
     else

@@ -958,8 +958,9 @@ jobs:
     # and all unit test suites of test_bitcoin
     # (ci/containers/macos-arm64-tests.sh, with macOS's /bin/bash), and
     # uploads the logs when that fails. Builds nothing and runs no image.
-    # When GitHub assigns no runner to the job, it is cancelled, and
-    # all-jobs-passed passes with a warning (ci/containers/all-jobs-passed.sh).
+    # When GitHub assigns no runner to the job, it ends abandoned (cancelled
+    # in the jobs API), and all-jobs-passed passes with a warning
+    # (ci/containers/all-jobs-passed.sh).
     needs: build-macos-arm64
     runs-on: macos-26
     permissions:
@@ -1437,11 +1438,11 @@ jobs:
     # needs: ends in success, except that prune-caches may be skipped when the
     # run is not a push to master (ci/containers/all-jobs-passed.sh prints
     # each job's result). Runs whatever the needed jobs' results are
-    # (always()); a needed job that failed, was cancelled or was skipped
-    # makes it fail, except the one cancelled job for which the jobs API and
-    # its annotations show that GitHub acquired no runner (the script's
-    # NO_RUNNER_JOB, which passes with a warning; the script reads the API
-    # only then). test-image-tag.sh checks that needs: lists every other job
+    # (always()); a needed job that failed, was cancelled, abandoned or
+    # skipped makes it fail, except the one job, abandoned or cancelled, for
+    # which the jobs API and its annotations show that GitHub acquired no
+    # runner (the script's NO_RUNNER_JOB, which passes with a warning; the
+    # script reads the API only then). test-image-tag.sh checks that needs: lists every other job
     # and that the job is written as here.
     needs:
       - functional-tests
