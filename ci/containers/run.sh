@@ -46,8 +46,8 @@ container runs as root, as in CI; afterwards the files it wrote are given back
 to the caller (not needed and not done with rootless Docker or Podman, where
 container root already is the caller). The unit-tests-tsan mode runs with
 --security-opt seccomp=unconfined, as in CI: it turns address randomisation
-off for its tests, which Docker's default seccomp filter refuses. The
-sanitizer modes (unit-tests-asan, unit-tests-tsan, fuzz-corpus,
+off for its configure and tests, which Docker's default seccomp filter
+refuses. The sanitizer modes (unit-tests-asan, unit-tests-tsan, fuzz-corpus,
 functional-tests-asan) get CCACHE_DISABLE=1, as in CI, so their objects do
 not evict the cache.
 EOF
@@ -212,10 +212,10 @@ main() {
         exec {lock}>> "$cache/run.lock"
         flock -n "$lock" || { echo "Waiting for another container's depends build on $cache" >&2; flock "$lock"; }
     fi
-    # The ThreadSanitizer mode turns address randomisation off (setarch -R;
-    # gcc 14's ThreadSanitizer runtime stops at start under the address
-    # randomisation of current kernels, see entrypoint.sh), which Docker's
-    # default seccomp filter refuses. As
+    # The ThreadSanitizer mode turns address randomisation off for configure
+    # and its tests (setarch -R; gcc 14's ThreadSanitizer runtime stops at
+    # start under the address randomisation of current kernels, see
+    # entrypoint.sh), which Docker's default seccomp filter refuses. As
     # in CI the sanitizer modes build without ccache: their objects never
     # match the cached ones and would only evict them.
     [[ "$mode" != unit-tests-tsan ]] || run+=(--security-opt seccomp=unconfined)

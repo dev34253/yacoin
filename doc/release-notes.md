@@ -68,6 +68,11 @@ Unreleased
   `/dev/null` or a named pipe) they fail. A backup into a directory works as before.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
+- The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
+  `configure` with address randomisation off, and stops after `configure`, naming the `config.log` and the check (or
+  the missing `config.log`), when the build or one of its sub-configures (`src/secp256k1`, `src/univalue`) answered as
+  for a cross build, a big-endian host or, where it checks for one, a native compiler that does not work, or has no
+  answer to the cross-compiling or byte-order check.
 
 ### Build changes
 
