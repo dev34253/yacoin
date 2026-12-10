@@ -373,8 +373,11 @@ warning. Any other result (`failure`, `cancelled`, `abandoned`, `skipped` or any
 the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`) and whether the run is a push to `master`
 through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
 cancelled `unit-tests-macos-arm64` does it read the jobs of the run attempt and the job's annotations with `gh` (the job has `actions: read` and
-`checks: read`); any error there fails it. `test-image-tag.sh` tests the script with planted results and a fake `gh` (so running it
-locally needs jq), with planted copies of the script that must fail, and checks that the workflow's jobs are plain keys at two spaces
-with `jobs:` as the last top-level key, that the workflow uses no `continue-on-error`, and that `all-jobs-passed` needs every other
-job, runs always and is written as the check expects; planted copies of the workflow (a job left out of `needs`, a job added without
-an entry, a misspelt entry, another `if:`, a commented or quoted job key, among others) must fail.
+`checks: read`); a read that fails with a server error (HTTP 5xx), an i/o or TLS handshake timeout or a reset connection is tried
+again after 5, 15 and 30 seconds (4 tries in all), and any error that remains fails it; the error names the HTTP status or the kind
+of error, and the number of tries when the read was tried again. `test-image-tag.sh` tests the script with planted results and a
+fake `gh` (so running it locally needs jq), with planted copies of the script that must fail, and
+checks that the workflow's jobs are plain keys at two spaces with `jobs:` as the last top-level key, that the workflow uses no
+`continue-on-error`, and that `all-jobs-passed` needs every other job, runs always and is written as the check expects; planted copies
+of the workflow (a job left out of `needs`, a job added without an entry, a misspelt entry, another `if:`, a commented or quoted job
+key, among others) must fail.
