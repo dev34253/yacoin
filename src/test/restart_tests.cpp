@@ -1629,8 +1629,14 @@ BOOST_AUTO_TEST_CASE(genesis_unreadable_on_empty_chain)
             return Known(hash1) ? 3 : 0;
         }, DataFile("child-stderr.log"));
     }
-    KNOWN_FAILURE_EQUAL("MG-081", child.status, "exit 0",
-                        ChildExitsWithStatus1() ? std::string("exit 1") : strprintf("signal %d", SIGSEGV));
+    const std::string expectedStatus = ChildExitsWithStatus1() ? std::string("exit 1") : strprintf("signal %d", SIGSEGV);
+    if (child.status != expectedStatus) {
+        BOOST_TEST_MESSAGE("child status: " << child.status << " (expected " << expectedStatus << ")");
+        BOOST_TEST_MESSAGE("===== child stderr begin =====\n"
+                           << (child.err.empty() ? std::string("(empty)") : child.err)
+                           << "\n===== child stderr end =====");
+    }
+    KNOWN_FAILURE_EQUAL("MG-081", child.status, "exit 0", expectedStatus);
 
     {
         LOCK(cs_main);

@@ -110,11 +110,10 @@ jobs:
           if-no-files-found: error
   run-macos-arm64:
     # Downloads the arm64 programs of build-macos-arm64, starts yacoind and
-    # yacoin-cli with -version and runs every unit test suite 32 times: 30
-    # runs with one suite per CPU at a time, then two runs with one suite at
-    # a time, on five legs: three on macos-15, two on macos-26. Prints each
-    # run's PASS and FAIL lines, the whole log of each failing suite and a
-    # table of failures per suite; uploads all logs. Builds nothing.
+    # yacoin-cli with -version and runs the restart_tests suite 100 times,
+    # three copies at a time, on three legs, all on macos-15. Prints each
+    # run's PASS and FAIL lines, the whole log of each failing copy and a
+    # table of failures per copy; uploads all logs. Builds nothing.
     needs: build-macos-arm64
     strategy:
       fail-fast: false
@@ -126,14 +125,10 @@ jobs:
             leg: 2
           - runner: macos-15
             leg: 3
-          - runner: macos-26
-            leg: 4
-          - runner: macos-26
-            leg: 5
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
@@ -171,46 +166,49 @@ jobs:
             [ "$rc" -eq 0 ] || status=1
           done
           exit "$status"
-      - name: unit tests, 32 runs
-        # Each run of run-unit-suites.sh (with /bin/bash) writes its logs to
-        # unit-logs/loop-<n> under the runner's temp dir and is stopped after
-        # 15 minutes. After each run: the whole log of each failing suite,
-        # between "===== begin" and "===== end" lines; for a stopped run, the
-        # log of each suite without Boost.Test's "No errors" summary. At the
-        # end: per suite, the runs it failed in. Fails when any run failed.
+      - name: restart_tests, 100 runs of three copies
+        # Each run of run-unit-suites.sh (with /bin/bash) runs three copies of
+        # restart_tests at a time, writes their logs to unit-logs/loop-<n>
+        # under the runner's temp dir (<copy>-restart_tests.log, copies 0 to
+        # 2) and is stopped after two minutes. After each run: the whole log
+        # of each failing copy (a log without Boost.Test's "No errors"
+        # summary), between "===== begin" and "===== end" lines; all logs of
+        # the run when the number of FAIL lines differs from the number of
+        # such logs. At the end: per copy, the runs it failed in. Fails when
+        # any run failed.
         if: ${{ !cancelled() }}
-        timeout-minutes: 40
+        timeout-minutes: 25
         shell: bash
         run: |
           bin="$RUNNER_TEMP/arm64/test_bitcoin"
-          ncpu=$(sysctl -n hw.ncpu)
-          limit=900
-          loops=32
-          parallel_loops=30
+          suite=restart_tests
+          copies=3
+          limit=120
+          loops=100
           root="$RUNNER_TEMP/unit-logs"
           fails="$RUNNER_TEMP/unit-fails.txt"
           mkdir -p "$root"
           : > "$fails"
+          selectors=()
+          for _ in $(seq 1 "$copies"); do selectors+=("$suite"); done
           print_log() {
             echo "===== begin loop-$1 $2 ====="
             cat "$3"
             echo "===== end loop-$1 $2 ====="
           }
-          suite_of() {
+          copy_of() {
             local name="${1##*/}"
-            name="${name#*-}"
             echo "${name%.log}"
           }
           status=0
           for loop in $(seq 1 "$loops"); do
-            if [ "$loop" -le "$parallel_loops" ]; then jobs=$ncpu; else jobs=1; fi
             logdir="$root/loop-$loop"
             marker="$root/loop-$loop.stopped"
-            echo "===== loop $loop of $loops: $jobs suites at a time ====="
+            echo "===== loop $loop of $loops: $copies copies of $suite at a time ====="
             rc=0
             # In a process group of its own, which the watchdog stops.
             perl -e 'setpgrp(0, 0); exec @ARGV' /bin/bash contrib/devtools/run-unit-suites.sh \
-              "$bin" "$logdir" "$jobs" &
+              "$bin" "$logdir" "$copies" "${selectors[@]}" &
             pid=$!
             ( sleep "$limit" & spid=$!; trap 'kill "$spid"; exit 0' TERM; wait "$spid"; : > "$marker"; kill -TERM -- "-$pid" ) &
             watchdog=$!
@@ -219,33 +217,39 @@ jobs:
             wait "$watchdog" 2>/dev/null || true
             echo "loop $loop: exit status $rc"
             [ "$rc" -eq 0 ] || status=1
+            [ ! -f "$marker" ] || echo "loop $loop: stopped after $limit seconds"
+            nbad=0
+            for log in "$logdir"/*.log; do
+              [ -f "$log" ] || continue
+              if grep -qx '\*\*\* No errors detected' "$log"; then continue; fi
+              nbad=$((nbad + 1))
+              copy=$(copy_of "$log")
+              echo "$loop $copy" >> "$fails"
+              print_log "$loop" "$copy" "$log"
+            done
             if [ -f "$marker" ]; then
-              echo "loop $loop: stopped after $limit seconds"
-              for log in "$logdir"/*.log; do
-                [ -f "$log" ] || continue
-                if grep -qx '\*\*\* No errors detected' "$log"; then continue; fi
-                suite=$(suite_of "$log")
-                echo "$loop $suite" >> "$fails"
-                print_log "$loop" "$suite" "$log"
-              done
+              :
             elif [ -f "$logdir/summary.txt" ]; then
-              while read -r _ suite _; do
-                echo "$loop $suite" >> "$fails"
+              nfail=$(grep -c '^FAIL' "$logdir/summary.txt" || true)
+              if [ "$nfail" -ne "$nbad" ]; then
+                echo "loop $loop: $nfail FAIL lines, $nbad logs without the summary; all logs of the loop:"
+                echo "$loop unmatched" >> "$fails"
                 for log in "$logdir"/*.log; do
                   [ -f "$log" ] || continue
-                  if [ "$(suite_of "$log")" = "$suite" ]; then print_log "$loop" "$suite" "$log"; fi
+                  print_log "$loop" "$(copy_of "$log")" "$log"
                 done
-              done < <(grep '^FAIL' "$logdir/summary.txt" || true)
+              fi
             else
               echo "loop $loop: no summary.txt"
             fi
           done
-          echo "===== failures per suite over $loops loops ====="
+          echo "===== failures per copy over $loops loops of $copies copies ====="
           if [ -s "$fails" ]; then
             awk -v loops="$loops" '{ n[$2]++; l[$2] = l[$2] " " $1 }
               END { for (s in n) printf "%-40s %d of %d loops failed (loops:%s)\n", s, n[s], loops, l[s] }' "$fails" | sort
+            echo "failed copy runs: $(grep -vc ' unmatched$' "$fails" || true) of $((loops * copies))"
           else
-            echo "no suite failed in any loop"
+            echo "no copy failed in any loop"
           fi
           exit "$status"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
