@@ -202,12 +202,17 @@ from `https://bitcoincore.org/depends-sources/sdks/` when the cache does not hol
 in `/cache/depends-sources/sdks/<SHA-256>/`, inside the depends entry each macOS CI job saves; without one, every run downloads it. The
 entrypoint unpacks it to `/opt/macos-sdk` (`SDK_PATH`). How the SDK file is made from Xcode is in `depends/README.md` (macOS
 SDK). After the install the entrypoint prints, for each program of the mode, its file type (`file`, without the flags), its
-architectures (`llvm-lipo -archs`) and its version load command (`LC_BUILD_VERSION`: platform, `minos`, `sdk`).
+architectures (`llvm-lipo -archs`) and its version load command (`LC_BUILD_VERSION`: platform, `minos`, `sdk`). The
+`build-arm64` mode then checks with `contrib/devtools/adhoc-signature-check.py` that each program carries an ad-hoc code
+signature whose page hashes match its contents. It prints one line per program, `<program>: Signature=adhoc` or
+`<program>: no ad-hoc signature`, and after the lines of all programs the mode stops if one of them has no ad-hoc
+signature.
 
 The `build` mode makes `yacoind`, `yacoin-cli`, `yacoin-qt` and `test_bitcoin` for x86_64; depends builds Qt with clang 18
 against the SDK. CI's `build-macos` job uploads `yacoind-macos`, `yacoin-qt-macos` and `yacoin-cli-macos`. The `build-arm64`
 mode makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 (`aarch64-apple-darwin`), against depends built with
-`NO_QT=1` and configured with `--without-gui`; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64` and
+`NO_QT=1` and configured with `--without-gui`, linked with an ad-hoc code signature, which macOS on Apple silicon needs
+to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64` and
 `yacoin-cli-macos-arm64`.
 
 ## Lint
