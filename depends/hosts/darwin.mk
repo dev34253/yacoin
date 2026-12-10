@@ -34,7 +34,13 @@ darwin_LDFLAGS=-Wl,-platform_version,macos,$(OSX_MIN_VERSION),$(OSX_SDK_VERSION)
 ifneq ($(build_os),darwin)
 darwin_CC += -mlinker-version=$(LD64_VERSION)
 darwin_CXX += -mlinker-version=$(LD64_VERSION)
+# lld writes an ad-hoc code signature into the arm64 programs and none into
+# the x86_64 ones.
+ifeq ($(host_arch),aarch64)
+darwin_LDFLAGS += -Wl,-adhoc_codesign -fuse-ld=lld
+else
 darwin_LDFLAGS += -Wl,-no_adhoc_codesign -fuse-ld=lld
+endif
 endif
 
 darwin_release_CFLAGS=-O2
