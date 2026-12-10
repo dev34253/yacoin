@@ -53,6 +53,12 @@
 #   - all-jobs-passed.sh passes only when every needed job succeeded (and
 #     prune-caches succeeded or, outside a push to master, was skipped), and
 #     fails on any other result and on empty, malformed or missing input;
+#   - macos-arm64-tests.sh, on fake programs: prints the bash version, both
+#     -version outputs with their exit statuses (also into LOGDIR/version.txt)
+#     and run-unit-suites.sh's lines (logs in LOGDIR/suites), from any working
+#     directory; exits 1 when a -version run or a suite fails, after running
+#     every part; names a missing or not executable program and runs nothing;
+#     exits 2 for a wrong number of arguments;
 #   - the workflow's jobs are plain keys at two spaces under jobs:, the last
 #     top-level key; the workflow holds no continue-on-error; all-jobs-passed
 #     needs every other job, runs always and is written as expected; exactly
@@ -364,6 +370,84 @@ input_error "NEEDS_JSON empty" false '' "NEEDS_JSON is empty or unset"
 input_error "NEEDS_JSON unset" false - "NEEDS_JSON is empty or unset"
 input_error "MASTER_PUSH unset" - "$all_ok" "not true or false"
 input_error "MASTER_PUSH not true or false" yes "$all_ok" "not true or false"
+
+echo "== macos-arm64-tests.sh =="
+mat="$HERE/macos-arm64-tests.sh"
+# mat_tree <dir>: fakes of the three programs in <dir>/bin. Each call is
+# recorded in $MAT_CALLS. The -version runs exit with FAKE_YACOIND_STATUS and
+# FAKE_CLI_STATUS (default 0); test_bitcoin lists the suites alpha_tests and
+# beta_tests, and beta_tests fails when FAKE_FAIL_BETA is set.
+mat_tree() {
+    mkdir -p "$1/bin"
+    printf '%s\n' '#!/bin/sh' 'echo "yacoind $*" >> "$MAT_CALLS"' 'echo "Yacoin version: v0.0.0-fake"' \
+        'exit "${FAKE_YACOIND_STATUS:-0}"' > "$1/bin/yacoind"
+    printf '%s\n' '#!/bin/sh' 'echo "yacoin-cli $*" >> "$MAT_CALLS"' 'echo "Yacoin Core RPC client version v0.0.0-fake"' \
+        'exit "${FAKE_CLI_STATUS:-0}"' > "$1/bin/yacoin-cli"
+    printf '%s\n' '#!/bin/sh' 'echo "test_bitcoin $1" >> "$MAT_CALLS"' 'case "$1" in' \
+        "--list_content) printf 'alpha_tests*\\n    a_case*\\nbeta_tests*\\n    b_case*\\n' >&2; exit 0 ;;" \
+        '--run_test=beta_tests) if [ -n "${FAKE_FAIL_BETA:-}" ]; then echo "beta_tests failed" >&2; exit 201; fi ;;' \
+        'esac' "printf '\\n*** No errors detected\\n' >&2" > "$1/bin/test_bitcoin"
+    chmod +x "$1/bin/yacoind" "$1/bin/yacoin-cli" "$1/bin/test_bitcoin"
+}
+# mat_run <dir> [VAR=value...] -- [argument...]: runs the script in <dir>
+# with these variables; sets st (exit status) and out (stdout and stderr).
+mat_run() {
+    local dir="$1" vars=()
+    shift
+    while [[ "$1" != -- ]]; do vars+=("$1"); shift; done
+    shift
+    : > "$dir/calls"
+    st=0
+    out=$(cd "$dir" && env MAT_CALLS="$dir/calls" ${vars[@]+"${vars[@]}"} bash "$mat" "$@" 2>&1) || st=$?
+}
+has_line() { grep -qxF "$1" <<< "$out"; }
+d="$work/mat-pass"; mat_tree "$d"
+mat_run "$d" -- bin logs 2
+check "macos-arm64-tests.sh: all pass: exit 0" test "$st" = 0
+check "macos-arm64-tests.sh: all pass: prints the bash version" has_line "bash $BASH_VERSION, $(uname -sm)"
+check "macos-arm64-tests.sh: all pass: prints yacoind's version line" has_line "Yacoin version: v0.0.0-fake"
+check "macos-arm64-tests.sh: all pass: prints yacoin-cli's version line" has_line "Yacoin Core RPC client version v0.0.0-fake"
+check "macos-arm64-tests.sh: all pass: yacoind -version: exit status 0" has_line "yacoind -version: exit status 0"
+check "macos-arm64-tests.sh: all pass: yacoin-cli -version: exit status 0" has_line "yacoin-cli -version: exit status 0"
+check "macos-arm64-tests.sh: all pass: both suites pass" has_line "2 passed, 0 failed (logs: logs/suites)"
+check "macos-arm64-tests.sh: all pass: version.txt holds both exit statuses" \
+    test "$(grep -c -e '^yacoind -version: exit status 0$' -e '^yacoin-cli -version: exit status 0$' "$d/logs/version.txt")" = 2
+check "macos-arm64-tests.sh: all pass: the suites' summary is in LOGDIR/suites" test -f "$d/logs/suites/summary.txt"
+mat_run "$d" FAKE_YACOIND_STATUS=1 -- bin logs 2
+check "macos-arm64-tests.sh: yacoind -version fails: exit 1" test "$st" = 1
+check "macos-arm64-tests.sh: yacoind -version fails: prints its exit status" has_line "yacoind -version: exit status 1"
+check "macos-arm64-tests.sh: yacoind -version fails: the suites still run" has_line "2 passed, 0 failed (logs: logs/suites)"
+mat_run "$d" FAKE_CLI_STATUS=3 -- bin logs 2
+check "macos-arm64-tests.sh: yacoin-cli -version fails: exit 1" test "$st" = 1
+check "macos-arm64-tests.sh: yacoin-cli -version fails: prints its exit status" has_line "yacoin-cli -version: exit status 3"
+check "macos-arm64-tests.sh: yacoin-cli -version fails: the suites still run" has_line "2 passed, 0 failed (logs: logs/suites)"
+mat_run "$d" FAKE_FAIL_BETA=1 -- bin logs 2
+check "macos-arm64-tests.sh: a suite fails: exit 1" test "$st" = 1
+check "macos-arm64-tests.sh: a suite fails: its FAIL line" has_line "FAIL beta_tests"
+check "macos-arm64-tests.sh: a suite fails: its log in LOGDIR/suites" grep -q 'beta_tests failed' "$d"/logs/suites/*-beta_tests.log
+for p in test_bitcoin yacoind yacoin-cli; do
+    d="$work/mat-no-$p"; mat_tree "$d"; rm "$d/bin/$p"
+    mat_run "$d" -- bin logs 2
+    check "macos-arm64-tests.sh: $p missing: exit 1" test "$st" = 1
+    check "macos-arm64-tests.sh: $p missing: named" has_line "bin/$p: missing or not executable"
+    check "macos-arm64-tests.sh: $p missing: nothing runs" test ! -s "$d/calls" -a ! -e "$d/logs"
+done
+d="$work/mat-noexec"; mat_tree "$d"; chmod -x "$d/bin/test_bitcoin"
+mat_run "$d" -- bin logs 2
+check "macos-arm64-tests.sh: test_bitcoin not executable: exit 1 and named" \
+    test "$st:$(has_line "bin/test_bitcoin: missing or not executable" && echo y)" = 1:y
+d="$work/mat-pass"
+mat_run "$d" -- bin logs
+check "macos-arm64-tests.sh: two arguments: exit 2" test "$st" = 2
+mat_run "$d" -- bin logs 2 extra
+check "macos-arm64-tests.sh: four arguments: exit 2" test "$st" = 2
+# Relative paths from another working directory: run-unit-suites.sh is found
+# from the script's own directory.
+mkdir -p "$d/elsewhere"
+mat_run "$d/elsewhere" -- ../bin ../logs-elsewhere 1
+check "macos-arm64-tests.sh: from another working directory: exit 0" test "$st" = 0
+check "macos-arm64-tests.sh: from another working directory: both suites pass" \
+    has_line "2 passed, 0 failed (logs: ../logs-elsewhere/suites)"
 
 echo "== the workflow's caches =="
 # The cache steps of a workflow, read without a YAML parser from the layout

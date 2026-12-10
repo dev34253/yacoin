@@ -10,8 +10,9 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `windows`, `macos` |
 | `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, the Windows release build, and the macOS release builds for x86_64 and arm64 |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
-| `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, and of `all-jobs-passed.sh` |
+| `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, of `all-jobs-passed.sh` and of `macos-arm64-tests.sh` |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
+| `macos-arm64-tests.sh` | Runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`) of the arm64 macOS programs on an arm64 Mac |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
 | `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), image tags, digest pins, depends' prefix stamp and `dev.sh`'s shared cache (both without Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone |

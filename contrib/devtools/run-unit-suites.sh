@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs Boost unit test suites of test_bitcoin as separate parallel processes.
 # Used by dev.sh (unit, asan), the unit test modes of the CI images
-# (ci/containers/entrypoint.sh) and "make cov-unit".
+# (ci/containers/entrypoint.sh), "make cov-unit" and
+# ci/containers/macos-arm64-tests.sh.
 #
 # Usage: run-unit-suites.sh [--exclude-cases LIST] BIN LOGDIR JOBS [SELECTOR...]
 #
