@@ -58,8 +58,13 @@
 #     the original of a copy carried over from an earlier attempt, and its
 #     check run has GitHub's "not acquired" annotation; every other case of
 #     that job, any other job, a missing variable or gh, and an API error
-#     fail; a run where every job passed reads no API; planted copies of the
-#     script, each with one condition changed, must fail their named case;
+#     fail; an API read that fails with a server error (HTTP 5xx), a timeout
+#     or a reset connection is tried again, 4 tries in all, waiting 5, 15
+#     and 30 seconds (a fake sleep), and any other error is not; a read
+#     that still fails names the HTTP status or the kind of error, and the
+#     tries when it was tried again; a run where every job
+#     passed reads no API; planted copies of the script, each with one
+#     condition changed, must fail their named case;
 #   - macos-arm64-tests.sh, on fake programs: prints the bash version, both
 #     -version outputs with their exit statuses (also into LOGDIR/version.txt)
 #     and run-unit-suites.sh's lines (logs in LOGDIR/suites), from any working
@@ -390,8 +395,11 @@ input_error "MASTER_PUSH not true or false" yes "$all_ok" "not true or false"
 # "gh api [--paginate] <path>" for the jobs of attempt <n> of run 7 of o/r
 # with the file jobs-<n> of the case's directory (several JSON documents for
 # several pages) and for the annotations of check run <id> with
-# annotations-<id>; without the file it fails as an HTTP error. Every call is
-# recorded in calls.
+# annotations-<id>; without the file it fails as an HTTP error. While the
+# file <file>.errors has lines, a call for <file> prints its first line on
+# stderr, removes it and fails, as gh does on an HTTP error or a timeout.
+# Every call is recorded in calls; a fake sleep next to it records "sleep
+# <seconds>" there and returns at once.
 nr_job=unit-tests-macos-arm64
 ghstub="$work/gh-stub"
 mkdir -p "$ghstub"
@@ -401,8 +409,11 @@ printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$GH_STUB_DIR/calls"' '[ "$1" = api ] ||
     '        f=${1#repos/o/r/actions/runs/7/attempts/}; f="jobs-${f%%/*}" ;;' \
     '    repos/o/r/check-runs/*/annotations) f=${1#repos/o/r/check-runs/}; f="annotations-${f%%/*}" ;;' \
     '    *) echo "unexpected: $1" >&2; exit 3 ;;' 'esac' \
+    'e="$GH_STUB_DIR/$f.errors"' \
+    'if [ -s "$e" ]; then head -n 1 "$e" >&2; tail -n +2 "$e" > "$e.rest"; mv "$e.rest" "$e"; exit 1; fi' \
     '[ -f "$GH_STUB_DIR/$f" ] || { echo "gh: HTTP 404 ($f)" >&2; exit 1; }' 'cat "$GH_STUB_DIR/$f"' > "$ghstub/gh"
-chmod +x "$ghstub/gh"
+printf '%s\n' '#!/bin/sh' 'echo "sleep $*" >> "$GH_STUB_DIR/calls"' > "$ghstub/sleep"
+chmod +x "$ghstub/gh" "$ghstub/sleep"
 # A PATH with bash and jq only, no gh.
 nogh="$work/no-gh"
 mkdir -p "$nogh"
@@ -429,13 +440,15 @@ nr_n=0
 nr_case() { nr_n=$((nr_n + 1)); nr_dir="$work/no-runner-$nr_n"; mkdir -p "$nr_dir"; : > "$nr_dir/calls"; }
 # nr_run <script> <needs JSON> [-<VAR> | <VAR>=<value>]...: runs the script
 # with MASTER_PUSH=false, the needs, GITHUB_REPOSITORY=o/r, GITHUB_RUN_ID=7,
-# GITHUB_RUN_ATTEMPT=1, GH_TOKEN=x and the fake gh first on PATH; -<VAR>
-# leaves a variable out, <VAR>=<value> sets one. Sets nr_st and nr_out.
+# GITHUB_RUN_ATTEMPT=1, GH_TOKEN=x, ALL_JOBS_PASSED_NO_BACKOFF=1 and the
+# fake gh and sleep first on PATH; -<VAR> leaves a variable out,
+# <VAR>=<value> sets one. Sets nr_st and nr_out.
 nr_run() {
     local script="$1" needs="$2" a k
     shift 2
     local -A nr_vars=([PATH]="$ghstub:$PATH" [GH_STUB_DIR]="$nr_dir" [MASTER_PUSH]=false [NEEDS_JSON]="$needs"
-                      [GITHUB_REPOSITORY]=o/r [GITHUB_RUN_ID]=7 [GITHUB_RUN_ATTEMPT]=1 [GH_TOKEN]=x)
+                      [GITHUB_REPOSITORY]=o/r [GITHUB_RUN_ID]=7 [GITHUB_RUN_ATTEMPT]=1 [GH_TOKEN]=x
+                      [ALL_JOBS_PASSED_NO_BACKOFF]=1)
     for a in "$@"; do
         if [[ "$a" == -* ]]; then unset "nr_vars[${a#-}]"; else nr_vars[${a%%=*}]=${a#*=}; fi
     done
@@ -450,13 +463,31 @@ nr_expect() {
     check "all-jobs-passed.sh: no runner: $1: exit $2" test "$nr_st" = "$2"
     if [[ -n "${3:-}" ]]; then check "all-jobs-passed.sh: no runner: $1: prints '$3'" grep -qxF "$3" <<< "$nr_out"; fi
 }
+# nr_calls <name> <n> <what> <call>: the last case's calls hold <call>
+# exactly <n> times.
+nr_calls() {
+    check "all-jobs-passed.sh: no runner: $1: $2 $3" test "$(grep -cxF -- "$4" "$nr_dir/calls")" = "$2"
+}
+# nr_sleeps <name> <seconds>...: the last case waited exactly these delays,
+# in this order (none without a delay given).
+nr_sleeps() {
+    local name="$1" delays="" got
+    shift
+    (( $# == 0 )) || delays=$(printf 'sleep %s\n' "$@")
+    got=$(grep '^sleep' "$nr_dir/calls" || true)
+    check "all-jobs-passed.sh: no runner: $name: waits ${*:-no delay}" test "$got" = "$delays"
+}
 # no_runner_cases <script>: the cases of the exception, run on <script>.
 no_runner_cases() {
     # GitHub gives a job that no runner acquired the result "abandoned" in
     # the needs context ("cancelled" in the jobs API); one case passes
     # "cancelled" too.
-    local s="$1" missed ok_line warn_line
+    local s="$1" missed ok_line warn_line jobs_path jobs_call ann_call e504 k
     missed=$(needs_json job-a=success "$nr_job"=abandoned)
+    jobs_path="repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
+    jobs_call="api --paginate $jobs_path"
+    ann_call="api --paginate repos/o/r/check-runs/11/annotations"
+    e504="gh: We couldn't respond to your request in time. Sorry about that. (HTTP 504)"
     ok_line="ok   $nr_job: abandoned (no runner acquired)"
     warn_line="::warning::$nr_job: no runner acquired; its tests did not run in this run attempt"
     nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
@@ -545,6 +576,96 @@ no_runner_cases() {
     nr_case; echo 'not json' > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
     nr_run "$s" "$missed"
     nr_expect "malformed jobs" 1 "FAIL $nr_job: abandoned"
+    nr_calls "malformed jobs" 1 "read of the jobs" "$jobs_call"
+    # A read that fails with a server error (HTTP 5xx), a timeout or a reset
+    # connection is tried again, 4 tries in all; any other failure is not.
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    echo "$e504" > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "504 then 200 passes" 0 "$ok_line"
+    check "all-jobs-passed.sh: no runner: 504 then 200 passes: with a warning" grep -qxF "$warn_line" <<< "$nr_out"
+    nr_calls "504 then 200 passes" 2 "reads of the jobs" "$jobs_call"
+    nr_sleeps "504 then 200 passes"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    printf '%s\n' "$e504" "$e504" "$e504" "$e504" "$e504" > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "504 throughout fails" 1 "FAIL $nr_job: abandoned"
+    check "all-jobs-passed.sh: no runner: 504 throughout fails: names the status and the tries" grep -qxF \
+        "::error::$nr_job: cannot read the jobs of this run attempt (HTTP 504 after 4 tries)" <<< "$nr_out"
+    nr_calls "504 throughout fails" 4 "reads of the jobs" "$jobs_call"
+    nr_sleeps "504 throughout fails"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    printf '%s\n' "$e504" "$e504" "$e504" "$e504" > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed" -ALL_JOBS_PASSED_NO_BACKOFF
+    nr_expect "504 throughout without ALL_JOBS_PASSED_NO_BACKOFF" 1 "FAIL $nr_job: abandoned"
+    nr_sleeps "504 throughout without ALL_JOBS_PASSED_NO_BACKOFF" 5 15 30
+    nr_calls "504 throughout without ALL_JOBS_PASSED_NO_BACKOFF" 4 "reads of the jobs" "$jobs_call"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    echo "gh: Not Found (HTTP 404)" > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "404 is not tried again" 1 "FAIL $nr_job: abandoned"
+    check "all-jobs-passed.sh: no runner: 404 is not tried again: names the status" grep -qxF \
+        "::error::$nr_job: cannot read the jobs of this run attempt (HTTP 404)" <<< "$nr_out"
+    nr_calls "404 is not tried again" 1 "read of the jobs" "$jobs_call"
+    # "HTTP 503" inside the message of another status.
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    echo "gh: Validation Failed: HTTP 503 (HTTP 422)" > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "422 naming a 503 is not tried again" 1 "FAIL $nr_job: abandoned"
+    nr_calls "422 naming a 503 is not tried again" 1 "read of the jobs" "$jobs_call"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    printf '%s\n' "error connecting to api.github.com" "check your internet connection or https://githubstatus.com" \
+        > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "an error without a status is not tried again" 1 "FAIL $nr_job: abandoned"
+    nr_calls "an error without a status is not tried again" 1 "read of the jobs" "$jobs_call"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    echo "Get \"https://api.github.com/$jobs_path\": net/http: TLS handshake timeout" > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "a timeout then 200 passes" 0 "$ok_line"
+    nr_calls "a timeout then 200 passes" 2 "reads of the jobs" "$jobs_call"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    for k in 1 2 3 4; do
+        echo "Get \"https://api.github.com/$jobs_path\": dial tcp 192.0.2.1:443: i/o timeout"
+    done > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "a timeout throughout fails" 1 "FAIL $nr_job: abandoned"
+    check "all-jobs-passed.sh: no runner: a timeout throughout fails: names the timeout and the tries" grep -qxF \
+        "::error::$nr_job: cannot read the jobs of this run attempt (timeout after 4 tries)" <<< "$nr_out"
+    nr_calls "a timeout throughout fails" 4 "reads of the jobs" "$jobs_call"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    echo "Get \"https://api.github.com/$jobs_path\": read tcp 192.0.2.2:50122->192.0.2.1:443: read: connection reset by peer" \
+        > "$nr_dir/jobs-1.errors"
+    nr_run "$s" "$missed"
+    nr_expect "a reset connection then 200 passes" 0 "$ok_line"
+    nr_calls "a reset connection then 200 passes" 2 "reads of the jobs" "$jobs_call"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    echo "gh: HTTP 502" > "$nr_dir/annotations-11.errors"
+    nr_run "$s" "$missed"
+    nr_expect "annotations: 502 then 200 passes" 0 "$ok_line"
+    nr_calls "annotations: 502 then 200 passes" 2 "reads of the annotations" "$ann_call"
+    nr_case; nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
+    printf '%s\n' "gh: HTTP 503" "gh: HTTP 503" "gh: HTTP 503" "gh: HTTP 503" > "$nr_dir/annotations-11.errors"
+    nr_run "$s" "$missed"
+    nr_expect "annotations: 503 throughout fails" 1 "FAIL $nr_job: abandoned"
+    check "all-jobs-passed.sh: no runner: annotations: 503 throughout fails: names the status and the tries" grep -qxF \
+        "::error::$nr_job: cannot read the annotations of job 11 (HTTP 503 after 4 tries)" <<< "$nr_out"
+    nr_calls "annotations: 503 throughout fails" 4 "reads of the annotations" "$ann_call"
+    # The jobs of an earlier attempt, read for a copy.
+    nr_case
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"; echo "$e504" > "$nr_dir/jobs-1.errors"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=2
+    nr_expect "an earlier attempt's jobs: 504 then 200 passes" 0 "$ok_line"
+    nr_case
+    nr_page "$(nr_jobj 21 "$nr_job" cancelled null '[]' "$T2" "$T2" "$T1")" > "$nr_dir/jobs-2"
+    nr_page "$nr_ok_job" "$nr_original" > "$nr_dir/jobs-1"
+    printf '%s\n' "$e504" "$e504" "$e504" "$e504" > "$nr_dir/jobs-1.errors"
+    echo "$nr_annotations" > "$nr_dir/annotations-11"; echo '[]' > "$nr_dir/annotations-21"
+    nr_run "$s" "$missed" GITHUB_RUN_ATTEMPT=2
+    nr_expect "an earlier attempt's jobs: 504 throughout fails" 1 \
+        "::error::$nr_job: cannot read the jobs of run attempt 1 (HTTP 504 after 4 tries)"
     nr_case; nr_page "$nr_ok_job" > "$nr_dir/jobs-1"; echo "$nr_annotations" > "$nr_dir/annotations-11"
     nr_run "$s" "$missed"
     nr_expect "the job not in the attempt's jobs" 1 "FAIL $nr_job: abandoned"
@@ -600,7 +721,7 @@ nr_plant "cancelled with a runner fails: exit 1" 's/ and (\.runner_name \/\/ "")
 nr_plant "cancelled with steps fails: exit 1" 's/ and ((\.steps \/\/ \[\]) | length) == 0//'
 nr_plant "cancelled without the annotation fails: exit 1" 's/(\.message \/\/ "") | startswith(\$t)/true/'
 nr_plant "an earlier attempt's jobs that cannot be read fail: exit 1" \
-    's/^\( *\)jobs=\$(jobs_of "\$a") || {.*}$/\1jobs=$(jobs_of "$a") || true/'
+    's/^\( *\)jobs_of "\$a" || {.*}$/\1jobs_of "$a" || jobs="[]"/'
 nr_plant "another job without a runner fails: exit 1" 's/\[\[ "\$job" == "\$NO_RUNNER_JOB" && /[[ /'
 nr_plant "cancelled without the annotation fails: exit 1" 's/ \]\] && not_acquired "\$job"; then/ ]]; then/'
 nr_plant "not acquired passes: exit 0" 's/ || "\$result" == abandoned//'
@@ -610,6 +731,18 @@ nr_plant "no created_at and started_at: exit 1" 's/(\.created_at | type) == "str
 nr_plant "a chain of copies passes: exit 0" 's/and \.completed_at == \$c and original)/and .completed_at == $c and no_runner)/'
 nr_plant "a copy with two originals fails: exit 1" 's/^\( *\)id=\${originals# }$/\1id=${originals##* }/'
 nr_plant "GITHUB_RUN_ATTEMPT not a number: exit 1" 's/^\( *\)\[\[ "\$GITHUB_RUN_ATTEMPT" =~ .* \]\] ||$/\1true ||/'
+nr_plant "504 then 200 passes: exit 0" \
+    's/^\( *\)if \[\[ "\$retry" != true \]\] || (( try > \${#API_DELAYS\[@\]} )); then$/\1if true; then/'
+nr_plant "404 is not tried again: 1 read of the jobs" 's/^\( *\)retry=false$/\1retry=true/'
+nr_plant "504 throughout fails: 4 reads of the jobs" 's/(( try > \${#API_DELAYS\[@\]} ))/(( try > ${#API_DELAYS[@]} + 1 ))/'
+nr_plant "504 throughout without ALL_JOBS_PASSED_NO_BACKOFF: waits 5 15 30" 's/^API_DELAYS=(5 15 30)$/API_DELAYS=(5 15 15)/'
+nr_plant "a timeout then 200 passes: exit 0" 's/api_why=timeout; retry=true/api_why=timeout/'
+nr_plant "a reset connection then 200 passes: exit 0" 's/api_why="connection reset"; retry=true/api_why="connection reset"/'
+nr_plant "504 throughout fails: names the status and the tries" 's/ after \$try tries//'
+nr_plant "422 naming a 503 is not tried again: 1 read of the jobs" \
+    's/^\( *\)status=\$(sed .*$/\1status=$(grep -oE "HTTP [0-9]{3}" "$errf" | head -n 1 | cut -c6-)/'
+nr_plant "annotations: 502 then 200 passes: exit 0" \
+    's/^\( *\)api_get \("repos\/\$GITHUB_REPOSITORY\/check-runs\/\$id\/annotations"\) ||$/\1api_out=$(gh api --paginate \2 < \/dev\/null) ||/'
 
 echo "== macos-arm64-tests.sh =="
 mat="$HERE/macos-arm64-tests.sh"
