@@ -366,12 +366,13 @@ tracefiles, and runs `contrib/devtools/coverage-check.py` with every function ex
 
 The last job, `all-jobs-passed`, needs every other job of the workflow and runs whatever their results are (`if: ${{ always() }}`).
 It passes only when every needed job's result is `success`; `prune-caches` may also be `skipped` when the run is not a push to `master`,
-and `unit-tests-macos-arm64` may be `cancelled` when GitHub acquired no runner for it (the job has no runner and no steps, and its
+and `unit-tests-macos-arm64` may be `abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled` when GitHub
+acquired no runner for it (in the jobs API the job is cancelled, has no runner and no steps, and its
 check run has GitHub's "not acquired" annotation; a job carried over from an earlier attempt is judged by its original), with a
-warning. Any other result (`failure`, `cancelled`, `skipped` or any other value) fails it, so it is the one check that says whether
+warning. Any other result (`failure`, `cancelled`, `abandoned`, `skipped` or any other value) fails it, so it is the one check that says whether
 the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`) and whether the run is a push to `master`
-through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for a cancelled
-`unit-tests-macos-arm64` does it read the jobs of the run attempt and the job's annotations with `gh` (the job has `actions: read` and
+through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
+cancelled `unit-tests-macos-arm64` does it read the jobs of the run attempt and the job's annotations with `gh` (the job has `actions: read` and
 `checks: read`); any error there fails it. `test-image-tag.sh` tests the script with planted results and a fake `gh` (so running it
 locally needs jq), with planted copies of the script that must fail, and checks that the workflow's jobs are plain keys at two spaces
 with `jobs:` as the last top-level key, that the workflow uses no `continue-on-error`, and that `all-jobs-passed` needs every other
