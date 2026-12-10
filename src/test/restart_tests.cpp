@@ -1629,8 +1629,13 @@ BOOST_AUTO_TEST_CASE(genesis_unreadable_on_empty_chain)
             return Known(hash1) ? 3 : 0;
         }, DataFile("child-stderr.log"));
     }
-    KNOWN_FAILURE_EQUAL("MG-081", child.status, "exit 0",
-                        ChildExitsWithStatus1() ? std::string("exit 1") : strprintf("signal %d", SIGSEGV));
+    const std::string fault = ChildExitsWithStatus1() ? std::string("exit 1") : strprintf("signal %d", SIGSEGV);
+#ifdef __APPLE__
+    // On macOS the child can also end with SIGABRT.
+    KNOWN_FAILURE("MG-081", child.status, child.status == "exit 0", child.status == fault || child.status == "abort");
+#else
+    KNOWN_FAILURE_EQUAL("MG-081", child.status, "exit 0", fault);
+#endif
 
     {
         LOCK(cs_main);
