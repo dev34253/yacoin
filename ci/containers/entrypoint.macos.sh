@@ -22,7 +22,12 @@
 # depends. XCODE_VERSION and XCODE_BUILD_ID in depends/hosts/darwin.mk name
 # the same SDK. After the install it prints, for each program of the mode,
 # its file type (file, without the flags), its architectures (llvm-lipo
-# -archs) and its version load command (LC_BUILD_VERSION).
+# -archs) and its version load command (LC_BUILD_VERSION). The build-arm64
+# mode then checks that each program carries an ad-hoc code signature whose
+# page hashes match its contents (contrib/devtools/adhoc-signature-check.py):
+# one line per program, "<program>: Signature=adhoc" or "<program>: no
+# ad-hoc signature", and after the lines of all programs the mode stops if
+# one of them has no ad-hoc signature.
 #
 # Environment: JOBS (default 4), BUILDVERSION (passed through to the version
 # string). SRC_DIR and CACHE_DIR override /src and /cache.
@@ -41,8 +46,8 @@ SDK_PATH=/opt/macos-sdk
 [[ $# -le 1 ]] || { echo "this image takes one mode at most" >&2; exit 2; }
 MODE="${1:-build}"
 case "$MODE" in
-    build) HOST_TRIPLET=x86_64-apple-darwin15 depends_mode=() configure_mode=() programs=(yacoind yacoin-cli yacoin-qt test_bitcoin) ;;
-    build-arm64) HOST_TRIPLET=aarch64-apple-darwin depends_mode=(NO_QT=1) configure_mode=(--without-gui) programs=(yacoind yacoin-cli test_bitcoin) ;;
+    build) HOST_TRIPLET=x86_64-apple-darwin15 depends_mode=() configure_mode=() programs=(yacoind yacoin-cli yacoin-qt test_bitcoin) signed=0 ;;
+    build-arm64) HOST_TRIPLET=aarch64-apple-darwin depends_mode=(NO_QT=1) configure_mode=(--without-gui) programs=(yacoind yacoin-cli test_bitcoin) signed=1 ;;
     *) echo "unknown mode '$MODE' (build, build-arm64)" >&2; exit 2 ;;
 esac
 DEPENDS_PREFIX="$SRC/depends/$HOST_TRIPLET"
@@ -151,5 +156,15 @@ for bin in "${programs[@]}"; do
         awk '$1 == "cmd" { show = ($2 == "LC_BUILD_VERSION") }
              show && ($1 == "cmd" || $1 == "platform" || $1 == "minos" || $1 == "sdk")'
 done
+
+# The arm64 programs are linked with an ad-hoc code signature; the check
+# prints a line for every program, then a program without one, or whose page
+# hashes do not match, stops the mode.
+if (( signed )); then
+    echo "== Ad-hoc signatures =="
+    paths=()
+    for bin in "${programs[@]}"; do paths+=("$SRC/release-root/bin/$bin"); done
+    python3 -I "$SRC/contrib/devtools/adhoc-signature-check.py" "${paths[@]}"
+fi
 
 echo "== Build completed. Executables are in release-root/bin directory =="

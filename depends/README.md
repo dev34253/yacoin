@@ -27,7 +27,8 @@ Common `host-platform-triplets` for cross compilation are:
 
 - `x86_64-w64-mingw32` for Win64
 - `x86_64-apple-darwin15` for macOS
-- `aarch64-apple-darwin` for macOS on arm64, which `config.sub` accepts; it is built with `NO_QT=1`
+- `aarch64-apple-darwin` for macOS on arm64, which `config.sub` accepts; it is built with `NO_QT=1`, and programs
+  linked with its flags carry an ad-hoc code signature
 - `aarch64-linux-gnu` for Linux ARM 64 bit
 
 No other options are needed (but `NO_QT=1` for `aarch64-apple-darwin`); the paths are automatically configured.

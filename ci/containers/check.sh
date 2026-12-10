@@ -91,17 +91,22 @@
 #           checked on its own, first with a name that is no tool),
 #           unknown modes and arguments rejected, the macOS image's modes on
 #           a stub tree (it downloads the SDK file, so this step needs the
-#           network for the macOS image): an unknown mode refused before
-#           anything runs, two modes refused, build-arm64 passing
-#           HOST=aarch64-apple-darwin and NO_QT=1 to depends, --without-gui
-#           and that host's depends config.site to configure and printing
-#           the file type, architectures and version load command of
-#           yacoind, yacoin-cli and test_bitcoin and nothing for yacoin-qt,
-#           the build mode (no argument) the same for x86_64-apple-darwin15
-#           with yacoin-qt and without NO_QT and --without-gui (then an
+#           network for the macOS image) whose programs are linked with the
+#           link flags the tree's depends/ gives each host: an unknown mode
+#           refused before anything runs, two modes refused, build-arm64
+#           passing HOST=aarch64-apple-darwin and NO_QT=1 to depends,
+#           --without-gui and that host's depends config.site to configure,
+#           printing the file type, architectures and version load command
+#           of yacoind, yacoin-cli and test_bitcoin and nothing for
+#           yacoin-qt, and after them exactly "<program>: Signature=adhoc"
+#           for each of the three, the build mode (no argument) the same for
+#           x86_64-apple-darwin15 with yacoin-qt and without NO_QT and
+#           --without-gui, and no ad-hoc signature section (then an
 #           unchanged copy of entrypoint.macos.sh run in the image in place
-#           of its entrypoint passing every check, and planted copies run
-#           the same way, each failing its named check), the Windows, macOS
+#           of its entrypoint and an unchanged copy of depends/ passing
+#           every check, and planted copies of the entrypoint and of
+#           darwin.mk and one byte of yacoin-cli changed after the link,
+#           each failing its named check), the Windows, macOS
 #           and Debian 13 images' apt sources (at least one deb or deb-src
 #           line, each naming the Ubuntu or Debian snapshot of its
 #           Dockerfile, no other line and no .sources file), the modes
@@ -1615,6 +1620,7 @@ step_smoke() {
             [[ $status != 0 ]] && pass "smoke: macos: the tools check fails for a missing tool (nosuchtool)" ||
                 fail "smoke: macos: the tools check fails for a missing tool (nosuchtool)"
             expect_status 0 "smoke: macos: file and llvm-lipo present" macos_tools "$tag" file llvm-lipo
+            macos_depends_copy "$work/macos-depends"
             macos_mode_checks "$tag"
             macos_plants "$tag"
             docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf /w/macos-stub /w/macos-stub-cache
@@ -2429,20 +2435,29 @@ make_warnings_stub() {
 
 # A stub source tree for the macOS modes: depends/Makefile records the HOST
 # and NO_QT it gets in /src/depends-args and writes a config.site naming the
-# host into depends/<HOST>/share/; configure records its arguments in
-# /src/configure-args and CONFIG_SITE in /src/configure-site and writes a
-# Makefile whose install target links a one-line C program for that host
-# against the SDK as each program the arguments ask for (yacoin-qt unless
-# --without-gui) into $(DESTDIR)/bin.
-# make_macos_stub <dir> <tag>
+# host and the link flags given here into depends/<HOST>/share/; configure
+# records its arguments in /src/configure-args and CONFIG_SITE in
+# /src/configure-site and writes a Makefile whose install target links a
+# one-line C program for that host against the SDK, with those flags, as
+# each program the arguments ask for (yacoin-qt unless --without-gui) into
+# $(DESTDIR)/bin. For aarch64-apple-darwin with STUB_CHANGE_BYTE=1 in the
+# environment, the install then changes the byte at offset 8192 of
+# yacoin-cli, a zero padding byte of its __TEXT segment, and fails when
+# that byte is not zero or not below the offset of the signature
+# (LC_CODE_SIGNATURE's dataoff, which the code limit equals). The tree
+# gets the tree's contrib/devtools/adhoc-signature-check.py when it has one.
+# make_macos_stub <dir> <tag> [<link flags>]
 make_macos_stub() {
-    local d="$1" tag="$2"
+    local d="$1" tag="$2" flags="${3:-}"
     # Written as root by the previous run.
     [[ ! -e "$d" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}"
-    mkdir -p "$d/depends"
+    mkdir -p "$d/depends" "$d/contrib/devtools"
+    [[ ! -f "$ROOT/contrib/devtools/adhoc-signature-check.py" ]] ||
+        cp "$ROOT/contrib/devtools/adhoc-signature-check.py" "$d/contrib/devtools/"
     # shellcheck disable=SC2016 # expanded by make
     printf '%s\n' 'all:' $'\t@echo "HOST=$(HOST) NO_QT=$(NO_QT)" > /src/depends-args' $'\t@mkdir -p $(HOST)/share' \
-        $'\t@echo "stub_host=$(HOST)" > $(HOST)/share/config.site' > "$d/depends/Makefile"
+        $'\t@echo "stub_host=$(HOST)" > $(HOST)/share/config.site' \
+        $'\t@echo "stub_ldflags=\''"$flags"$'\'" >> $(HOST)/share/config.site' > "$d/depends/Makefile"
     printf '#!/bin/sh\nexit 0\n' > "$d/autogen.sh"
     cat > "$d/configure" <<'EOF'
 #!/bin/sh
@@ -2455,12 +2470,38 @@ sdk=$(echo /opt/macos-sdk/*/)
 {
     printf 'all:\n\ninstall:\n\tmkdir -p $(DESTDIR)/bin\n\techo "int main(void) { return 0; }" > stub.c\n'
     for b in $bins; do
-        printf '\tclang --target=%s -mmacosx-version-min=11.0 -isysroot%s -nostdlibinc -iwithsysroot/usr/include -mlinker-version=711 -Wl,-platform_version,macos,11.0,14.0 -Wl,-no_adhoc_codesign -fuse-ld=lld stub.c -o $(DESTDIR)/bin/%s\n' \
-            "$stub_host" "$sdk" "$b"
+        printf '\tclang --target=%s -mmacosx-version-min=11.0 -isysroot%s -nostdlibinc -iwithsysroot/usr/include -mlinker-version=711 %s stub.c -o $(DESTDIR)/bin/%s\n' \
+            "$stub_host" "$sdk" "$stub_ldflags" "$b"
     done
+    case "$stub_host" in
+        aarch64-*)
+            dataoff='$$(llvm-otool -l $$f | sed -n "/cmd LC_CODE_SIGNATURE/,/dataoff/s/^ *dataoff //p")'
+            printf '\tset -e; f=$(DESTDIR)/bin/yacoin-cli; if [ "$$STUB_CHANGE_BYTE" = 1 ]; then \\\n'
+            printf '\t  test "$$(od -An -tx1 -j 8192 -N 1 $$f)" = " 00" && test "%s" -gt 8192 || \\\n' "$dataoff"
+            printf '\t    { echo "stub: no zero byte below the signature at offset 8192 of $$f" >&2; exit 1; }; \\\n'
+            printf '\t  printf "\\132" | dd of=$$f bs=1 seek=8192 conv=notrunc status=none; fi\n' ;;
+    esac
 } > Makefile
 EOF
     chmod +x "$d/autogen.sh" "$d/configure"
+}
+
+# macos_depends_copy <dir>: a copy of the tree's depends/ in <dir>/depends
+# (the files git tracks or does not ignore, as step_depends copies them).
+macos_depends_copy() {
+    rm -rf "$1"; mkdir -p "$1"
+    (cd "$ROOT" && git ls-files -co --exclude-standard -- depends) | tar -C "$ROOT" -cf - -T - | tar -C "$1" -xf -
+}
+
+# macos_stub_flags <tag> <depends dir> <host>: the link flags the depends
+# tree in <depends dir> writes into the host's config.site (the LDFLAGS
+# expression of depends/Makefile), evaluated in the image. NO_QT=1 leaves
+# Qt's packages out of the evaluation; the flags do not depend on it.
+macos_stub_flags() {
+    # shellcheck disable=SC2016 # expanded by make
+    docker run --rm --network none -u "$(id -u):$(id -g)" -v "$2:/d:ro" --entrypoint make "$1" \
+        -s --no-print-directory -C /d HOST="$3" NO_QT=1 \
+        --eval 'stub-flags: ; @echo $(strip $(host_LDFLAGS) $(host_$(release_type)_LDFLAGS))' stub-flags
 }
 
 # macos_block <log> <program>: the lines the macOS entrypoint prints for the
@@ -2470,14 +2511,25 @@ macos_block() {
     awk -v head="$2:" '$0 == head { on = 1; next } on && (/^[A-Za-z0-9_-]+:$/ || /^== /) { exit } on' "$1"
 }
 
-# macos_mode_checks <tag> [dir]: the macOS image's modes on a stub tree, with
-# the image's entrypoint or the entrypoint.macos.sh in <dir> in its place.
-# The SDK file is downloaded once into a cache of its own.
+# macos_signature_lines <log>: the lines after "== Ad-hoc signatures ==" up
+# to the next section.
+macos_signature_lines() {
+    awk '$0 == "== Ad-hoc signatures ==" { on = 1; next } on && /^== / { exit } on' "$1"
+}
+
+# macos_mode_checks <tag> [<dir>] [<depends dir>]: the macOS image's modes on
+# a stub tree, with the image's entrypoint or the entrypoint.macos.sh in
+# <dir> in its place, and the stub's link flags from the depends tree in
+# <depends dir> (default: the copy of the tree's depends/ that step_smoke
+# makes). The containers also get the options of the array macos_env, when
+# it is set. The SDK file is downloaded once into a cache of its own.
 macos_mode_checks() {
-    local tag="$1" plant="${2:-}" d="$work/macos-stub" cache="$work/macos-stub-cache" st mode what host noqt gui
-    local arch b block ok args site list
+    local tag="$1" plant="${2:-}" deps="${3:-$work/macos-depends/depends}" d="$work/macos-stub"
+    local cache="$work/macos-stub-cache" st mode what host noqt gui arch b block ok args site list flags got
+    local sig="yacoind: Signature=adhoc, yacoin-cli: Signature=adhoc, test_bitcoin: Signature=adhoc"
     local -a opts=() bins
     [[ -z "$plant" ]] || opts=(--entrypoint /plant/entrypoint.macos.sh -v "$plant:/plant:ro")
+    opts+=(${macos_env[@]+"${macos_env[@]}"})
     mkdir -p "$cache"
     make_macos_stub "$d" "$tag"
     st=0
@@ -2499,7 +2551,16 @@ macos_mode_checks() {
         else
             what="no mode" host=x86_64-apple-darwin15 noqt="" gui="" arch=x86_64 bins=(yacoind yacoin-cli yacoin-qt test_bitcoin)
         fi
-        make_macos_stub "$d" "$tag"
+        rm -f "$work/macos-$mode.log"
+        flags=$(macos_stub_flags "$tag" "$deps" "$host" 2> "$work/macos-flags.err") || flags=""
+        if [[ " $flags " == *" -fuse-ld=lld "* ]]; then
+            pass "smoke: macos: $what: the stub's link flags come from depends"
+        else
+            tail -n 3 "$work/macos-flags.err"
+            fail "smoke: macos: $what: the stub's link flags come from depends"
+            continue
+        fi
+        make_macos_stub "$d" "$tag" "$flags"
         st=0
         # The build mode is run without an argument, as CI runs it.
         if [[ $mode == build ]]; then
@@ -2545,6 +2606,16 @@ macos_mode_checks() {
         if [[ $mode == build-arm64 ]]; then
             grep -qx 'yacoin-qt:' "$work/macos-$mode.log" && fail "smoke: macos: build-arm64: prints no yacoin-qt" ||
                 pass "smoke: macos: build-arm64: prints no yacoin-qt"
+            # Exactly one line per program after the section line.
+            got=$(macos_signature_lines "$work/macos-$mode.log")
+            [[ "$got" == $'yacoind: Signature=adhoc\nyacoin-cli: Signature=adhoc\ntest_bitcoin: Signature=adhoc' ]] &&
+                pass "smoke: macos: build-arm64: prints $sig" ||
+                { sed 's/^/  /' <<< "$got"; fail "smoke: macos: build-arm64: prints $sig"; }
+        elif grep -qxF '== Ad-hoc signatures ==' "$work/macos-$mode.log" ||
+            grep -qE '^[A-Za-z0-9_-]+: (Signature=adhoc|no ad-hoc signature)$' "$work/macos-$mode.log"; then
+            fail "smoke: macos: no mode: prints no ad-hoc signature section"
+        else
+            pass "smoke: macos: no mode: prints no ad-hoc signature section"
         fi
     done
 }
@@ -2563,6 +2634,38 @@ plant_macos() {
     else fail "smoke: planted entrypoint.macos.sh fails: $want"; fi
 }
 
+# plant_macos_darwin_mk <tag> <check> <sed script> [<line>...]: with the
+# stub's link flags taken from a copy of the tree's depends/ whose
+# hosts/darwin.mk has the script applied, the macOS modes must fail <check>,
+# and the build-arm64 log must hold each <line>.
+plant_macos_darwin_mk() {
+    local tag="$1" want="$2" script="$3" dir="$work/macos-plant-depends" out line ok=1
+    shift 3
+    macos_depends_copy "$dir"
+    sed -i -e "$script" "$dir/depends/hosts/darwin.mk"
+    if cmp -s "$ROOT/depends/hosts/darwin.mk" "$dir/depends/hosts/darwin.mk"; then
+        fail "planted ($want): the darwin.mk copy is unchanged"; return
+    fi
+    out=$(macos_mode_checks "$tag" "" "$dir/depends") || true
+    grep -qxF "FAIL  $want" <<< "$out" || ok=0
+    for line; do grep -qxF "$line" "$work/macos-build-arm64.log" 2>/dev/null || { echo "  no line: $line"; ok=0; }; done
+    [[ $ok == 1 ]] && pass "smoke: planted darwin.mk fails: $want" || fail "smoke: planted darwin.mk fails: $want"
+}
+
+# plant_macos_byte <tag> <check> [<line>...]: with one byte of the stub's
+# arm64 yacoin-cli changed after the link (STUB_CHANGE_BYTE=1), the macOS
+# modes must fail <check>, and the build-arm64 log must hold each <line>.
+plant_macos_byte() {
+    local tag="$1" want="$2" out line ok=1
+    local -a macos_env=(-e STUB_CHANGE_BYTE=1)
+    shift 2
+    out=$(macos_mode_checks "$tag") || true
+    grep -qxF "FAIL  $want" <<< "$out" || ok=0
+    for line; do grep -qxF "$line" "$work/macos-build-arm64.log" 2>/dev/null || { echo "  no line: $line"; ok=0; }; done
+    [[ $ok == 1 ]] && pass "smoke: one byte of yacoin-cli changed after the link fails: $want" ||
+        fail "smoke: one byte of yacoin-cli changed after the link fails: $want"
+}
+
 # macos_tools <tag> <tool>...: each tool is a command in the image.
 macos_tools() {
     # shellcheck disable=SC2016 # expanded inside the container
@@ -2570,10 +2673,13 @@ macos_tools() {
 }
 
 # macos_plants <tag>: an unchanged copy of entrypoint.macos.sh, run in the
-# image in place of its entrypoint, passes every check; then planted copies,
-# one change each.
+# image in place of its entrypoint, and an unchanged copy of depends/, which
+# the stub's link flags are taken from, pass every check; then planted
+# copies, one change each.
 macos_plants() {
-    local tag="$1" a="smoke: macos: build-arm64" dir="$work/macos-plant" out
+    local tag="$1" a="smoke: macos: build-arm64" dir="$work/macos-plant" out others
+    local sig="yacoind: Signature=adhoc, yacoin-cli: Signature=adhoc, test_bitcoin: Signature=adhoc"
+    local unsigned='/^ifeq (\$(host_arch),aarch64)$/,/^else$/s/-Wl,-adhoc_codesign/-Wl,-no_adhoc_codesign/'
     rm -rf "$dir"; mkdir -p "$dir"
     cp "$HERE/entrypoint.macos.sh" "$dir/"; chmod +x "$dir/entrypoint.macos.sh"
     out=$(macos_mode_checks "$tag" "$dir") || true
@@ -2582,6 +2688,14 @@ macos_plants() {
     else
         sed -n 's/^FAIL  /  control run: /p' <<< "$out"
         fail "smoke: an unchanged copy of entrypoint.macos.sh in place of the image's entrypoint passes every check"
+    fi
+    macos_depends_copy "$work/macos-plant-depends"
+    out=$(macos_mode_checks "$tag" "" "$work/macos-plant-depends/depends") || true
+    if [[ "$out" == *"PASS  "* ]] && ! grep -q '^FAIL' <<< "$out"; then
+        pass "smoke: an unchanged copy of depends/ for the stub's link flags passes every check"
+    else
+        sed -n 's/^FAIL  /  control run: /p' <<< "$out"
+        fail "smoke: an unchanged copy of depends/ for the stub's link flags passes every check"
     fi
     plant_macos "$tag" "$a: depends gets NO_QT=1" 's/depends_mode=(NO_QT=1)/depends_mode=()/'
     plant_macos "$tag" "$a: configure gets --without-gui" 's/configure_mode=(--without-gui)/configure_mode=()/'
@@ -2594,6 +2708,25 @@ macos_plants() {
     plant_macos "$tag" "$a: prints yacoind,yacoin-cli,test_bitcoin as Mach-O 64-bit arm64 executables for macOS 11.0, SDK 14.0" \
         '/^ *echo "  \(file\|archs\): /d'
     plant_macos "$tag" "smoke: macos: an unknown mode is refused before anything runs" "/^ *\*) echo \"unknown mode /d"
+    plant_macos "$tag" "$a: prints $sig" '/adhoc-signature-check\.py/d'
+    plant_macos "$tag" "smoke: macos: no mode: prints no ad-hoc signature section" '/^ *build)/s/signed=0/signed=1/'
+    plant_macos "$tag" "smoke: macos: no mode: exits 0" '/^ *build)/s/signed=0/signed=1/'
+    plant_macos_darwin_mk "$tag" "$a: prints $sig" "$unsigned" "yacoind: no ad-hoc signature"
+    plant_macos_darwin_mk "$tag" "$a: exits 0" "$unsigned" "yacoind: no ad-hoc signature"
+    plant_macos_byte "$tag" "$a: prints $sig" "yacoin-cli: no ad-hoc signature" "yacoind: Signature=adhoc"
+    plant_macos_byte "$tag" "$a: exits 0" "yacoin-cli: no ad-hoc signature" "yacoind: Signature=adhoc"
+    # A darwin.mk the flags cannot be evaluated from fails the stub's own
+    # check, and no check of the modes.
+    macos_depends_copy "$work/macos-plant-depends"
+    echo '$(error planted)' >> "$work/macos-plant-depends/depends/hosts/darwin.mk"
+    out=$(macos_mode_checks "$tag" "" "$work/macos-plant-depends/depends") || true
+    others=$(grep '^FAIL' <<< "$out" | grep -v ": the stub's link flags come from depends$") || others=""
+    if grep -qxF "FAIL  $a: the stub's link flags come from depends" <<< "$out" && [[ -z "$others" ]]; then
+        pass "smoke: planted darwin.mk fails only: $a: the stub's link flags come from depends"
+    else
+        sed 's/^/  /' <<< "$others"
+        fail "smoke: planted darwin.mk fails only: $a: the stub's link flags come from depends"
+    fi
 }
 
 # A stub source tree for the release build modes: depends and autogen.sh are

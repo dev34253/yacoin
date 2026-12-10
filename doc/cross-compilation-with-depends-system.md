@@ -169,5 +169,7 @@ CONFIG_SITE=$PWD/depends/aarch64-apple-darwin/share/config.site ./configure --pr
 make -j 4
 make install DESTDIR=`pwd`/release-root
 ```
-This makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 in release-root/bin; `./dev.sh container macos build-arm64`
-runs these steps in the CI image.
+This makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 in release-root/bin, linked with an ad-hoc code signature,
+which macOS on Apple silicon needs to run arm64 code. `contrib/devtools/adhoc-signature-check.py release-root/bin/*` checks
+that each program carries one whose page hashes match its contents. `./dev.sh container macos build-arm64` runs these steps,
+and the check, in the CI image.
