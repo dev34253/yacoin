@@ -1,0 +1,19 @@
+# ubuntu:22.04 as published on 2026-10-02. Pinned by digest so the base
+# cannot change without a change here.
+FROM ubuntu:22.04@sha256:0a9887931b0e38af2e3487ed39e29436b0535c4f3f52e57745baaf79d1898956
+ENV DEBIAN_FRONTEND=noninteractive
+
+# The apt packages come from the Ubuntu snapshot of 2026-11-27, so a rebuild
+# installs the same versions. The base image has no CA certificates;
+# ca-certificates is installed from the snapshot first, then the build tools.
+# The snapshot service answers some requests with a server error, so apt
+# retries them.
+RUN snapshot=https://snapshot.ubuntu.com/ubuntu/20261127T000000Z && \
+    printf 'deb %s %s main universe\n' \
+        "$snapshot" jammy "$snapshot" jammy-updates "$snapshot" jammy-security > /etc/apt/sources.list && \
+    apt-get -o Acquire::Retries=5 -o Acquire::https::Verify-Peer=false update && \
+    apt-get -o Acquire::Retries=5 -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates && \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends build-essential libtool \
+        autotools-dev automake pkg-config bsdmainutils \
+        curl git python3 file ccache && \
+    rm -rf /var/lib/apt/lists/*
