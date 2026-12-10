@@ -137,7 +137,16 @@
 #           --sanitizer-logs or --exclude-file) and are refused by the
 #           images other than Debian 13, unit-tests-tsan stops when it
 #           cannot turn address randomisation off (this case assumes the
-#           engine's default seccomp profile), fuzz-corpus (Debian 13 image,
+#           engine's default seccomp profile), unit-tests-tsan runs
+#           configure with address randomisation off (the other unit test
+#           modes with it on, make with it on in every mode) and prints
+#           "== configure answers: ok ==" when the config.log of the build
+#           and of its two sub-configures hold a native build's answers; it
+#           stops after configure, before make and the suites, when one answers
+#           "cross compiling", "big-endian" or no working native compiler,
+#           lacks an answer or is missing, with a message naming the log and
+#           the check, or the missing log (planted on a stub configure;
+#           unit-tests does not read them), fuzz-corpus (Debian 13 image,
 #           refused by the others) configures with clang, --enable-fuzz and
 #           its sanitizer flags (and no -no-pie: a planted copy of its
 #           arguments with -no-pie fails the check), runs the corpus replay with JOBS and its
@@ -1499,6 +1508,16 @@ step_build() {
     done
 }
 
+# aslr_state <personality>: "off" when the hexadecimal personality (as in
+# /proc/self/personality) has ADDR_NO_RANDOMIZE (0x0040000) set, "on" when
+# it has not, "unknown" for anything else.
+aslr_state() {
+    if [[ ! "$1" =~ ^[0-9a-f]+$ ]]; then echo unknown
+    elif (( (16#$1 & 16#0040000) != 0 )); then echo off
+    else echo on
+    fi
+}
+
 # expect_status <want> <description> <command...>: also keeps the output in $work/out.txt.
 expect_status() {
     local want="$1" what="$2" status=0; shift 2
@@ -1852,7 +1871,7 @@ step_smoke() {
         # modes set their sanitizers' runtime options (the tree's
         # suppressions), and only they do; unit-tests-tsan runs the suites
         # with address randomisation off.
-        local env_got pers_got want_env bench_got configure_got runner_got
+        local env_got pers_got want_env bench_got configure_got runner_got goals_got
         for mode in "${unit_modes[@]}"; do
             opts=()
             [[ $mode != unit-tests-tsan ]] || opts=("${unconfined[@]}")
@@ -1895,10 +1914,34 @@ step_smoke() {
             if [[ $mode == unit-tests-tsan ]]; then
                 # ADDR_NO_RANDOMIZE (0x0040000) in the runner's personality.
                 pers_got=$(cat "$stub/suites-personality" 2>/dev/null || echo "run-unit-suites.sh did not run")
-                [[ "$pers_got" =~ ^[0-9a-f]+$ ]] && (( (16#$pers_got & 16#0040000) != 0 )) &&
+                [[ $(aslr_state "$pers_got") == off ]] &&
                     pass "smoke: $image: $mode runs the suites with address randomisation off (personality $pers_got)" ||
                     fail "smoke: $image: $mode runs the suites with the personality: $pers_got"
             fi
+            # unit-tests-tsan, and only it, runs configure with address
+            # randomisation off and then prints that configure's answers are
+            # those of a native build; make runs with it on in every mode.
+            pers_got=$(cat "$stub/configure-personality" 2>/dev/null || echo "configure did not run")
+            if [[ $mode == unit-tests-tsan ]]; then
+                [[ $(aslr_state "$pers_got") == off ]] &&
+                    pass "smoke: $image: $mode runs configure with address randomisation off (personality $pers_got)" ||
+                    fail "smoke: $image: $mode runs configure with the personality: $pers_got"
+                goals_got=$(cat "$stub/make-goals" 2>/dev/null || echo "make did not run")
+                if grep -qx '== configure answers: ok ==' "$work/out.txt" && [[ "$goals_got" == test/test_bitcoin ]]; then
+                    pass "smoke: $image: $mode prints '== configure answers: ok ==' and then makes: $goals_got"
+                else
+                    tail -n 5 "$work/out.txt"
+                    fail "smoke: $image: $mode prints no '== configure answers: ok ==' line, or makes: $goals_got"
+                fi
+            else
+                [[ $(aslr_state "$pers_got") == on ]] &&
+                    pass "smoke: $image: $mode runs configure with address randomisation on (personality $pers_got)" ||
+                    fail "smoke: $image: $mode runs configure with the personality: $pers_got"
+            fi
+            pers_got=$(cat "$stub/make-personality" 2>/dev/null || echo "make did not run")
+            [[ $(aslr_state "$pers_got") == on ]] &&
+                pass "smoke: $image: $mode runs make with address randomisation on (personality $pers_got)" ||
+                fail "smoke: $image: $mode runs make with the personality: $pers_got"
             if [[ $status == 0 && "$args" == "$want_args" ]]; then
                 pass "smoke: $image: $mode runs: run-unit-suites.sh $args"
             else
@@ -2029,6 +2072,51 @@ step_smoke() {
             grep -q 'error: .*seccomp=unconfined' "$work/out.txt" ||
                 fail "smoke: $image: unit-tests-tsan under the seccomp filter gave no 'error: ' message naming the option"
             [[ ! -f "$stub/configure-args" ]] || fail "smoke: $image: unit-tests-tsan configured under the seccomp filter"
+            # A configure answer of the build or of a sub-configure that is
+            # not a native build's, a log without the answer and a missing
+            # log stop unit-tests-tsan after configure, before make and the
+            # suites, with a message naming the log and the check; unit-tests
+            # does not read the answers.
+            local plant kind plant_log plant_check plant_value want_line got_line
+            local secp=src/secp256k1/config.log univalue=src/univalue/config.log
+            local plants=(
+                "answer	config.log	whether we are cross compiling	yes"
+                "answer	$secp	whether we are cross compiling	yes"
+                "answer	$univalue	whether we are cross compiling	yes"
+                "answer	config.log	whether byte ordering is bigendian	yes"
+                "answer	$secp	whether byte ordering is bigendian	yes"
+                "answer	$secp	native compiler: gcc	gcc does not produce working binaries. Please set CC_FOR_BUILD"
+                "missing-log	$secp"
+                "missing-check	$secp	whether byte ordering is bigendian"
+            )
+            for plant in "${plants[@]}"; do
+                IFS=$'\t' read -r kind plant_log plant_check plant_value <<< "$plant"
+                plant_check=${plant_check%: gcc}
+                case $kind in
+                    answer) want_line="error: configure answered '$plant_check' with '$plant_value' in build/docker-$image/unit-tests-tsan/$plant_log" ;;
+                    missing-check) want_line="error: configure answered '$plant_check' with 'none' in build/docker-$image/unit-tests-tsan/$plant_log" ;;
+                    missing-log) want_line="error: build/docker-$image/unit-tests-tsan/$plant_log is missing" ;;
+                esac
+                make_tests_stub "$stub" "$tag" 0
+                printf '%s\n' "$plant" > "$stub/stub-answers"
+                docker run --rm "${unconfined[@]}" -v "$stub:/src" "$tag" unit-tests-tsan > "$work/out.txt" 2>&1 &&
+                    status=0 || status=$?
+                got_line=$(grep -F -- "$want_line" "$work/out.txt") || got_line=""
+                if [[ $status == 1 && -n "$got_line" && ! -f "$stub/make-goals" && ! -f "$stub/suites-args" ]]; then
+                    pass "smoke: $image: unit-tests-tsan with the planted '${plant//$'\t'/ | }' stops before make: $got_line"
+                else
+                    tail -n 5 "$work/out.txt"
+                    fail "smoke: $image: unit-tests-tsan with the planted '${plant//$'\t'/ | }' (exit status $status, make $([[ -f "$stub/make-goals" ]] && echo ran || echo did not run), the suites $([[ -f "$stub/suites-args" ]] && echo ran || echo did not run)); want exit status 1, '$want_line', no make and no suites"
+                fi
+            done
+            make_tests_stub "$stub" "$tag" 0
+            printf '%s\n' "${plants[4]}" > "$stub/stub-answers"
+            docker run --rm -v "$stub:/src" -e JOBS=3 "$tag" unit-tests > "$work/out.txt" 2>&1 && status=0 || status=$?
+            if [[ $status == 0 && -f "$stub/suites-args" ]]; then
+                pass "smoke: $image: unit-tests does not read configure's answers (the planted '${plants[4]//$'\t'/ | }' changes nothing)"
+            else
+                tail -n 5 "$work/out.txt"; fail "smoke: $image: unit-tests with the planted '${plants[4]//$'\t'/ | }' (exit status $status)"
+            fi
         fi
         # The functional modes build only yacoind and yacoin-cli and run
         # the scripts on regtest, but those of the regtest list, the extended
@@ -2565,35 +2653,91 @@ make_fuzz_stub() {
 }
 
 # A stub source tree for the out-of-tree unit test modes (unit-tests,
-# unit-tests-asan, unit-tests-tsan): depends, autogen.sh, configure and make
-# are no-ops, configure records its arguments in /src/configure-args and
-# leaves src/test/test_bitcoin (not with "no-binary") and
-# src/bench/bench_yacoin (not with "no-binary" or "no-bench") in the build
-# directory, and contrib/devtools/run-unit-suites.sh records its
+# no-wallet, unit-tests-asan, unit-tests-tsan): depends and autogen.sh are
+# no-ops. configure records its arguments in /src/configure-args and its
+# personality in /src/configure-personality, writes the config.log of the
+# build and of its two sub-configures (src/secp256k1, src/univalue) in
+# configure's format ("configure:<n>: checking <check>", then
+# "configure:<n>: result: <answer>") with the answers of a native build, and
+# leaves a src/Makefile in the build directory. Each line of
+# /src/stub-answers, if present, changes one log (fields separated by a tab):
+# "answer <log> <check> <answer>", "missing-check <log> <check>" or
+# "missing-log <log>", <log> relative to the build directory. Each rule of
+# the Makefile (test/test_bitcoin, bench/bench_yacoin, yacoind, yacoin-cli)
+# appends its target to /src/make-goals and creates it in src/ of the build
+# directory, but test/test_bitcoin with "no-binary", bench/bench_yacoin with
+# "no-binary" or "no-bench" and yacoind or yacoin-cli with "no-<name>"; the
+# rule of test/test_bitcoin records make's personality in
+# /src/make-personality. contrib/devtools/run-unit-suites.sh records its
 # arguments in /src/suites-args, the sanitizer options it gets in
 # /src/suites-env and its personality in /src/suites-personality, then exits
 # with <status>. bench_yacoin records its arguments in /src/bench-args and
-# exits with STUB_BENCH_STATUS (default 0). src/yacoind and src/yacoin-cli
-# (not with "no-<name>") print a version line and two option groups, and
-# test/functional/test_runner.py records its arguments in /src/runner-args and
-# exits with STUB_RUNNER_STATUS (default 0).
+# exits with STUB_BENCH_STATUS (default 0). yacoind and yacoin-cli print a
+# version line and two option groups, and test/functional/test_runner.py
+# records its arguments in /src/runner-args and exits with
+# STUB_RUNNER_STATUS (default 0).
 # make_tests_stub <dir> <tag> <status> [no-binary|no-bench|no-yacoind|no-yacoin-cli]
 make_tests_stub() {
-    local d="$1" tag="$2" bin="" bench="" nodes="" b
+    local d="$1" tag="$2" target name
     make_configure_stub "$d" "$tag"
-    for b in yacoind yacoin-cli; do [[ "${4:-}" == "no-$b" ]] || nodes+="cp /src/stub-node src/$b; "; done
-    printf '#!/bin/sh\necho "Yacoin version stub"\nprintf "Options:\\nConnection options:\\n"\n' > "$d/stub-node"
+    mkdir -p "$d/stub-bin"
+    printf '#!/bin/sh\nexit 1\n' > "$d/stub-bin/test_bitcoin"
+    printf '#!/bin/sh\necho "$@" > /src/bench-args\nexit ${STUB_BENCH_STATUS:-0}\n' > "$d/stub-bin/bench_yacoin"
+    printf '#!/bin/sh\necho "Yacoin version stub"\nprintf "Options:\\nConnection options:\\n"\n' > "$d/stub-bin/node"
+    chmod +x "$d/stub-bin/test_bitcoin" "$d/stub-bin/bench_yacoin" "$d/stub-bin/node"
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' '# --sanitizer-logs --exclude-file --chain --include-file' 'echo "$@" > /src/runner-args' 'exit ${STUB_RUNNER_STATUS:-0}' > "$d/test/functional/test_runner.py"
-    chmod +x "$d/stub-node" "$d/test/functional/test_runner.py"
-    [[ "${4:-}" == no-binary ]] ||
-        bin='printf "#!/bin/sh\nexit 1\n" > src/test/test_bitcoin; chmod +x src/test/test_bitcoin'
-    [[ "${4:-}" == no-binary || "${4:-}" == no-bench ]] ||
-        bench='printf "#!/bin/sh\necho \"\$@\" > /src/bench-args\nexit \${STUB_BENCH_STATUS:-0}\n" > src/bench/bench_yacoin; chmod +x src/bench/bench_yacoin'
-    # configure runs in the build directory and leaves a src/Makefile there.
-    # shellcheck disable=SC2016 # expanded by the stub
-    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'mkdir -p src/test src/bench' \
-        'printf "test/test_bitcoin bench/bench_yacoin yacoind yacoin-cli:\n" > src/Makefile' "$bin" "$bench" "$nodes" > "$d/configure"
+    chmod +x "$d/test/functional/test_runner.py"
+    # The Makefile configure leaves; make runs its recipes in src/ of the
+    # build directory.
+    : > "$d/stub-Makefile"
+    for target in test/test_bitcoin bench/bench_yacoin yacoind yacoin-cli; do
+        name=${target#*/}
+        [[ $name != yacoind && $name != yacoin-cli ]] || name=node
+        printf '%s:\n\t@echo $@ >> /src/make-goals\n' "$target" >> "$d/stub-Makefile"
+        [[ $target != test/test_bitcoin ]] || printf '\t@cat /proc/self/personality > /src/make-personality\n' >> "$d/stub-Makefile"
+        case "${4:-}:$target" in
+            no-binary:test/test_bitcoin|no-binary:bench/bench_yacoin|no-bench:bench/bench_yacoin|no-yacoind:yacoind|no-yacoin-cli:yacoin-cli) ;;
+            *) printf '\t@cp /src/stub-bin/%s $@\n' "$name" >> "$d/stub-Makefile" ;;
+        esac
+    done
+    cat > "$d/configure" <<'EOF'
+#!/bin/bash
+echo "$@" > /src/configure-args
+cat /proc/self/personality > /src/configure-personality
+mkdir -p src/test src/bench src/secp256k1 src/univalue
+cp /src/stub-Makefile src/Makefile
+# The checks of each log in configure's order, with a native build's answers.
+logs=(config.log src/secp256k1/config.log src/univalue/config.log)
+checks=("config.log	whether we are cross compiling	no"
+        "config.log	whether byte ordering is bigendian	no"
+        "src/secp256k1/config.log	whether we are cross compiling	no"
+        "src/secp256k1/config.log	native compiler: gcc	ok"
+        "src/secp256k1/config.log	whether byte ordering is bigendian	no"
+        "src/univalue/config.log	whether we are cross compiling	no")
+declare -A answer=() skip=()
+for c in "${checks[@]}"; do IFS=$'\t' read -r log check value <<< "$c"; answer["$log	$check"]=$value; done
+if [[ -f /src/stub-answers ]]; then
+    while IFS=$'\t' read -r kind log check value; do
+        case $kind in
+            answer) answer["$log	$check"]=$value ;;
+            missing-check) skip["$log	$check"]=1 ;;
+            missing-log) skip["$log"]=1 ;;
+        esac
+    done < /src/stub-answers
+fi
+n=100
+for log in "${logs[@]}"; do
+    [[ -z "${skip[$log]:-}" ]] || continue
+    for c in "${checks[@]}"; do
+        IFS=$'\t' read -r l check value <<< "$c"
+        [[ $l == "$log" && -z "${skip[$log	$check]:-}" ]] || continue
+        printf 'configure:%d: checking %s\nconfigure:%d: $? = 0\nconfigure:%d: result: %s\n' \
+            $n "$check" $((n + 1)) $((n + 2)) "${answer[$log	$check]}" >> "$log"
+        n=$((n + 10))
+    done
+done
+EOF
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/suites-args' \
         'echo "ASAN_OPTIONS=${ASAN_OPTIONS:-} LSAN_OPTIONS=${LSAN_OPTIONS:-} UBSAN_OPTIONS=${UBSAN_OPTIONS:-} TSAN_OPTIONS=${TSAN_OPTIONS:-}" > /src/suites-env' \

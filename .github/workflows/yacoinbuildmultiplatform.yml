@@ -354,10 +354,13 @@ jobs:
     # Every unit test suite under ThreadSanitizer (unit-tests-tsan mode of the
     # yacoin-build image, the suppressions in test/sanitizer_suppressions/);
     # any report that is not suppressed fails its suite and the job. The mode
-    # turns address randomisation off for the suites (gcc 14's ThreadSanitizer
-    # runtime stops at start under the address randomisation of current
-    # kernels), which Docker's default seccomp filter refuses, so this
-    # container runs without it. Cache as in
+    # turns address randomisation off for configure and the suites (gcc 14's
+    # ThreadSanitizer runtime stops at start under the address randomisation
+    # of current kernels, and configure's test programs are linked with it),
+    # which Docker's default seccomp filter refuses, so this container runs
+    # without it; it stops after configure when configure's answers on cross
+    # compiling, byte order or the native compiler are not those of a native
+    # build. Cache as in
     # coverage-unit: the functional-tests job's, restored only, for the
     # depends packages; ccache is off, since sanitizer objects never hit the
     # cached ones.
@@ -411,6 +414,8 @@ jobs:
           path: |
             build/docker-*/unit-tests-tsan/unit-test-logs/
             build/docker-*/unit-tests-tsan/config.log
+            build/docker-*/unit-tests-tsan/src/secp256k1/config.log
+            build/docker-*/unit-tests-tsan/src/univalue/config.log
           retention-days: 14
   fuzz-corpus:
     # Every input of the fuzz corpus (test/fuzz/corpus/<target>/) once
