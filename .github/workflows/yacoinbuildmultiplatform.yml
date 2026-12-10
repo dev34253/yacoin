@@ -110,20 +110,30 @@ jobs:
           if-no-files-found: error
   run-macos-arm64:
     # Downloads the arm64 programs of build-macos-arm64, starts yacoind and
-    # yacoin-cli with -version and runs every unit test suite eight times:
-    # six runs with one suite per CPU at a time, then two runs with one suite
-    # at a time. Prints each run's PASS and FAIL lines, the whole log of each
-    # failing suite and a table of failures per suite; uploads all logs.
-    # Builds nothing.
+    # yacoin-cli with -version and runs every unit test suite 32 times: 30
+    # runs with one suite per CPU at a time, then two runs with one suite at
+    # a time, on five legs: three on macos-15, two on macos-26. Prints each
+    # run's PASS and FAIL lines, the whole log of each failing suite and a
+    # table of failures per suite; uploads all logs. Builds nothing.
     needs: build-macos-arm64
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-26]
+        include:
+          - runner: macos-15
+            leg: 1
+          - runner: macos-15
+            leg: 2
+          - runner: macos-15
+            leg: 3
+          - runner: macos-26
+            leg: 4
+          - runner: macos-26
+            leg: 5
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
@@ -161,7 +171,7 @@ jobs:
             [ "$rc" -eq 0 ] || status=1
           done
           exit "$status"
-      - name: unit tests, eight runs
+      - name: unit tests, 32 runs
         # Each run of run-unit-suites.sh (with /bin/bash) writes its logs to
         # unit-logs/loop-<n> under the runner's temp dir and is stopped after
         # 15 minutes. After each run: the whole log of each failing suite,
@@ -169,13 +179,14 @@ jobs:
         # log of each suite without Boost.Test's "No errors" summary. At the
         # end: per suite, the runs it failed in. Fails when any run failed.
         if: ${{ !cancelled() }}
-        timeout-minutes: 35
+        timeout-minutes: 40
         shell: bash
         run: |
           bin="$RUNNER_TEMP/arm64/test_bitcoin"
           ncpu=$(sysctl -n hw.ncpu)
           limit=900
-          loops=8
+          loops=32
+          parallel_loops=30
           root="$RUNNER_TEMP/unit-logs"
           fails="$RUNNER_TEMP/unit-fails.txt"
           mkdir -p "$root"
@@ -191,8 +202,8 @@ jobs:
             echo "${name%.log}"
           }
           status=0
-          for loop in 1 2 3 4 5 6 7 8; do
-            if [ "$loop" -le 6 ]; then jobs=$ncpu; else jobs=1; fi
+          for loop in $(seq 1 "$loops"); do
+            if [ "$loop" -le "$parallel_loops" ]; then jobs=$ncpu; else jobs=1; fi
             logdir="$root/loop-$loop"
             marker="$root/loop-$loop.stopped"
             echo "===== loop $loop of $loops: $jobs suites at a time ====="
@@ -240,6 +251,6 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         if: always()
         with:
-          name: unit-test-logs-macos-arm64-${{ matrix.runner }}
+          name: unit-test-logs-macos-arm64-${{ matrix.runner }}-${{ matrix.leg }}
           path: ${{ runner.temp }}/unit-logs/
           retention-days: 14
