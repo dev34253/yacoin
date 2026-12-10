@@ -589,8 +589,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
       - name: image tag tests
         # How every job's image tag is computed, the checks of this
-        # workflow's jobs and caches, and all-jobs-passed.sh (seconds, no
-        # Docker).
+        # workflow's jobs (the arm64 macOS test job among them) and caches,
+        # all-jobs-passed.sh and macos-arm64-tests.sh (no Docker).
         run: ci/containers/test-image-tag.sh
       - name: image
         id: image
@@ -947,6 +947,55 @@ jobs:
           name: yacoin-cli-macos-arm64
           path: ${{ github.workspace }}/release-root/bin/yacoin-cli
           if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: test_bitcoin-macos-arm64
+          path: ${{ github.workspace }}/release-root/bin/test_bitcoin
+          if-no-files-found: error
+  unit-tests-macos-arm64:
+    # Runs the arm64 programs that build-macos-arm64 uploads on a
+    # GitHub-hosted arm64 macOS runner: yacoind -version, yacoin-cli -version
+    # and all unit test suites of test_bitcoin
+    # (ci/containers/macos-arm64-tests.sh, with macOS's /bin/bash), and
+    # uploads the logs when that fails. Builds nothing and runs no image.
+    # When GitHub assigns no runner to the job, it is cancelled, and
+    # all-jobs-passed passes with a warning (ci/containers/all-jobs-passed.sh).
+    needs: build-macos-arm64
+    runs-on: macos-26
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with:
+          name: yacoind-macos-arm64
+          path: build/macos-arm64/bin
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with:
+          name: yacoin-cli-macos-arm64
+          path: build/macos-arm64/bin
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with:
+          name: test_bitcoin-macos-arm64
+          path: build/macos-arm64/bin
+      - name: make the programs executable
+        # The artifacts do not keep the file mode.
+        run: chmod +x build/macos-arm64/bin/yacoind build/macos-arm64/bin/yacoin-cli build/macos-arm64/bin/test_bitcoin
+      - name: run the programs and the unit tests
+        # Below the job timeout, so a hang fails this step and the logs are
+        # still uploaded.
+        timeout-minutes: 10
+        run: /bin/bash ci/containers/macos-arm64-tests.sh build/macos-arm64/bin build/macos-arm64/unit-test-logs "$(sysctl -n hw.ncpu)"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: failure()
+        with:
+          name: unit-test-logs-macos-arm64-${{ github.run_attempt }}
+          path: build/macos-arm64/unit-test-logs
+          if-no-files-found: error
+          retention-days: 14
   warnings:
     # Builds the default targets with -O1 -g and configure's warning flags
     # and counts the warnings per class against
@@ -1406,6 +1455,7 @@ jobs:
       - build-windows
       - build-macos
       - build-macos-arm64
+      - unit-tests-macos-arm64
       - warnings
       - coverage-unit
       - coverage-functional-1

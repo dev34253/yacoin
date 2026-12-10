@@ -89,6 +89,9 @@ Unreleased
 - When cross-built, the arm64 macOS programs (`yacoind`, `yacoin-cli`, `test_bitcoin`) are linked with an ad-hoc code
   signature, which macOS on Apple silicon needs to run arm64 code; the macOS image's `build-arm64` mode checks each
   program's signature after the install with the new `contrib/devtools/adhoc-signature-check.py`.
+- CI runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` of the cross-built arm64
+  macOS programs on a GitHub-hosted arm64 macOS runner (`macos-26`), from the programs built in the same run. When no
+  runner takes that job, `all-jobs-passed` passes with a warning; the tests did not run in that attempt.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
   build machine and the libc++ headers of the SDK (see `doc/cross-compilation-with-depends-system.md`).
 - The macOS SDK file is made with `contrib/macdeploy/gen-sdk` from Xcode 15.0 (see `depends/README.md`).

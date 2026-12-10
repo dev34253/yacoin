@@ -72,7 +72,15 @@
 #     one step of one job runs this script, with no if: on the step or the
 #     job. Planted copies of the workflow, each with one change, must fail
 #     their named check;
-#   - the workflow has 18 jobs.
+#   - unit-tests-macos-arm64 needs exactly build-macos-arm64, runs on
+#     macos-26, has no if: and only contents: read, downloads exactly the
+#     three arm64 programs (name and path only, from this run), which
+#     build-macos-arm64 uploads (test_bitcoin too), makes them executable,
+#     runs macos-arm64-tests.sh on them in one step as written here, and
+#     uploads its LOGDIR only on failure, named per attempt; it runs no
+#     docker, image step or cache; all-jobs-passed.sh's NO_RUNNER_JOB is that
+#     job. Planted copies, each with one change, must fail their named check;
+#   - the workflow has 19 jobs.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1165,6 +1173,97 @@ tag_test_steps() {
 echo "== the workflow's jobs and all-jobs-passed =="
 aggregate_checks "$wf"
 
+# The job that runs the arm64 macOS programs on an arm64 macOS runner.
+mt_job=unit-tests-macos-arm64
+mt_label=macos-26
+mt_bindir=build/macos-arm64/bin
+mt_logdir=build/macos-arm64/unit-test-logs
+mt_run="/bin/bash ci/containers/macos-arm64-tests.sh $mt_bindir $mt_logdir \"\$(sysctl -n hw.ncpu)\""
+mt_chmod="chmod +x $mt_bindir/yacoind $mt_bindir/yacoin-cli $mt_bindir/test_bitcoin"
+mt_artifacts="test_bitcoin-macos-arm64 yacoin-cli-macos-arm64 yacoind-macos-arm64"
+mt_download="actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0"
+mt_upload_name="unit-test-logs-macos-arm64-\${{ github.run_attempt }}"
+# step_records <workflow> <job>: one tab-separated line per key of each step
+# of the job, "<step number>\t<key>\t<value>", the keys under with: as
+# with.<key>, from the layout the workflow is written in (steps at
+# "      - ", their keys at eight spaces, the keys under with: at ten);
+# any other line of a step gives "<n>\tother\t<line>".
+step_records() {
+    job_text_of "$1" "$2" | awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function kv(s, prefix,   k, v) { s = trim(s); k = s; sub(/:.*/, "", k); v = substr(s, length(k) + 2)
+                                     printf "%d\t%s%s\t%s\n", n, prefix, k, trim(v) }
+    /^    steps:[ ]*$/ { on = 1; next }
+    on && /^    [^ ]/ { on = 0 }
+    !on { next }
+    /^      - / { n++; sec = ""; line = "        " substr($0, 9) } !/^      - / { line = $0 }
+    trim(line) == "" || trim(line) ~ /^#/ { next }
+    line ~ /^        [^ ]/ { k = trim(line); sub(/:.*/, "", k); sec = k; kv(line, ""); next }
+    line ~ /^          [^ ]/ && sec == "with" { kv(line, "with."); next }
+    { printf "%d\tother\t%s\n", n, trim(line) }'
+}
+# macos_test_checks <workflow>: the checks of the job that runs the arm64
+# macOS programs.
+macos_test_checks() {
+    local recs text steps n ok names keys run words got build_uploads name
+    recs=$(cache_records "$1")
+    text=$(job_text_of "$1" "$mt_job")
+    steps=$(step_records "$1" "$mt_job")
+    jfield() { awk -F'\t' -v j="$mt_job" -v f="$1" '$1 == "J" && $2 == j && $3 == f { print $4 }' <<< "$recs"; }
+    # sfield <n> <key>: the value of a key of step n; snums <key> <value regex>: the steps with a matching key.
+    sfield() { awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { print $3 }' <<< "$steps"; }
+    snums() { awk -F'\t' -v k="$1" -v v="$2" '$2 == k && $3 ~ v { print $1 }' <<< "$steps"; }
+    check "$mt_job: needs exactly build-macos-arm64" test "$(jfield needs)" = build-macos-arm64
+    check "$mt_job: runs on $mt_label" test "$(grep '^    runs-on:' <<< "$text")" = "    runs-on: $mt_label"
+    check "$mt_job: has no if:" test -z "$(jfield if)"
+    check "$mt_job: permissions are exactly contents: read" test "$(jfield perm)" = "contents: read"
+    # The downloads: the three programs of this run, by name only.
+    ok=1 names=""
+    for n in $(snums uses '^actions/download-artifact'); do
+        [[ "$(sfield "$n" uses)" == "$mt_download" ]] || ok=0
+        keys=$(awk -F'\t' -v n="$n" '$1 == n && $2 ~ /^with\./ { print $2 }' <<< "$steps" | LC_ALL=C sort | tr '\n' ' ')
+        [[ "$keys" == "with.name with.path " && "$(sfield "$n" with.path)" == "$mt_bindir" ]] || ok=0
+        names+="$(sfield "$n" with.name)"$'\n'
+    done
+    [[ "$(LC_ALL=C sort <<< "${names%$'\n'}" | tr '\n' ' ')" == "$mt_artifacts " ]] || ok=0
+    check "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" test "$ok" = 1
+    # Each of them is an upload of build-macos-arm64, test_bitcoin too.
+    build_uploads=$(step_records "$1" build-macos-arm64 |
+        awk -F'\t' '$2 == "with.name" { name[$1] = $3 } $2 == "with.path" { path[$1] = $3 }
+                    $2 == "with.if-no-files-found" { nf[$1] = $3 }
+                    END { for (n in name) print name[n] "\t" path[n] "\t" nf[n] }')
+    ok=1
+    for name in $mt_artifacts; do grep -q "^$name"$'\t' <<< "$build_uploads" || ok=0; done
+    grep -qxF "test_bitcoin-macos-arm64"$'\t'"\${{ github.workspace }}/release-root/bin/test_bitcoin"$'\t'error \
+        <<< "$build_uploads" || ok=0
+    check "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" test "$ok" = 1
+    # The test step: the script on the downloaded programs, as written here.
+    n=$(snums run 'macos-arm64-tests\.sh')
+    ok=0
+    if [[ -n "$n" && "$n" != *$'\n'* && "$(sfield "$n" run)" == "$mt_run" && -z "$(sfield "$n" if)" ]]; then ok=1; fi
+    check "$mt_job: one step runs '$mt_run', without if:" test "$ok" = 1
+    run=$(sfield "${n%%$'\n'*}" run)
+    read -ra words <<< "$run"
+    # The logs: uploaded only on failure, from the LOGDIR the test step passes.
+    ok=0
+    n=$(snums uses '^actions/upload-artifact')
+    if [[ -n "$n" && "$n" != *$'\n'* ]]; then
+        keys=$(awk -F'\t' -v n="$n" '$1 == n && $2 ~ /^with\./ { print $2 }' <<< "$steps" | LC_ALL=C sort | tr '\n' ' ')
+        got="$(sfield "$n" if)|$keys|$(sfield "$n" with.name)|$(sfield "$n" with.path)|"
+        got+="$(sfield "$n" with.if-no-files-found)|$(sfield "$n" with.retention-days)"
+        [[ "$got" == "failure()|with.if-no-files-found with.name with.path with.retention-days |$mt_upload_name|${words[3]:-}|error|14" ]] && ok=1
+    fi
+    check "$mt_job: one upload, on failure only, of the LOGDIR of the test step" test "$ok" = 1
+    check "$mt_job: makes the three programs executable" test "$(snums run '^chmod ' | wc -l):$(sfield "$(snums run '^chmod ')" run)" = "1:$mt_chmod"
+    ok=1
+    grep -qE '^[[:space:]]*(- )?(run: )?docker |yacoin-build-image|actions/cache|^ +publish:|^ +IMAGE:' <<< "$text" && ok=0
+    check "$mt_job: runs no docker, no image step, no cache, no publish" test "$ok" = 1
+    check "all-jobs-passed.sh: its NO_RUNNER_JOB is $mt_job, a job on $mt_label" \
+        test "$(sed -n 's/^NO_RUNNER_JOB=//p' "$HERE/all-jobs-passed.sh")|$(job_text_of "$1" "$mt_job" | grep -c "^    runs-on: $mt_label$")" = "$mt_job|1"
+}
+echo "== the arm64 macOS test job =="
+macos_test_checks "$wf"
+
 # image_step_checks <workflow>: each job that runs docker, or has an image
 # step, has exactly one image step and runs docker.
 image_step_checks() {
@@ -1187,7 +1286,8 @@ plant() {
     if [[ -z "$range" ]]; then fail "planted ($want): the workflow has no job $job"; return; fi
     sed -e "$range{" -e "$script" -e "}" "$wf" > "$copy"
     if cmp -s "$wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
-    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy") || true
+    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy"
+          macos_test_checks "$copy") || true
     check "planted copy of $job fails: $want" grep -qxF "FAIL  $want" <<< "$out"
 }
 plant "unit-tests: one image step, and it runs docker" unit-tests \
@@ -1294,9 +1394,51 @@ continued='  new-job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "ech
 plant "$layout: x\"" fuzz-corpus "/^  fuzz-corpus:$/i\\$continued"
 plant "$layout:   hidden-job:  # x" fuzz-corpus "/^  fuzz-corpus:$/i\\$continued"
 
+plant "$mt_job: needs exactly build-macos-arm64" "$mt_job" "/^    needs: /d"
+plant "$mt_job: needs exactly build-macos-arm64" "$mt_job" "s/^    needs: build-macos-arm64$/    needs: build-macos/"
+plant "$mt_job: runs on $mt_label" "$mt_job" "s/^    runs-on: $mt_label$/    runs-on: macos-latest/"
+plant "$mt_job: runs on $mt_label" "$mt_job" "s/^    runs-on: $mt_label$/    runs-on: macos-15/"
+plant "$mt_job: has no if:" "$mt_job" "/^    timeout-minutes: /a\    if: \${{ github.event_name == 'push' }}"
+plant "$mt_job: permissions are exactly contents: read" "$mt_job" "/^      contents: read$/a\      actions: write"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s/^          name: yacoin-cli-macos-arm64$/          name: yacoind-macos/"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s|^          path: $mt_bindir$|&\n          run-id: 1|"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s/^          name: test_bitcoin-macos-arm64$/          pattern: test_bitcoin-macos-arm64/"
+plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
+    "s/^          name: yacoind-macos-arm64$/          name: yacoind-macos-arm64\n          github-token: x/"
+plant "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" build-macos-arm64 \
+    "s|/release-root/bin/test_bitcoin$|/release-root/bin/yacoind|"
+plant "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" build-macos-arm64 \
+    "s/^          name: test_bitcoin-macos-arm64$/          name: test_bitcoin/"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" "s/^        if: failure()$/        if: always()/"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" "/^        if: failure()$/d"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s|^          path: $mt_logdir$|          path: build/macos-arm64/logs|"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s| $mt_logdir \"| build/macos-arm64/logs \"|"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s/^          if-no-files-found: error$/          if-no-files-found: warn/"
+plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
+    "s/-\${{ github\.run_attempt }}$//"
+plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" "s/hw\.ncpu)\"$/hw.ncpu)\" || true/"
+plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" "s|^        run: /bin/bash ci/|        run: bash ci/|"
+plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" \
+    "s|^        run: /bin/bash ci/|        if: \${{ github.event_name == 'push' }}\n&|"
+plant "$mt_job: makes the three programs executable" "$mt_job" "s| $mt_bindir/test_bitcoin$||"
+plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
+    "s|^        run: chmod +x |        run: docker run --rm x \&\& chmod +x |"
+plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
+    "/^    steps:$/a\      - uses: ./.github/actions/yacoin-build-image"
+plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
+    "/^    steps:$/a\      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0"
+plant "all-jobs-passed.sh: its NO_RUNNER_JOB is $mt_job, a job on $mt_label" "$mt_job" "s/^  $mt_job:$/  $mt_job-x:/"
+plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - $mt_job$/d"
+
 # A job added or removed is a deliberate change of this number.
 jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END { print n + 0 }' "$wf")
-check "${wf#"$ROOT"/}: 18 jobs ($jobs)" test "$jobs" = 18
+check "${wf#"$ROOT"/}: 19 jobs ($jobs)" test "$jobs" = 19
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
 for wf in "$ROOT"/.github/workflows/*.yml; do image_step_checks "$wf"; done
