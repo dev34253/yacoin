@@ -22,8 +22,8 @@ concurrency:
 jobs:
   arm64-runner:
     # Starts on ubuntu-24.04-arm, prints the machine, builds the image of
-    # ci/containers/Dockerfile.ubuntu.22.04.arm64 and then the depends
-    # packages in it. Builds and tests nothing else.
+    # ci/containers/Dockerfile.ubuntu.22.04.arm64, prints its apt sources and
+    # then builds the depends packages in it. Builds and tests nothing else.
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -44,6 +44,9 @@ jobs:
           start=$(date +%s)
           docker build --progress=plain -t yacoin-arm64-probe - < ci/containers/Dockerfile.ubuntu.22.04.arm64
           echo "image build: $(( $(date +%s) - start )) s"
+      - name: apt sources of the image
+        run: |
+          docker run --rm yacoin-arm64-probe bash -c 'cat /etc/apt/sources.list; ls -A /etc/apt/sources.list.d'
       - name: depends
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$GITHUB_WORKSPACE":/src -w /src \

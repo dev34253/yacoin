@@ -3,17 +3,49 @@
 FROM ubuntu:22.04@sha256:0a9887931b0e38af2e3487ed39e29436b0535c4f3f52e57745baaf79d1898956
 ENV DEBIAN_FRONTEND=noninteractive
 
+# This image is built on an arm64 machine only.
+RUN arch="$(dpkg --print-architecture)" && \
+    if [ "$arch" != arm64 ]; then echo "error: this image is built on an arm64 machine, not $arch" >&2; exit 1; fi
+
 # The apt packages come from the Ubuntu snapshot of 2026-11-27, so a rebuild
 # installs the same versions. The base image has no CA certificates;
 # ca-certificates is installed from the snapshot first, then the build tools.
-# The snapshot service answers some requests with a server error, so apt
-# retries them.
+# The snapshot service answers some requests with a server error and answers
+# slowly: apt retries each request, the build tools are downloaded eight at a
+# time and installed only once all of them are there, a step gets at most 10
+# minutes and one download at most 5, and a step that fails runs again after
+# 60 seconds, until the build fails after 30 minutes.
 RUN snapshot=https://snapshot.ubuntu.com/ubuntu/20261127T000000Z && \
     printf 'deb %s %s main universe\n' \
         "$snapshot" jammy "$snapshot" jammy-updates "$snapshot" jammy-security > /etc/apt/sources.list && \
-    apt-get -o Acquire::Retries=5 -o Acquire::https::Verify-Peer=false update && \
-    apt-get -o Acquire::Retries=5 -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates && \
-    apt-get -o Acquire::Retries=5 install -y --no-install-recommends build-essential libtool \
-        autotools-dev automake pkg-config bsdmainutils \
-        curl git python3 file ccache && \
-    rm -rf /var/lib/apt/lists/*
+    deadline=$(( $(date +%s) + 1800 )) && \
+    limit() { l=$(( deadline - $(date +%s) )); [ "$l" -le 600 ] || l=600; [ "$l" -gt 0 ] || l=1; echo "$l"; } && \
+    retry() { \
+        while :; do \
+            if [ "$(date +%s)" -ge "$deadline" ]; then echo "error: apt still fails after 30 minutes" >&2; return 1; fi; \
+            "$@" && return 0; \
+            echo "trying again in 60 seconds"; sleep 60; \
+        done; \
+    } && \
+    apt_get() { timeout "$(limit)" apt-get -o Acquire::Retries=5 "$@"; } && \
+    missing() { \
+        apt-get -qq --print-uris install -y --no-install-recommends "$@" > /tmp/uris && \
+        sed -n "s/^'[^']*' \([^_]*\)_\([^_]*\)_[^ ]*\.deb .*/\1=\2/p" /tmp/uris | sed 's/%3a/:/g' > /tmp/missing && \
+        echo "packages to download: $(wc -l < /tmp/missing)"; \
+    } && \
+    fetch() { \
+        missing "$@" || return 1; \
+        [ -s /tmp/missing ] || return 0; \
+        (cd /var/cache/apt/archives && \
+         timeout "$(limit)" xargs -P 8 -n 1 timeout --foreground 300 apt-get -q -o Acquire::Retries=5 download \
+             < /tmp/missing 2>&1 | grep -E '^(Err:|E:)'); \
+        missing "$@" || return 1; \
+        if [ -s /tmp/missing ]; then echo "still missing: $(tr '\n' ' ' < /tmp/missing)"; return 1; fi; \
+    } && \
+    retry apt_get -o Acquire::https::Verify-Peer=false update && \
+    retry apt_get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends --download-only ca-certificates && \
+    apt-get install -y --no-install-recommends --no-download ca-certificates && \
+    packages="build-essential libtool autotools-dev automake pkg-config bsdmainutils curl git python3 file ccache" && \
+    retry fetch $packages && \
+    apt-get install -y --no-install-recommends --no-download $packages && \
+    rm -rf /var/lib/apt/lists/* /tmp/uris /tmp/missing
