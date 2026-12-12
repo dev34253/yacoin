@@ -8,6 +8,15 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstdlib>
+
+int planted_vla()
+{
+    const int n = std::rand() % 3 + 1;
+    int values[n] = {0};
+    return values[0];
+}
+
 BOOST_FIXTURE_TEST_SUITE(sanity_tests, BasicTestingSetup)
 
 BOOST_AUTO_TEST_CASE(basic_sanity)
