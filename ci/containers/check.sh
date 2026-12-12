@@ -53,8 +53,9 @@
 #           prefix whole in its Makefile, built),
 #           container passing the mode to run.sh with the image of the mode
 #           (ubuntu.22.04 for build, build-low-difficulty, warnings and no
-#           mode, debian.13 for the others; options before the mode change
-#           nothing, an image given wins), and run.sh adding the
+#           mode, ubuntu.26.04 for unit-tests-gcc15, debian.13 for the
+#           others; options before the mode change nothing, an image given
+#           wins), and run.sh adding the
 #           seccomp option for unit-tests-tsan only and CCACHE_DISABLE=1 for
 #           the sanitizer modes (unit-tests-asan, unit-tests-tsan,
 #           fuzz-corpus, functional-tests-asan) only and passing SANITIZE
@@ -114,7 +115,7 @@
 #           every check, and planted copies of the entrypoint and of
 #           darwin.mk and one byte of yacoin-cli changed after the link,
 #           each failing its named check), the Windows, macOS
-#           and Debian 13 images' apt sources (at least one deb or deb-src
+#           Debian 13 and Ubuntu 26.04 images' apt sources (at least one deb or deb-src
 #           line, each naming the Ubuntu or Debian snapshot of its
 #           Dockerfile, no other line and no .sources file), the modes
 #           that run tests stop early on a tree without the scripts,
@@ -124,7 +125,8 @@
 #           after make and before make install and fail
 #           when it fails), the sanitizer modes
 #           (unit-tests-asan, unit-tests-tsan, functional-tests-asan) and the
-#           coverage modes (cov-unit, cov-functional; both Linux images) configure
+#           coverage modes (cov-unit, cov-functional; the Debian 13 and Ubuntu
+#           22.04 images) configure
 #           with their flags (unit-tests-asan also with SANITIZE=address and
 #           undefined, and rejects other values; -g1 in unit-tests-asan and
 #           functional-tests-asan), the functional modes and cov-functional
@@ -187,15 +189,36 @@
 #           counts of the values file, fails naming the class and location
 #           when a class is above its value, fails when the build fails, made
 #           no yacoind, yacoin-cli or test_bitcoin or printed no warning, and
-#           stops before the build on a malformed values file
+#           stops before the build on a malformed values file; depends gets
+#           exactly its arguments (make's -j and every command-line
+#           variable) in unit-tests (Debian 13 image; with /cache and
+#           without) and build (22.04 image; with /cache); the compiler
+#           modes, unit-tests-gcc15 (the only mode of the Ubuntu 26.04 image,
+#           which refuses every other mode; refused by the other images)
+#           and unit-tests-clang19 (Debian 13 image, refused by the others;
+#           it stops for a host other than x86_64-pc-linux-gnu), exit 0,
+#           configure with the release build's options and the tests, give
+#           depends exactly their arguments (their prefix, salts, cache
+#           dir, compilers; NO_QT=1 for unit-tests-clang19 only; with /cache
+#           and without), print the first --version line of the C and C++
+#           compiler of depends and of configure, each the image's gcc 15 or
+#           clang 19, build yacoind, yacoin-cli and test_bitcoin (and
+#           yacoin-qt in unit-tests-gcc15 only), run every suite with JOBS,
+#           fail when a suite fails and stop when a program is missing, when
+#           configure's C or C++ compiler is another one, or on a tree
+#           without run-unit-suites.sh; for both of them and for the
+#           depends arguments, an unchanged copy of entrypoint.sh run in
+#           place of the image's passes every check and planted copies, one
+#           change each, fail their named check
 #   ccache  the entrypoint creates the ccache config before anything runs
 #           ccache, with an empty /cache and with none (the Debian 13 image in
-#           its unit-tests mode, the others in their default mode), and the
+#           its unit-tests mode, the Ubuntu 26.04 image in unit-tests-gcc15,
+#           the others in their default mode), and the
 #           ccache on PATH is the image's /usr/bin/ccache and reads that file (a stub
 #           source tree makes this quick; the macOS image downloads its SDK
 #           file in both cases, so this step needs the network)
 #   cache   slow (two release builds per image with a release build mode;
-#           skipped for the Debian 13 image): build a clean
+#           skipped for the Debian 13 and Ubuntu 26.04 images): build a clean
 #           clone of HEAD twice with one cache dir and CI's CCACHE_COMPRESS=1
 #           CCACHE_MAXSIZE=1G, cleaning the tree in between. The first starts
 #           on an empty cache; the second must report the cache, take every
@@ -237,9 +260,10 @@ for image in "${images[@]}"; do
 done
 has_step() { [[ ",$steps," == *",$1,"* ]]; }
 is_cross() { [[ "$1" == windows || "$1" == macos ]]; }
-# The image of the sanitizer modes (the other Linux image, ubuntu.22.04, has
-# the release build modes and warnings).
+# The image of the sanitizer modes and unit-tests-clang19 (ubuntu.22.04 has
+# the release build modes and warnings, ubuntu.26.04 unit-tests-gcc15 only).
 TEST_IMAGE=debian.13
+GCC15_IMAGE=ubuntu.26.04
 
 work="${CHECK_WORKDIR:-$(mktemp -d "${TMPDIR:-/tmp}/yacoin-check.XXXXXX")}"
 mkdir -p "$work"; work="$(cd "$work" && pwd -P)"
@@ -784,13 +808,13 @@ wait_for() {
 }
 
 # make_container_copy <dir>: a copy as make_devsh_copy, with run.sh and empty
-# Dockerfiles of three images.
+# Dockerfiles of four images.
 make_container_copy() {
     make_devsh_copy "$1"
     mkdir -p "$1/ci/containers"
     cp "$HERE/run.sh" "$1/ci/containers/"
     : > "$1/ci/containers/Dockerfile.ubuntu.22.04"; : > "$1/ci/containers/Dockerfile.macos"
-    : > "$1/ci/containers/Dockerfile.debian.13"
+    : > "$1/ci/containers/Dockerfile.debian.13"; : > "$1/ci/containers/Dockerfile.ubuntu.26.04"
 }
 
 # devsh_depends_ran <tree> <depends argument> [NAME=VALUE...]: "yes" if
@@ -1363,16 +1387,19 @@ step_devsh() {
     # into a).
     mkdir -p "$a/ci/containers"
     cp "$HERE/run.sh" "$a/ci/containers/"; : > "$a/ci/containers/Dockerfile.ubuntu.22.04"
-    : > "$a/ci/containers/Dockerfile.debian.13"
+    : > "$a/ci/containers/Dockerfile.debian.13"; : > "$a/ci/containers/Dockerfile.ubuntu.26.04"
     write_stub_docker "$bin/docker"
-    local dlog="$work/devsh/docker.log" mode tag tag22 tag13
+    local dlog="$work/devsh/docker.log" mode tag tag22 tag13 tag26
     tag22=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag ubuntu.22.04 2>/dev/null) || tag22="(no --print-tag)"
     tag13=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag debian.13 2>/dev/null) || tag13="(no --print-tag)"
+    tag26=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag ubuntu.26.04 2>/dev/null) || tag26="(no --print-tag)"
     # Without an image, the release modes and warnings run the 22.04 image,
-    # the other modes the Debian 13 image.
-    for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests no-wallet functional-tests build-low-difficulty warnings; do
+    # unit-tests-gcc15 the 26.04 image, the other modes the Debian 13 image.
+    for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests no-wallet functional-tests build-low-difficulty warnings \
+                unit-tests-gcc15 unit-tests-clang19; do
         tag=$tag13
         [[ $mode != build-low-difficulty && $mode != warnings ]] || tag=$tag22
+        [[ $mode != unit-tests-gcc15 ]] || tag=$tag26
         rm -f "$dlog"
         PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u LOCAL_REPO "$a/dev.sh" container --no-image-build \
             --no-cache "$mode" > "$work/devsh/a.log" 2>&1 || fail "devsh: container $mode in a"
@@ -1396,7 +1423,10 @@ step_devsh() {
     for args in "--no-image-build --no-cache|$tag22 build" "--no-image-build --no-cache build|$tag22 build" \
                 "--no-image-build --no-cache --cpus 2 unit-tests|$tag13 unit-tests" \
                 "--no-image-build --no-cache ubuntu.22.04 unit-tests|$tag22 unit-tests" \
-                "--no-image-build --no-cache debian.13 warnings|$tag13 warnings"; do
+                "--no-image-build --no-cache debian.13 warnings|$tag13 warnings" \
+                "--no-image-build --no-cache --cpus 2 unit-tests-gcc15|$tag26 unit-tests-gcc15" \
+                "--no-image-build --no-cache unit-tests-clang19|$tag13 unit-tests-clang19" \
+                "--no-image-build --no-cache debian.13 unit-tests-gcc15|$tag13 unit-tests-gcc15"; do
         want=${args#*|} args=${args%%|*}
         rm -f "$dlog"
         # shellcheck disable=SC2086 # the options are split on purpose
@@ -1664,13 +1694,15 @@ step_smoke() {
             set -e
             test "$YACOIN_BUILD_IMAGE" = "$WANT"
             if [ "$YACOIN_BUILD_IMAGE" = ubuntu.22.04 ]; then bison --version | head -1; fi
+            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.26.04 ]; then gperf --version | head -1; fi
             test "$(command -v ccache)" = /usr/bin/ccache
             ccache --version > /tmp/ccache-version; head -n 1 /tmp/ccache-version
             CCACHE_DIR=/tmp/ccache ccache -sv > /tmp/ccache-sv
             grep -E "^ *(Secondary config|System config file): +/etc/ccache.conf\$" /tmp/ccache-sv
             bash -n "$(ls /entrypoint*.sh)"
             case "$YACOIN_BUILD_IMAGE" in ubuntu.22.04|debian.13) lcov --version ;; esac'
-        [[ "$image" != windows && "$image" != macos && "$image" != "$TEST_IMAGE" ]] || check_snapshot_sources "$image" "$tag"
+        [[ "$image" != windows && "$image" != macos && "$image" != "$TEST_IMAGE" && "$image" != "$GCC15_IMAGE" ]] ||
+            check_snapshot_sources "$image" "$tag"
         if [[ "$image" == macos ]]; then
             # The tools the entrypoint prints each program's lines with, each
             # on its own (first with a name that is no tool).
@@ -1696,9 +1728,16 @@ step_smoke() {
         grep -q 'functional-tests-asan' "$work/out.txt" || fail "smoke: $image: the mode list does not name functional-tests-asan"
         grep -q 'warnings' "$work/out.txt" || fail "smoke: $image: the mode list does not name warnings"
         grep -q 'no-wallet' "$work/out.txt" || fail "smoke: $image: the mode list does not name no-wallet"
+        grep -q 'unit-tests-gcc15' "$work/out.txt" || fail "smoke: $image: the mode list does not name unit-tests-gcc15"
+        grep -q 'unit-tests-clang19' "$work/out.txt" || fail "smoke: $image: the mode list does not name unit-tests-clang19"
+        if [[ "$image" == "$GCC15_IMAGE" ]]; then
+            smoke_gcc15_image "$image" "$tag"
+            continue
+        fi
         # The modes that run tests must stop early, with a clear message, on
         # a tree without the scripts and targets they need.
-        for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty cov-unit cov-functional warnings; do
+        for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty \
+                    cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19; do
             expect_status 1 "smoke: $image: $mode stops on a tree without its scripts" \
                 docker run --rm -v "$fake:/src" "$tag" "$mode"
             grep -q 'error: ' "$work/out.txt" || fail "smoke: $image: $mode gave no 'error: ' message"
@@ -1864,6 +1903,28 @@ step_smoke() {
                     fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming the Debian 13 image"
                 [[ ! -f "$stub/configure-args" ]] || fail "smoke: $image: $mode configured in this image"
             done
+            compiler_mode_refused "$image" "$tag" unit-tests-clang19 "Debian 13"
+        fi
+        # unit-tests-gcc15 runs only in the Ubuntu 26.04 image.
+        compiler_mode_refused "$image" "$tag" unit-tests-gcc15 "Ubuntu 26.04"
+        # The depends arguments of unit-tests (Debian 13 image) and build
+        # (Ubuntu 22.04 image), whole.
+        depends_args_checks "$image" "$tag"
+        depends_args_plants "$image" "$tag"
+        if [[ "$image" == "$TEST_IMAGE" ]]; then
+            compiler_mode_checks "$image" "$tag" unit-tests-clang19
+            compiler_mode_plants "$image" "$tag" unit-tests-clang19
+            # unit-tests-clang19 builds for x86_64-pc-linux-gnu only (a copy
+            # of entrypoint.sh for another host).
+            local host_dir="$work/entrypoint-plant"
+            plant_entrypoint "$host_dir" 's/^HOST_TRIPLET=x86_64-pc-linux-gnu$/HOST_TRIPLET=aarch64-linux-gnu/' ||
+                fail "planted (unit-tests-clang19 for another host): the copy is unchanged"
+            make_compiler_stub "$stub" "$tag" 0
+            expect_status 1 "smoke: $image: unit-tests-clang19 stops for a host other than x86_64-pc-linux-gnu" \
+                docker run --rm --entrypoint /plant/entrypoint.sh -v "$host_dir:/plant:ro" -v "$stub:/src" "$tag" unit-tests-clang19
+            grep -qxF "error: unit-tests-clang19 builds only for x86_64-pc-linux-gnu (not aarch64-linux-gnu)" "$work/out.txt" ||
+                fail "smoke: $image: unit-tests-clang19 for another host gave no 'error: ' message naming the host"
+            [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: unit-tests-clang19 ran depends for another host"
         fi
         if [[ "$image" == "$TEST_IMAGE" ]]; then
             # unit-tests-asan configures out of tree with the sanitizer
@@ -2286,8 +2347,8 @@ step_smoke() {
         smoke_warnings "$image" "$tag" "$stub"
         # The out-of-tree configure left root-owned build directories.
         docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
-        # The coverage modes configure out of tree with lcov and -O0 (both
-        # Linux images have lcov 2.6, which they need).
+        # The coverage modes configure out of tree with lcov and -O0 (the
+        # Debian 13 and Ubuntu 22.04 images have lcov 2.6, which they need).
         for mode in cov-unit cov-functional; do
             make_configure_stub "$stub" "$tag"
             printf 'cov-unit:\ncov-functional:\n' > "$stub/Makefile.am"
@@ -2467,8 +2528,299 @@ smoke_warnings() {
     [[ ! -f "$stub/configure-args" ]] || fail "smoke: $image: warnings configured with a malformed values file"
 }
 
-# A stub source tree for warnings: depends and autogen.sh are no-ops, the
-# tree's counter is copied in with <values> as its values file, and
+# compiler_mode_refused <image> <tag> <mode> <image name>: the image refuses
+# the compiler mode before depends, naming the image the mode runs in.
+compiler_mode_refused() {
+    local image="$1" tag="$2" mode="$3" stub="$work/configure-stub"
+    make_compiler_stub "$stub" "$tag" 0
+    expect_status 1 "smoke: $image: $mode is refused ($4 image only)" docker run --rm -v "$stub:/src" "$tag" "$mode"
+    grep -qxF "error: $mode runs only in the $4 image (this is $image)" "$work/out.txt" ||
+        fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming the $4 image"
+    [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
+}
+
+# The Ubuntu 26.04 image runs unit-tests-gcc15 only: it refuses the release
+# build modes (22.04 image only) and every other mode before depends, then
+# the checks of unit-tests-gcc15 and its planted entrypoint copies.
+# smoke_gcc15_image <image> <tag>
+smoke_gcc15_image() {
+    local image="$1" tag="$2" stub="$work/configure-stub" mode
+    for mode in build build-low-difficulty; do
+        make_configure_stub "$stub" "$tag"
+        expect_status 1 "smoke: $image: $mode is refused (22.04 image only)" docker run --rm -v "$stub:/src" "$tag" "$mode"
+        grep -qF "error: $mode runs only in the Ubuntu 22.04 image (this is $image)" "$work/out.txt" ||
+            fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming the 22.04 image"
+        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
+    done
+    for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan \
+                cov-unit cov-functional warnings unit-tests-clang19; do
+        make_configure_stub "$stub" "$tag"
+        expect_status 1 "smoke: $image: $mode is refused (the image runs only unit-tests-gcc15)" \
+            docker run --rm -v "$stub:/src" "$tag" "$mode"
+        grep -qxF "error: the Ubuntu 26.04 image runs only unit-tests-gcc15 (not $mode)" "$work/out.txt" ||
+            fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming unit-tests-gcc15"
+        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
+    done
+    compiler_mode_checks "$image" "$tag" unit-tests-gcc15
+    compiler_mode_plants "$image" "$tag" unit-tests-gcc15
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
+}
+
+# The compiler modes: unit-tests-gcc15 (Ubuntu 26.04 image) and
+# unit-tests-clang19 (Debian 13 image). On a stub tree (make_compiler_stub),
+# with /cache mounted and JOBS=3, each mode exits 0, configures with the
+# release build's options and the tests, gives depends exactly its arguments
+# (also without /cache), prints the first --version line of the compilers of
+# depends and of configure (the image's gcc 15 or clang 19), builds its
+# programs and runs every suite of its test_bitcoin; it fails when a suite
+# fails and stops when a program is missing, when the C or the C++ compiler
+# of configure is another one, and on a tree without run-unit-suites.sh.
+# With <plant dir>, the entrypoint.sh in it runs in place of the image's.
+# compiler_mode_checks <image> <tag> <mode> [<plant dir>]
+compiler_mode_checks() {
+    local image="$1" tag="$2" mode="$3" plant="${4:-}" d="$work/compiler-stub" cache="$work/compiler-cache"
+    local prefix="/src/build/docker-$1/depends-$3" build="/src/build/docker-$1/$3"
+    local name re cc cxx gui wrong_cc wrong_cxx st got want what line prog ok
+    local -a opts=() progs noqt=()
+    [[ -z "$plant" ]] || opts=(--entrypoint /plant/entrypoint.sh -v "$plant:/plant:ro")
+    if [[ $mode == unit-tests-gcc15 ]]; then
+        name="gcc 15" re='^g(cc|\+\+) .* 15\.[0-9]+\.[0-9]+$' cc="gcc -m64" cxx="g++ -m64" gui=--with-gui=qt5
+        progs=(qt/yacoin-qt test/test_bitcoin yacoin-cli yacoind)
+        wrong_cc=/src/stub-bin/gcc14 wrong_cxx=/src/stub-bin/g++14
+    else
+        name="clang 19" re='^(Debian )?clang version 19\.' cc="clang -m64" cxx="clang++ -m64" gui=--without-gui noqt=(NO_QT=1)
+        progs=(test/test_bitcoin yacoin-cli yacoind)
+        wrong_cc="gcc -m64" wrong_cxx="g++ -m64"
+    fi
+    # compiler_run <stub options...>: a fresh stub and cache, the mode run
+    # with JOBS=3 and /cache; sets st.
+    compiler_run() {
+        make_compiler_stub "$d" "$tag" "$@"
+        [[ ! -e "$cache" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
+        mkdir -p "$cache"
+        st=0
+        docker run --rm ${opts[@]+"${opts[@]}"} -v "$d:/src" -v "$cache:/cache" -e JOBS=3 "$tag" "$mode" > "$work/out.txt" 2>&1 || st=$?
+    }
+    # want_depends <BASE_CACHE> [<SOURCES_PATH>]: depends' arguments, one per
+    # line, sorted as the stub writes them.
+    want_depends() {
+        printf '%s\n' -j3 "BASE_CACHE=$1" "BUILD_ID_SALT=prefix:$prefix" HOST=x86_64-pc-linux-gnu \
+            "HOST_ID_SALT=prefix:$prefix" ${noqt[@]+"${noqt[@]}"} ${2:+"SOURCES_PATH=$2"} \
+            "x86_64_linux_CC=$cc" "x86_64_linux_CXX=$cxx" "x86_64_linux_prefix=$prefix"
+    }
+    compiler_run 0
+    [[ $st == 0 ]] && pass "smoke: $image: $mode exits 0" || { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode exits 0"; }
+    got=$(cat "$d/configure-args" 2>/dev/null) || got="configure did not run"
+    want="--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache $gui"
+    [[ "$got" == "$want" ]] && pass "smoke: $image: $mode configures with the release options and tests" ||
+        { echo "  got: $got"; echo "  want: $want"; fail "smoke: $image: $mode configures with the release options and tests"; }
+    got=$(cat "$d/depends-args" 2>/dev/null) || got="depends did not run"
+    want=$(want_depends "/cache/$image/depends-built-$mode" /cache/depends-sources)
+    [[ "$got" == "$want" ]] && pass "smoke: $image: $mode gives depends its arguments (with /cache)" ||
+        { echo "  got: ${got//$'\n'/ }"; echo "  want: ${want//$'\n'/ }"; fail "smoke: $image: $mode gives depends its arguments (with /cache)"; }
+    ok=1
+    for what in "depends C compiler ($cc)" "depends C++ compiler ($cxx)" "C compiler ($cc)" "C++ compiler ($cxx)"; do
+        line=$(grep -m1 -F "== $what: " "$work/out.txt") || line=""
+        line=${line#"== $what: "}; line=${line%" =="}
+        [[ "$line" =~ $re ]] || { echo "  $what: ${line:-no line}"; ok=0; }
+    done
+    [[ $ok == 1 ]] && pass "smoke: $image: $mode prints the compilers of depends and configure, each $name" ||
+        fail "smoke: $image: $mode prints the compilers of depends and configure, each $name"
+    got=$(LC_ALL=C sort "$d/make-goals" 2>/dev/null | tr '\n' ' ') || got="make did not run"
+    [[ "$got" == "${progs[*]} " ]] && pass "smoke: $image: $mode builds: ${progs[*]}" ||
+        { echo "  got: $got"; fail "smoke: $image: $mode builds: ${progs[*]}"; }
+    got=$(cat "$d/suites-args" 2>/dev/null) || got="run-unit-suites.sh did not run"
+    want="$build/src/test/test_bitcoin $build/unit-test-logs 3"
+    [[ "$got" == "$want" ]] && pass "smoke: $image: $mode runs: run-unit-suites.sh $want" ||
+        { echo "  got: $got"; fail "smoke: $image: $mode runs: run-unit-suites.sh $want"; }
+    # Without /cache, depends keeps its packages in a directory of the
+    # mode's own.
+    make_compiler_stub "$d" "$tag" 0
+    docker run --rm ${opts[@]+"${opts[@]}"} -v "$d:/src" -e JOBS=3 "$tag" "$mode" > "$work/out.txt" 2>&1 || true
+    got=$(cat "$d/depends-args" 2>/dev/null) || got="depends did not run"
+    want=$(want_depends "/src/build/docker-$image/depends-built-$mode")
+    [[ "$got" == "$want" ]] && pass "smoke: $image: $mode gives depends its arguments (without /cache)" ||
+        { echo "  got: ${got//$'\n'/ }"; echo "  want: ${want//$'\n'/ }"; fail "smoke: $image: $mode gives depends its arguments (without /cache)"; }
+    compiler_run 3
+    [[ $st == 3 && -f "$d/suites-args" ]] && pass "smoke: $image: $mode fails when a unit test suite fails" ||
+        { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode fails when a unit test suite fails"; }
+    for prog in "${progs[@]}"; do
+        compiler_run 0 "no-${prog##*/}"
+        [[ $st == 1 && ! -f "$d/suites-args" ]] && grep -q "^error: the build made no .*src/$prog\$" "$work/out.txt" &&
+            pass "smoke: $image: $mode stops when the build made no $prog" ||
+            { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode stops when the build made no $prog"; }
+    done
+    for what in C C++; do
+        if [[ $what == C ]]; then compiler_run 0 "site-cc=$wrong_cc"; else compiler_run 0 "site-cxx=$wrong_cxx"; fi
+        [[ $st == 1 && ! -f "$d/make-goals" ]] && grep -q "^error: the $what compiler is not $name: " "$work/out.txt" &&
+            pass "smoke: $image: $mode stops when the $what compiler is not $name" ||
+            { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode stops when the $what compiler is not $name"; }
+    done
+    make_compiler_stub "$d" "$tag" 0
+    rm "$d/contrib/devtools/run-unit-suites.sh"
+    st=0; docker run --rm ${opts[@]+"${opts[@]}"} -v "$d:/src" "$tag" "$mode" > "$work/out.txt" 2>&1 || st=$?
+    [[ $st == 1 && ! -f "$d/depends-args" ]] && grep -q '^error: .*contrib/devtools/run-unit-suites.sh' "$work/out.txt" &&
+        pass "smoke: $image: $mode stops on a tree without contrib/devtools/run-unit-suites.sh" ||
+        { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode stops on a tree without contrib/devtools/run-unit-suites.sh"; }
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}" "/w/${cache##*/}"
+}
+
+# plant_entrypoint <dir> <sed script>: a copy of entrypoint.sh in <dir> with
+# the script applied; fails when the copy is unchanged.
+plant_entrypoint() {
+    rm -rf "$1"; mkdir -p "$1"
+    sed -e "$2" "$HERE/entrypoint.sh" > "$1/entrypoint.sh"; chmod +x "$1/entrypoint.sh"
+    ! cmp -s "$HERE/entrypoint.sh" "$1/entrypoint.sh"
+}
+
+# compiler_mode_plants <image> <tag> <mode>: an unchanged copy of
+# entrypoint.sh in place of the image's passes every check of
+# compiler_mode_checks; planted copies, one change each, fail their check.
+compiler_mode_plants() {
+    local image="$1" tag="$2" mode="$3" dir="$work/entrypoint-plant" out plant want script
+    local -a plants
+    plant_entrypoint "$dir" "" || true
+    out=$(compiler_mode_checks "$image" "$tag" "$mode" "$dir") || true
+    if [[ "$out" == *"PASS  "* ]] && ! grep -q '^FAIL' <<< "$out"; then
+        pass "smoke: $image: an unchanged copy of entrypoint.sh passes every check of $mode"
+    else
+        sed -n 's/^FAIL  /  control run: /p' <<< "$out"
+        fail "smoke: $image: an unchanged copy of entrypoint.sh passes every check of $mode"
+    fi
+    if [[ $mode == unit-tests-gcc15 ]]; then
+        plants=("$mode configures with the release options and tests|/^ *unit-tests-gcc15) flags=/s/ --with-gui=qt5)/)/"
+                "$mode gives depends its arguments (with /cache)|s/^\( *\[\[ \"\$MODE\" \)!=\( unit-tests-clang19 \]\] || depends_args+=(NO_QT=1)\)$/\1==\2/"
+                "$mode builds: qt/yacoin-qt test/test_bitcoin yacoin-cli yacoind|/targets+=(qt\/yacoin-qt)/d"
+                "$mode stops when the C compiler is not gcc 15|s/^\( *\)for var in CC CXX; do$/\1for var in CXX; do/")
+    else
+        plants=("$mode configures with the release options and tests|/^ *unit-tests-clang19) flags=/s/ --without-gui)/)/"
+                "$mode gives depends its arguments (with /cache)|s/^\( *\[\[ \"\$MODE\" != unit-tests-clang19 \]\] || depends_args+=(\)NO_QT=1)$/\1)/"
+                "$mode gives depends its arguments (without /cache)|s/BASE_CACHE=\"\$SRC\/build\/docker-\$IMAGE\/\$cache_kind\"/BASE_CACHE=\"\$SRC\/build\/docker-\$IMAGE\/depends-built\"/"
+                "$mode stops when the C++ compiler is not clang 19|s/^\( *\)\[\[ \"\$line\" =~ \$compiler_re \]\] || /\1[[ \"\$what\" == *C++* ]] || [[ \"\$line\" =~ \$compiler_re ]] || /")
+    fi
+    for plant in "${plants[@]}"; do
+        want="smoke: $image: ${plant%%|*}" script="${plant#*|}"
+        if ! plant_entrypoint "$dir" "$script"; then fail "planted ($want): the copy is unchanged"; continue; fi
+        out=$(compiler_mode_checks "$image" "$tag" "$mode" "$dir") || true
+        grep -qxF "FAIL  $want" <<< "$out" && pass "smoke: planted entrypoint.sh fails: $want" ||
+            fail "smoke: planted entrypoint.sh fails: $want"
+    done
+}
+
+# The whole argument list of depends in the existing modes: unit-tests (the
+# Debian 13 image) with and without /cache, build (the Ubuntu 22.04 image)
+# with /cache; JOBS=3. With <plant dir>, the entrypoint.sh in it runs in
+# place of the image's.
+# depends_args_checks <image> <tag> [<plant dir>]
+depends_args_checks() {
+    local image="$1" tag="$2" plant="${3:-}" d="$work/depends-stub" cache="$work/depends-cache" mode with got want
+    local prefix="/src/build/docker-$1/depends"
+    local -a opts=() mounts
+    [[ -z "$plant" ]] || opts=(--entrypoint /plant/entrypoint.sh -v "$plant:/plant:ro")
+    for mode in unit-tests build; do
+        [[ $mode != unit-tests || $image == "$TEST_IMAGE" ]] || continue
+        [[ $mode != build || $image == ubuntu.22.04 ]] || continue
+        for with in "with /cache" "without /cache"; do
+            [[ $mode != build || $with == "with /cache" ]] || continue
+            make_configure_stub "$d" "$tag"
+            [[ ! -e "$cache" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
+            mounts=(-v "$d:/src")
+            [[ $with != "with /cache" ]] || { mkdir -p "$cache"; mounts+=(-v "$cache:/cache"); }
+            docker run --rm ${opts[@]+"${opts[@]}"} "${mounts[@]}" -e JOBS=3 "$tag" "$mode" > "$work/out.txt" 2>&1 || true
+            got=$(cat "$d/depends-args" 2>/dev/null) || got="depends did not run"
+            case "$mode:$with" in
+                "build:with /cache")
+                    want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$image/depends-built" HOST=x86_64-pc-linux-gnu \
+                        SOURCES_PATH=/cache/depends-sources) ;;
+                "unit-tests:with /cache")
+                    want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$image/depends-built-tests" "BUILD_ID_SALT=prefix:$prefix" \
+                        HOST=x86_64-pc-linux-gnu "HOST_ID_SALT=prefix:$prefix" NO_QT=1 SOURCES_PATH=/cache/depends-sources \
+                        "x86_64_linux_prefix=$prefix") ;;
+                *)
+                    want=$(printf '%s\n' -j3 "BASE_CACHE=/src/build/docker-$image/depends-built" "BUILD_ID_SALT=prefix:$prefix" \
+                        HOST=x86_64-pc-linux-gnu "HOST_ID_SALT=prefix:$prefix" NO_QT=1 "x86_64_linux_prefix=$prefix") ;;
+            esac
+            [[ "$got" == "$want" ]] && pass "smoke: $image: $mode gives depends its arguments ($with)" ||
+                { echo "  got: ${got//$'\n'/ }"; echo "  want: ${want//$'\n'/ }"; fail "smoke: $image: $mode gives depends its arguments ($with)"; }
+        done
+    done
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}" "/w/${cache##*/}"
+}
+
+# depends_args_plants <image> <tag>: an unchanged copy of entrypoint.sh in
+# place of the image's passes depends_args_checks; planted copies, one
+# change each, fail their check.
+depends_args_plants() {
+    local image="$1" tag="$2" dir="$work/entrypoint-plant" out plant want script
+    local -a plants
+    plant_entrypoint "$dir" "" || true
+    out=$(depends_args_checks "$image" "$tag" "$dir") || true
+    if [[ "$out" == *"PASS  "* ]] && ! grep -q '^FAIL' <<< "$out"; then
+        pass "smoke: $image: an unchanged copy of entrypoint.sh passes every depends argument check"
+    else
+        sed -n 's/^FAIL  /  control run: /p' <<< "$out"
+        fail "smoke: $image: an unchanged copy of entrypoint.sh passes every depends argument check"
+    fi
+    if [[ $image == ubuntu.22.04 ]]; then
+        plants=("build gives depends its arguments (with /cache)|s/^\( *cache_kind=depends-built\)$/\1-release/")
+    else
+        plants=("unit-tests gives depends its arguments (with /cache)|s/^\( *depends_args+=(\)NO_QT=1 \(x86_64_linux_prefix=\)/\1\2/"
+                "unit-tests gives depends its arguments (without /cache)|s/^\( *\[\[ -d \"\$CACHE\" \]\] || depends_args+=(BASE_CACHE=\"\$SRC\/build\/docker-\$IMAGE\/depends-built\)\")$/\1-tests\")/")
+    fi
+    for plant in "${plants[@]}"; do
+        want="smoke: $image: ${plant%%|*}" script="${plant#*|}"
+        if ! plant_entrypoint "$dir" "$script"; then fail "planted ($want): the copy is unchanged"; continue; fi
+        out=$(depends_args_checks "$image" "$tag" "$dir") || true
+        grep -qxF "FAIL  $want" <<< "$out" && pass "smoke: planted entrypoint.sh fails: $want" ||
+            fail "smoke: planted entrypoint.sh fails: $want"
+    done
+}
+
+# A stub source tree for the compiler modes: depends records its arguments
+# (DEPENDS_RECORD) and writes the config.site of its prefix with CC and CXX
+# from x86_64_linux_CC and x86_64_linux_CXX, as depends does ("site-cc=<cmd>"
+# and "site-cxx=<cmd>" name another); autogen.sh is a no-op; configure
+# records its arguments in /src/configure-args and leaves a Makefile with
+# CC and CXX after ccache, from that config.site, and a src/Makefile whose
+# rules (yacoind, yacoin-cli, test/test_bitcoin, qt/yacoin-qt) append their
+# target to /src/make-goals and create it, but the one of "no-<name>";
+# contrib/devtools/run-unit-suites.sh records its arguments in
+# /src/suites-args and exits with <status>. /src/stub-bin/gcc14 and g++14
+# print a gcc 14 version line.
+# make_compiler_stub <dir> <tag> <status> [no-<name>] [site-cc=<cmd>] [site-cxx=<cmd>]
+make_compiler_stub() {
+    local d="$1" tag="$2" status="$3" opt no="" target
+    # shellcheck disable=SC2016 # expanded by make
+    local cc='$(x86_64_linux_CC)' cxx='$(x86_64_linux_CXX)'
+    shift 3
+    for opt; do
+        case $opt in no-*) no=${opt#no-} ;; site-cc=*) cc=${opt#*=} ;; site-cxx=*) cxx=${opt#*=} ;; esac
+    done
+    make_configure_stub "$d" "$tag"
+    # shellcheck disable=SC2016 # expanded by make
+    printf '%s\n' 'all:' "$DEPENDS_RECORD" $'\t@mkdir -p $(x86_64_linux_prefix)/share' \
+        $'\t@printf \'CC="%s"\\nCXX="%s"\\n\' \''"$cc"$'\' \''"$cxx"$'\' > $(x86_64_linux_prefix)/share/config.site' \
+        > "$d/depends/Makefile"
+    mkdir -p "$d/stub-bin"
+    printf '#!/bin/sh\necho "gcc (Debian 14.2.0-19) 14.2.0"\n' > "$d/stub-bin/gcc14"
+    printf '#!/bin/sh\necho "g++ (Debian 14.2.0-19) 14.2.0"\n' > "$d/stub-bin/g++14"
+    printf '#!/bin/sh\nexit 1\n' > "$d/stub-bin/program"
+    : > "$d/stub-Makefile"
+    for target in yacoind yacoin-cli test/test_bitcoin qt/yacoin-qt; do
+        printf '%s:\n\t@echo $@ >> /src/make-goals\n' "$target" >> "$d/stub-Makefile"
+        [[ ${target##*/} == "$no" ]] || printf '\t@cp /src/stub-bin/program $@\n' >> "$d/stub-Makefile"
+    done
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' '. "$CONFIG_SITE"' \
+        'printf "CC = /usr/bin/ccache %s\nCXX = /usr/bin/ccache %s\n" "$CC" "$CXX" > Makefile' \
+        'mkdir -p src/test src/qt' 'cp /src/stub-Makefile src/Makefile' > "$d/configure"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/suites-args' "exit $status" > "$d/contrib/devtools/run-unit-suites.sh"
+    chmod +x "$d/configure" "$d/contrib/devtools/run-unit-suites.sh" "$d/stub-bin/gcc14" "$d/stub-bin/g++14" "$d/stub-bin/program"
+}
+
+# A stub source tree for warnings: depends only records its arguments
+# (make_configure_stub), autogen.sh is a no-op, the tree's counter is copied in with <values> as its values file, and
 # configure records its arguments in /src/configure-args and leaves a
 # Makefile whose build records make's flags in /src/make-flags, prints one
 # warning line (with "no-warning" none), leaves src/yacoind, src/yacoin-cli
@@ -2787,14 +3139,21 @@ macos_plants() {
     fi
 }
 
-# A stub source tree for the release build modes: depends and autogen.sh are
-# no-ops, configure records its arguments in /src/configure-args and fails.
+# The recipe line of the stub depends/Makefile: writes make's -j option and
+# every variable set on its command line, one "NAME=value" per line sorted by
+# name, to /src/depends-args.
+# shellcheck disable=SC2016 # expanded by make
+DEPENDS_RECORD=$'\t@printf \'%s\\n\' $(filter -j%,$(MAKEFLAGS)) $(foreach v,$(sort $(.VARIABLES)),$(if $(filter command line,$(origin $(v))),\'$(v)=$(value $(v))\')) > /src/depends-args'
+
+# A stub source tree for the release build modes: depends records its
+# arguments (DEPENDS_RECORD) and does nothing else, autogen.sh is a no-op,
+# configure records its arguments in /src/configure-args and fails.
 make_configure_stub() {
     local d="$1" tag="$2"
     # Written as root by the previous run.
     [[ ! -e "$d" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}"
     mkdir -p "$d/depends"
-    printf 'all:\n\t@true\n' > "$d/depends/Makefile"
+    printf 'all:\n%s\n' "$DEPENDS_RECORD" > "$d/depends/Makefile"
     printf '#!/bin/sh\nexit 0\n' > "$d/autogen.sh"
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'exit 1' > "$d/configure"
@@ -2819,8 +3178,8 @@ make_configure_stub() {
     chmod +x "$d/autogen.sh" "$d/configure" "$d/contrib/devtools/run-unit-suites.sh" "$d/contrib/devtools/run-fuzz-corpus.py"
 }
 
-# A stub source tree for fuzz-corpus: depends, autogen.sh, configure and make
-# are no-ops; configure records its arguments in /src/configure-args, the
+# A stub source tree for fuzz-corpus: depends only records its arguments
+# (make_configure_stub); autogen.sh, configure and make are no-ops; configure records its arguments in /src/configure-args, the
 # site file it gets in /src/configure-site and the clang++ on its PATH in
 # /src/configure-cxx, and leaves src/test/fuzz/fuzz in the build directory
 # (not with "no-binary"); contrib/devtools/run-fuzz-corpus.py records its
@@ -2844,8 +3203,8 @@ make_fuzz_stub() {
 }
 
 # A stub source tree for the out-of-tree unit test modes (unit-tests,
-# no-wallet, unit-tests-asan, unit-tests-tsan): depends and autogen.sh are
-# no-ops. configure records its arguments in /src/configure-args and its
+# no-wallet, unit-tests-asan, unit-tests-tsan): depends only records its
+# arguments (make_configure_stub), autogen.sh is a no-op. configure records its arguments in /src/configure-args and its
 # personality in /src/configure-personality, writes the config.log of the
 # build and of its two sub-configures (src/secp256k1, src/univalue) in
 # configure's format ("configure:<n>: checking <check>", then
@@ -2938,7 +3297,8 @@ EOF
 }
 
 # A stub source tree for the release build modes (build,
-# build-low-difficulty): depends and autogen.sh are no-ops, configure records
+# build-low-difficulty): depends only records its arguments
+# (make_configure_stub), autogen.sh is a no-op, configure records
 # its arguments in /src/configure-args, make, "make -C src check-symbols" and
 # make install append "all", "check-symbols" and "install" to /src/steps (the
 # check then exits with <symbols status>, default 0), src/test/test_bitcoin
@@ -2965,8 +3325,9 @@ make_unit_stub() {
         "$d/test/functional/test_runner.py"
 }
 
-# A stub source tree for the functional modes: depends, autogen.sh and
-# configure are no-ops, the build records the targets it was asked for in
+# A stub source tree for the functional modes: depends only records its
+# arguments (make_configure_stub), autogen.sh and configure are no-ops, the
+# build records the targets it was asked for in
 # /src/make-goals (any other target fails), and test/functional/test_runner.py
 # records its arguments in /src/runner-args and the sanitizer options it gets
 # in /src/runner-env, writes <report> (if given) to a file of the directory
@@ -2993,8 +3354,8 @@ make_runner_stub() {
     chmod +x "$d/configure" "$d/test/functional/test_runner.py"
 }
 
-# A stub source tree for cov-functional: depends, autogen.sh and configure are
-# no-ops, Makefile.am has the target with FTEST_SHARD, and the configured
+# A stub source tree for cov-functional: depends only records its arguments
+# (make_configure_stub), autogen.sh and configure are no-ops, Makefile.am has the target with FTEST_SHARD, and the configured
 # build's "make cov-functional" records FTEST_SHARD and FTEST_JOBS in
 # /src/make-vars.
 # make_cov_stub <dir> <tag>
@@ -3035,13 +3396,14 @@ make_ccache_stub() {
 # first compiles on an empty cache race for it ("ccache.conf: No such file or
 # directory"). The image's ccache is /usr/bin/ccache and reads that file. The
 # images run their default mode, the Debian 13 image (no release build mode)
-# unit-tests.
+# unit-tests, the Ubuntu 26.04 image unit-tests-gcc15 (its only mode).
 step_ccache() {
     local image tag with_cache stub="$work/ccache-stub" cache="$work/ccache-cache" state conf
     local -a mode
     for image in "${images[@]}"; do
         tag="$LOCAL_REPO:$image" mode=()
         [[ "$image" != "$TEST_IMAGE" ]] || mode=(unit-tests)
+        [[ "$image" != "$GCC15_IMAGE" ]] || mode=(unit-tests-gcc15)
         for with_cache in yes no; do
             make_ccache_stub "$stub"
             local mounts=(-v "$stub:/src")
@@ -3084,7 +3446,7 @@ step_cache() {
     local image src="$work/cache-src" cache b hits misses t1 t2 tag log log1 ok ext ccache_bin l v
     local -a bins
     for image in "${images[@]}"; do
-        if [[ "$image" == "$TEST_IMAGE" ]]; then
+        if [[ "$image" == "$TEST_IMAGE" || "$image" == "$GCC15_IMAGE" ]]; then
             echo "SKIP  cache: $image: no release build mode"
             continue
         fi

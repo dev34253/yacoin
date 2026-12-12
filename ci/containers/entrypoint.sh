@@ -77,7 +77,8 @@
 #                     left out, as well as those functional-tests leaves out.
 #                     Debian 13 image only
 #   cov-unit          coverage build (--enable-lcov, -O0) and "make cov-unit";
-#                     needs lcov 2.6 or newer (both Linux images have it)
+#                     needs lcov 2.6 or newer (the Debian 13 and Ubuntu 22.04
+#                     images have it)
 #   cov-functional    the same coverage build and "make cov-functional"
 #                     (the scripts of functional-tests but the extended ones,
 #                     FTEST_JOBS in parallel; with FTEST_SHARD=K/N only shard
@@ -90,6 +91,21 @@
 #                     when a class of warnings has more unique locations than
 #                     recorded, or none recorded (Markdown tables in
 #                     <builddir>/warning-count.md). Ubuntu 22.04 image only
+#   unit-tests-gcc15  depends with Qt, built with the image's gcc 15 into
+#                     /src/build/docker-<image>/depends-unit-tests-gcc15,
+#                     configure with the release build's configure options
+#                     (--enable-reduce-exports LDFLAGS=-static-libstdc++),
+#                     --enable-ccache and --with-gui=qt5; prints the first
+#                     --version line of the C and C++ compiler of depends and
+#                     of configure and stops unless each is gcc 15; builds
+#                     yacoind, yacoin-cli, test_bitcoin and yacoin-qt, then
+#                     runs all unit test suites in parallel. Ubuntu 26.04
+#                     image only, which runs no other mode
+#   unit-tests-clang19
+#                     unit-tests-gcc15 with the image's clang 19 (depends
+#                     with NO_QT=1, configure with --without-gui, no
+#                     yacoin-qt); stops unless each compiler is clang 19.
+#                     Debian 13 image only
 #
 # The test modes build out of tree in /src/build/docker-<image>/<mode>, which
 # is recreated on every run. If a cache dir is mounted at /cache, depends
@@ -172,8 +188,8 @@ available_cpus() {
 JOBS="${JOBS:-$(available_cpus)}"
 
 case "$MODE" in
-    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings) ;;
-    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings)" >&2; exit 2 ;;
+    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19) ;;
+    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19)" >&2; exit 2 ;;
 esac
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer"
 [[ "${FTEST_JOBS:-4}" =~ ^[1-9][0-9]*$ ]] || die "FTEST_JOBS must be a positive integer"
@@ -194,12 +210,17 @@ release=0
 # The release build modes run only in the Ubuntu 22.04 image.
 (( ! release )) || [[ "$IMAGE" == ubuntu.22.04 ]] ||
     die "$MODE runs only in the Ubuntu 22.04 image (this is $IMAGE): the release programs keep its glibc 2.35 floor"
+[[ "$IMAGE" != ubuntu.26.04 || "$MODE" == unit-tests-gcc15 ]] ||
+    die "the Ubuntu 26.04 image runs only unit-tests-gcc15 (not $MODE)"
 if (( ! release )); then
     # Out-of-tree configure refuses a source tree that was configured in place.
     [[ ! -f "$SRC/config.status" ]] ||
         die "$SRC was configured in place (e.g. by the build mode); run 'make distclean' in it first"
 fi
-if [[ "$MODE" == unit-tests || "$MODE" == no-wallet || "$MODE" == unit-tests-asan || "$MODE" == unit-tests-tsan || "$MODE" == build-low-difficulty ]]; then
+compiler_mode=0
+[[ "$MODE" != unit-tests-gcc15 && "$MODE" != unit-tests-clang19 ]] || compiler_mode=1
+if [[ "$MODE" == unit-tests || "$MODE" == no-wallet || "$MODE" == unit-tests-asan || "$MODE" == unit-tests-tsan || "$MODE" == build-low-difficulty ]] ||
+   (( compiler_mode )); then
     [[ -x contrib/devtools/run-unit-suites.sh ]] ||
         die "this YaCoin tree has no contrib/devtools/run-unit-suites.sh (needs master after PR #114)"
 fi
@@ -288,6 +309,38 @@ if [[ "$MODE" == fuzz-corpus ]]; then
     [[ -d "$fuzz_corpus" ]] || die "this YaCoin tree has no fuzz corpus in test/fuzz/corpus"
     [[ -x "$llvm_bin/clang++" ]] || die "this image has no clang in $llvm_bin"
 fi
+# The compiler modes build depends and the programs with one compiler of the
+# image: the C and C++ compiler depends gets, and the first line of --version
+# each of them and of configure's CC and CXX must match.
+if [[ "$MODE" == unit-tests-gcc15 ]]; then
+    [[ "$IMAGE" == ubuntu.26.04 ]] || die "unit-tests-gcc15 runs only in the Ubuntu 26.04 image (this is $IMAGE)"
+    compiler_name="gcc 15" compiler_re='^g(cc|\+\+) .* 15\.[0-9]+\.[0-9]+$'
+    depends_cc="gcc -m64" depends_cxx="g++ -m64"
+elif [[ "$MODE" == unit-tests-clang19 ]]; then
+    [[ "$IMAGE" == debian.13 ]] || die "unit-tests-clang19 runs only in the Debian 13 image (this is $IMAGE)"
+    [[ "$HOST_TRIPLET" == x86_64-pc-linux-gnu ]] ||
+        die "unit-tests-clang19 builds only for x86_64-pc-linux-gnu (not $HOST_TRIPLET)"
+    [[ -x "$llvm_bin/clang++" ]] || die "this image has no clang in $llvm_bin"
+    # clang and clang++ for depends, configure and make.
+    export PATH="$llvm_bin:$PATH"
+    compiler_name="clang 19" compiler_re='^(Debian )?clang version 19\.'
+    depends_cc="clang -m64" depends_cxx="clang++ -m64"
+fi
+# check_compiler <what> <command>: prints the first line of the command's
+# --version and stops unless it is the mode's compiler.
+check_compiler() {
+    local what="$1" out line
+    local -a cmd
+    read -r -a cmd <<< "$2"
+    out=$("${cmd[@]}" --version 2>&1) || die "$2 --version failed: ${out%%$'\n'*}"
+    line=${out%%$'\n'*}
+    echo "== $what ($2): $line =="
+    [[ "$line" =~ $compiler_re ]] || die "the $what is not $compiler_name: $line"
+}
+if (( compiler_mode )); then
+    check_compiler "depends C compiler" "$depends_cc"
+    check_compiler "depends C++ compiler" "$depends_cxx"
+fi
 if [[ "$MODE" == cov-unit || "$MODE" == cov-functional ]]; then
     grep -q "^$MODE:" Makefile.am ||
         die "this YaCoin tree has no $MODE target"
@@ -315,14 +368,26 @@ grep -qx "$SRC" <<< "$safe_dirs" ||
 
 # The release builds install depends into the tree's usual prefix. The test
 # modes install a no-Qt depends into a prefix of their own, per image, so they
-# never replace the release builds' depends in the tree. (x86_64_linux_prefix
-# is the depends make variable for this host's install prefix.)
+# never replace the release builds' depends in the tree, and the compiler
+# modes into a prefix of their own per mode. (x86_64_linux_prefix is the
+# depends make variable for this host's install prefix, x86_64_linux_CC and
+# x86_64_linux_CXX those for its compilers.)
 depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
 # depends keeps one cached tarball per package and deletes the others when it
 # caches a new one, so the release and test builds get separate cache dirs.
 if (( release )); then
     DEPENDS_PREFIX="$SRC/depends/$HOST_TRIPLET"
     cache_kind=depends-built
+elif (( compiler_mode )); then
+    # A prefix, salt and cache dir of the mode's own, and the mode's
+    # compilers; unit-tests-clang19 without Qt.
+    cache_kind="depends-built-$MODE"
+    [[ -d "$CACHE" ]] || depends_args+=(BASE_CACHE="$SRC/build/docker-$IMAGE/$cache_kind")
+    DEPENDS_PREFIX="$SRC/build/docker-$IMAGE/depends-$MODE"
+    salt="prefix:$DEPENDS_PREFIX"
+    depends_args+=(x86_64_linux_prefix="$DEPENDS_PREFIX" HOST_ID_SALT="$salt" BUILD_ID_SALT="$salt"
+                   x86_64_linux_CC="$depends_cc" x86_64_linux_CXX="$depends_cxx")
+    [[ "$MODE" != unit-tests-clang19 ]] || depends_args+=(NO_QT=1)
 else
     cache_kind=depends-built-tests
     [[ -d "$CACHE" ]] || depends_args+=(BASE_CACHE="$SRC/build/docker-$IMAGE/depends-built")
@@ -457,6 +522,9 @@ else
         functional-tests) flags+=("CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         cov-unit|cov-functional) flags+=(--enable-lcov "CXXFLAGS=-O0 -g" "CFLAGS=-O0 -g") ;;
         warnings) flags+=("CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
+        # The release build's configure options, with the tests.
+        unit-tests-gcc15) flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache --with-gui=qt5) ;;
+        unit-tests-clang19) flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache --without-gui) ;;
     esac
     # ${aslr_off[@]+...}: an empty array is "unbound" under set -u in
     # bash < 4.4.
@@ -568,6 +636,24 @@ else
                 fi
             fi
             (( status == 0 )) || exit "$status"
+            ;;
+        unit-tests-gcc15|unit-tests-clang19)
+            # The compilers configure took from depends' config.site, as the
+            # build's Makefile names them (after ccache).
+            for var in CC CXX; do
+                line=$(sed -n "s/^$var = //p" "$builddir/Makefile")
+                read -r -a words <<< "$line"
+                [[ "${words[0]:-}" != ccache && "${words[0]:-}" != */ccache ]] || words=("${words[@]:1}")
+                (( ${#words[@]} )) || die "the build's Makefile names no $var"
+                if [[ $var == CC ]]; then check_compiler "C compiler" "${words[*]}"; else check_compiler "C++ compiler" "${words[*]}"; fi
+            done
+            targets=(yacoind yacoin-cli test/test_bitcoin)
+            [[ "$MODE" != unit-tests-gcc15 ]] || targets+=(qt/yacoin-qt)
+            make -C "$builddir/src" -j"$JOBS" "${targets[@]}"
+            for target in "${targets[@]}"; do
+                [[ -x "$builddir/src/$target" ]] || die "the build made no $builddir/src/$target"
+            done
+            contrib/devtools/run-unit-suites.sh "$builddir/src/test/test_bitcoin" "$builddir/unit-test-logs" "$JOBS"
             ;;
         cov-unit)
             make -C "$builddir" -j"$JOBS" COV_JOBS="$JOBS" cov-unit

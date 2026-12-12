@@ -607,11 +607,12 @@ jobs:
         # release-ccache-<image tag>-<commit>. A push to master saves each
         # entry whose key is missing, and prune-caches deletes the superseded
         # ones. The build jobs (build-ubuntu-2204, build-low-difficulty,
-        # build-windows, build-macos, build-macos-arm64) start without a
-        # cache on a push to master, where their restores only look up the
-        # keys (lookup-only), and on a tag push, where the restores are
-        # skipped; other runs restore the depends entry by its key and the
-        # newest ccache entry by the key's prefix.
+        # build-windows, build-macos, build-macos-arm64) and the compiler
+        # jobs (unit-tests-gcc15, unit-tests-clang19) start without a cache
+        # on a push to master, where their restores only look up the keys
+        # (lookup-only), and on a tag push, where the restores are skipped;
+        # other runs restore the depends entry by its key and the newest
+        # ccache entry by the key's prefix.
         env:
           IMAGE_TAG: ${{ steps.image.outputs.tag }}
         run: |
@@ -1075,6 +1076,182 @@ jobs:
         with:
           path: ${{ env.WARN_CACHE }}/${{ env.IMAGE }}/ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+  unit-tests-gcc15:
+    # depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt built
+    # with gcc 15 and the release build's configure options, then every unit
+    # test suite (unit-tests-gcc15 mode of the yacoin-build image, the
+    # Ubuntu 26.04 image's only mode; it prints the compilers it used).
+    # Cached and saved like the build jobs, in a depends entry and a ccache
+    # entry of its own. Publishes the ubuntu.26.04 image on master.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write  # logs in to ghcr.io; publishes the image on master
+    timeout-minutes: 60
+    env:
+      IMAGE: ubuntu.26.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - name: image
+        id: image
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: ${{ env.IMAGE }}
+          registry-login: 'true'
+          # Only master publishes; branches and pull requests build what
+          # the registry lacks and keep it local.
+          publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: cache dir and keys
+        # Cache entries as in build-ubuntu-2204, keyed
+        # unit-tests-gcc15-depends-<image tag>-<depends hash> and
+        # unit-tests-gcc15-ccache-<image tag>-<commit>.
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          image_key=${IMAGE_TAG##*:}
+          echo "GCC_CACHE=$RUNNER_TEMP/yacoin-cache" >> "$GITHUB_ENV"
+          echo "KEY_DEPENDS=unit-tests-gcc15-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE_PREFIX=unit-tests-gcc15-ccache-$image_key-" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE=unit-tests-gcc15-ccache-$image_key-$GITHUB_SHA" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: depends
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: |
+            ${{ env.GCC_CACHE }}/${{ env.IMAGE }}/depends-built-unit-tests-gcc15
+            ${{ env.GCC_CACHE }}/depends-sources
+          key: ${{ env.KEY_DEPENDS }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: ccache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: ${{ env.GCC_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ env.KEY_CCACHE }}
+          restore-keys: ${{ env.KEY_CCACHE_PREFIX }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: build and run the unit tests
+        # Below the job timeout, so a hang fails this step and the logs are
+        # still uploaded. On a push to master and on a tag push the cache
+        # starts empty, as in the build jobs.
+        timeout-minutes: 50
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          mkdir -p "$GCC_CACHE"
+          docker run --rm --init --name unit-tests-gcc15 -v "$GITHUB_WORKSPACE":/src -v "$GCC_CACHE":/cache \
+            -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=250M "$IMAGE_TAG" unit-tests-gcc15
+      - name: stop the container and make the cache readable for saving and the logs for uploading
+        if: always()
+        run: |
+          # A step timeout may kill docker run without stopping the container.
+          docker rm -f unit-tests-gcc15 2>/dev/null || true
+          if [ -d "$GCC_CACHE" ]; then sudo chown -R "$(id -u):$(id -g)" "$GCC_CACHE"; fi
+          if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.depends.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ${{ env.GCC_CACHE }}/${{ env.IMAGE }}/depends-built-unit-tests-gcc15
+            ${{ env.GCC_CACHE }}/depends-sources
+          key: ${{ steps.depends.outputs.cache-primary-key }}
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.ccache.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ env.GCC_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: failure()
+        with:
+          name: unit-test-logs-gcc15
+          path: |
+            build/docker-*/unit-tests-gcc15/unit-test-logs/
+            build/docker-*/unit-tests-gcc15/config.log
+          retention-days: 14
+  unit-tests-clang19:
+    # depends without Qt, yacoind, yacoin-cli and test_bitcoin built with
+    # clang 19 and the release build's configure options, then every unit
+    # test suite (unit-tests-clang19 mode of the yacoin-build image; it
+    # prints the compilers it used). Cached and saved like the build jobs,
+    # in a depends entry and a ccache entry of its own.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      IMAGE: debian.13
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - name: image
+        id: image
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: ${{ env.IMAGE }}
+      - name: cache dir and keys
+        # Cache entries as in build-ubuntu-2204, keyed
+        # unit-tests-clang19-depends-<image tag>-<depends hash> and
+        # unit-tests-clang19-ccache-<image tag>-<commit>.
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          image_key=${IMAGE_TAG##*:}
+          echo "CLANG_CACHE=$RUNNER_TEMP/yacoin-cache" >> "$GITHUB_ENV"
+          echo "KEY_DEPENDS=unit-tests-clang19-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE_PREFIX=unit-tests-clang19-ccache-$image_key-" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE=unit-tests-clang19-ccache-$image_key-$GITHUB_SHA" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: depends
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: |
+            ${{ env.CLANG_CACHE }}/${{ env.IMAGE }}/depends-built-unit-tests-clang19
+            ${{ env.CLANG_CACHE }}/depends-sources
+          key: ${{ env.KEY_DEPENDS }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: ccache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: ${{ env.CLANG_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ env.KEY_CCACHE }}
+          restore-keys: ${{ env.KEY_CCACHE_PREFIX }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: build and run the unit tests
+        # Below the job timeout, so a hang fails this step and the logs are
+        # still uploaded. On a push to master and on a tag push the cache
+        # starts empty, as in the build jobs.
+        timeout-minutes: 50
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          mkdir -p "$CLANG_CACHE"
+          docker run --rm --init --name unit-tests-clang19 -v "$GITHUB_WORKSPACE":/src -v "$CLANG_CACHE":/cache \
+            -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=250M "$IMAGE_TAG" unit-tests-clang19
+      - name: stop the container and make the cache readable for saving and the logs for uploading
+        if: always()
+        run: |
+          # A step timeout may kill docker run without stopping the container.
+          docker rm -f unit-tests-clang19 2>/dev/null || true
+          if [ -d "$CLANG_CACHE" ]; then sudo chown -R "$(id -u):$(id -g)" "$CLANG_CACHE"; fi
+          if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.depends.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ${{ env.CLANG_CACHE }}/${{ env.IMAGE }}/depends-built-unit-tests-clang19
+            ${{ env.CLANG_CACHE }}/depends-sources
+          key: ${{ steps.depends.outputs.cache-primary-key }}
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.ccache.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ env.CLANG_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: failure()
+        with:
+          name: unit-test-logs-clang19
+          path: |
+            build/docker-*/unit-tests-clang19/unit-test-logs/
+            build/docker-*/unit-tests-clang19/config.log
+          retention-days: 14
   coverage-unit:
     # Unit test coverage: mainnet coverage build (--enable-lcov, -O0) and
     # "make cov-unit" (cov-unit mode of the yacoin-build image). Restores the
@@ -1407,7 +1584,7 @@ jobs:
     # newest (the highest cache id) per kind, image, type (depends or ccache)
     # and cache version and deletes the others. A group with more than one
     # cache version gets a warning. Builds nothing.
-    needs: [functional-tests, unit-tests, build-low-difficulty, build-ubuntu-2204, build-windows, build-macos, build-macos-arm64, warnings]
+    needs: [functional-tests, unit-tests, build-low-difficulty, build-ubuntu-2204, build-windows, build-macos, build-macos-arm64, warnings, unit-tests-gcc15, unit-tests-clang19]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     permissions:
@@ -1458,6 +1635,8 @@ jobs:
       - build-macos-arm64
       - unit-tests-macos-arm64
       - warnings
+      - unit-tests-gcc15
+      - unit-tests-clang19
       - coverage-unit
       - coverage-functional-1
       - coverage-functional-2

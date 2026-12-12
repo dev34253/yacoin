@@ -63,7 +63,8 @@ curl -fL --create-dirs -o "$(./dev.sh cache | sed -n 's/^SOURCES_PATH=//p')/libe
 
 ## Building in the CI containers
 
-On x86_64 Linux, `depends/` builds with gcc 14, gcc 15 and clang 19, and so do YACoin's own sources without the GUI.
+On x86_64 Linux, `depends/` builds with gcc 14, gcc 15 and clang 19, and so do YACoin's own sources without the GUI; with the GUI,
+depends and the sources build with gcc 15 (`unit-tests-gcc15` below).
 The host build is for gcc 15 or older; with another compiler, or to run what a CI job runs,
 use the CI build images. They need only Docker; `./dev.sh container` builds the image from `ci/containers/` (Docker caches it after
 the first time) and runs one mode of it with this checkout mounted:
@@ -78,6 +79,8 @@ the first time) and runs one mode of it with this checkout mounted:
 ./dev.sh container functional-tests-asan     # the functional tests of functional-tests except those listed in test/sanitizer_suppressions/asan-excluded-scripts, under ASan/LSan/UBSan (see AddressSanitizer below)
 SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit-tests-asan: UBSan only (address: ASan and LSan only)
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
+./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
+./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
 ./dev.sh container warnings                  # ubuntu.22.04 image: build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json
 ./dev.sh container build-low-difficulty      # ubuntu.22.04 image: low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
 ./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
@@ -85,17 +88,20 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container macos build-arm64         # yacoind and yacoin-cli for arm64 macOS, without the GUI
 ```
 
-Images: `debian.13`, `ubuntu.22.04`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19): `unit-tests`,
-`no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`, `cov-unit` and
-`cov-functional`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default), `build-low-difficulty`, `unit-tests`, `no-wallet`,
-`functional-tests`, `cov-unit`, `cov-functional` and `warnings`; `windows` only builds; `macos` builds for x86_64 (`build`, the
-default) or, with `build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI. Without an image, `build`,
-`build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, every other mode in `debian.13`. The release programs
-are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the Debian 13 image refuses `build` and
+Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
+`unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`,
+`cov-unit`, `cov-functional` and `unit-tests-clang19`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
+`build-low-difficulty`, `unit-tests`, `no-wallet`, `functional-tests`, `cov-unit`, `cov-functional` and `warnings`; of the Ubuntu
+26.04 image (gcc 15.2): `unit-tests-gcc15` only; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
+`build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI. Without an image, `build`,
+`build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, `unit-tests-gcc15` in `ubuntu.26.04`, every other
+mode in `debian.13`. The release programs
+are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the Debian 13 and Ubuntu 26.04 images refuse `build` and
 `build-low-difficulty`.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
-  in `build/docker-<image>/depends/`. Unit test logs are in `build/docker-<image>/unit-tests/unit-test-logs/`, functional test data in
+  in `build/docker-<image>/depends/`; `unit-tests-gcc15` and `unit-tests-clang19` against depends built with their compiler in
+  `build/docker-<image>/depends-<mode>/`, and they print the first `--version` line of each compiler they use. Unit test logs are in `build/docker-<image>/unit-tests/unit-test-logs/`, functional test data in
   `build/docker-<image>/functional-tests/test/tmp/`. `warnings` writes the build's output to `build/docker-ubuntu.22.04/warnings/build.log`
   and prints the counts of `contrib/devtools/warning-count.py` (see `ci/containers/README.md`).
 - The `build` mode does what the CI release jobs do: depends with Qt into `depends/<host>/` in the checkout (not into the
@@ -524,9 +530,9 @@ so it only needs `TEST_RUNNER_PORT_MIN` to stay clear of a runner's ports.
 ## Code coverage
 
 Needs lcov 2.6 or newer, which configure checks for. Ubuntu 22.04 and 24.04
-and Debian 13 ship older versions; both Linux build images have it
-(`./dev.sh container cov-unit`, `cov-functional`, in the Debian 13 image as
-CI), or install a release from
+and Debian 13 ship older versions; the Debian 13 and Ubuntu 22.04 build
+images have it (`./dev.sh container cov-unit`, `cov-functional`, in the
+Debian 13 image as CI), or install a release from
 <https://github.com/linux-test-project/lcov/releases> as
 `ci/containers/Dockerfile.debian.13` does, with its Perl modules
 (`libcapture-tiny-perl libdatetime-perl libdevel-stacktrace-perl

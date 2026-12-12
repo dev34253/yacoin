@@ -18,14 +18,17 @@
 #   - every job that runs docker has exactly one image step, and no other job
 #     has one;
 #   - each job runs its image: the test, sanitizer, fuzz and coverage jobs
-#     debian.13, build-ubuntu-2204, build-low-difficulty and warnings
-#     ubuntu.22.04, the cross builds their own (build-macos-arm64 the macos
-#     image); exactly functional-tests, build-ubuntu-2204, build-windows and
-#     build-macos publish their image, each logged in to the registry
-#     (registry-login 'true', packages: write);
+#     and unit-tests-clang19 debian.13, build-ubuntu-2204,
+#     build-low-difficulty and warnings ubuntu.22.04, unit-tests-gcc15
+#     ubuntu.26.04, the cross builds their own (build-macos-arm64 the macos
+#     image); exactly functional-tests, build-ubuntu-2204, build-windows,
+#     build-macos and unit-tests-gcc15 publish their image, each logged in to
+#     the registry (registry-login 'true', packages: write);
 #   - the sanitizer jobs run their modes (unit-tests-asan, unit-tests-tsan,
 #     fuzz-corpus, functional-tests-asan), with ccache off; the warnings job
-#     runs its mode with ccache on; a job runs the no-wallet mode;
+#     runs its mode with ccache on; a job runs the no-wallet mode; the
+#     compiler jobs unit-tests-gcc15 and unit-tests-clang19 each run their
+#     mode in one docker run with ccache on and upload only when they fail;
 #   - unit-tests-asan runs one leg per sanitizer (SANITIZE),
 #     functional-tests-asan and the coverage-functional-<n> jobs one shard
 #     each (FTEST_SHARD), and coverage-report merges every shard;
@@ -34,9 +37,11 @@
 #     (<kind>-depends-<image tag>-<depends hash>, exact key only) and a
 #     ccache entry (<kind>-ccache-<image tag>-<commit>), each saved under
 #     the key its restore looked up and only without an exact hit; the build
-#     jobs restore nothing on a tag push and, on a push to master, only look
-#     up their keys (lookup-only), while no other job's cache step sets
-#     lookup-only; build-low-difficulty uses the depends entry of
+#     jobs and the compiler jobs restore nothing on a tag push and, on a push
+#     to master, only look up their keys (lookup-only), while no other job's
+#     cache step sets lookup-only; the compiler jobs keep a depends entry
+#     (<image>/depends-built-<job> and depends-sources) and a ccache entry of
+#     the kind named after the job; build-low-difficulty uses the depends entry of
 #     build-ubuntu-2204; build-macos-arm64 runs the macOS image's
 #     build-arm64 mode and keeps a depends and a ccache entry of the kind
 #     release-arm64, whose keys differ from build-macos's; the sanitizer
@@ -85,7 +90,7 @@
 #     uploads its LOGDIR only on failure, named per attempt; it runs no
 #     docker, image step or cache; all-jobs-passed.sh's NO_RUNNER_JOB is that
 #     job. Planted copies, each with one change, must fail their named check;
-#   - the workflow has 19 jobs.
+#   - the workflow has 21 jobs.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -272,7 +277,7 @@ done
 # The sanitizer jobs run their modes.
 wf="$ROOT/.github/workflows/yacoinbuildmultiplatform.yml"
 joined=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$wf")
-for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan warnings no-wallet; do
+for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan warnings no-wallet unit-tests-gcc15 unit-tests-clang19; do
     check "${wf#"$ROOT"/}: a docker run of the $mode mode" \
         grep -qE '^[[:space:]]*docker run .*"\$IMAGE_TAG"[[:space:]]+'"$mode"'[[:space:]]*$' <<< "$joined"
 done
@@ -998,16 +1003,25 @@ depends_hash="\${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'dep
 # The event that saves caches.
 master_push="github.event_name == 'push' && github.ref == 'refs/heads/master'"
 
+# The compiler jobs: each builds with one compiler and runs the mode of its
+# name.
+compiler_jobs=(unit-tests-gcc15 unit-tests-clang19)
+lookup_check="only the build and compiler jobs' cache restores set lookup-only"
+
 # cache_checks <workflow>: the checks of the workflow's caches.
 cache_checks() {
     local recs job n m i id ok key kind image dir want fs_key fs_paths saves combined restores savers needed
     local -A dkind=([build-low-difficulty]=release [build-ubuntu-2204]=release
                     [build-windows]=release [build-macos]=release [build-macos-arm64]=release-arm64
-                    [functional-tests]=functional-tests [warnings]=warnings)
+                    [functional-tests]=functional-tests [warnings]=warnings
+                    [unit-tests-gcc15]=unit-tests-gcc15 [unit-tests-clang19]=unit-tests-clang19)
     local -A ckind=([build-low-difficulty]=low-difficulty [build-ubuntu-2204]=release
                     [build-windows]=release [build-macos]=release [build-macos-arm64]=release-arm64
-                    [functional-tests]=functional-tests [warnings]=warnings)
-    local build_jobs=(build-ubuntu-2204 build-low-difficulty build-windows build-macos build-macos-arm64)
+                    [functional-tests]=functional-tests [warnings]=warnings
+                    [unit-tests-gcc15]=unit-tests-gcc15 [unit-tests-clang19]=unit-tests-clang19)
+    # The jobs whose restores are skipped on a tag push and only look up
+    # their keys on a push to master: the build jobs and the compiler jobs.
+    local build_jobs=(build-ubuntu-2204 build-low-difficulty build-windows build-macos build-macos-arm64 "${compiler_jobs[@]}")
     local restore_jobs=(fuzz-corpus functional-tests-asan unit-tests-asan unit-tests-tsan coverage-unit coverage-functional-1
                         coverage-functional-2)
     # Jobs that restore the functional-tests depends entry and keep a ccache
@@ -1059,6 +1073,7 @@ cache_checks() {
     for job in "${!dkind[@]}"; do
         image=$(job_env "$job" IMAGE)
         dir=depends-built; [[ "${dkind[$job]}" == release || "${dkind[$job]}" == release-arm64 ]] || dir=depends-built-tests
+        [[ " ${compiler_jobs[*]} " != *" $job "* ]] || dir=depends-built-$job
         for id in depends ccache; do
             n=$(step_id "$job" "$id"); ok=1
             mapfile -t saves < <(saves_of "$job" "$id")
@@ -1115,7 +1130,7 @@ cache_checks() {
     while IFS=$'\t' read -r job n; do
         [[ " ${build_jobs[*]} " == *" $job "* && "$(field "$job" "$n" uses)" == actions/cache/restore@* ]] || ok=0
     done < <(awk -F'\t' '$1 == "C" && $4 == "lookup" { print $2 "\t" $3 }' <<< "$recs")
-    check "only the build jobs' cache restores set lookup-only" test "$ok" = 1
+    check "$lookup_check" test "$ok" = 1
 
     # The sanitizer and coverage jobs restore the functional-tests depends
     # entry, with its paths, and save none.
@@ -1209,6 +1224,7 @@ cache_checks() {
 
 cache_checks "$wf"
 
+publish_check="exactly functional-tests, build-ubuntu-2204, build-windows, build-macos and unit-tests-gcc15 publish"
 # logged_in <job text>: the job's image step logs in to the registry, and the
 # job may write packages.
 logged_in() { grep -qx "          registry-login: 'true'" <<< "$1" && grep -qE '^      packages: write( |$)' <<< "$1"; }
@@ -1220,7 +1236,8 @@ image_checks() {
                 unit-tests-asan=debian.13 unit-tests-tsan=debian.13 fuzz-corpus=debian.13 coverage-unit=debian.13 \
                 coverage-functional-1=debian.13 coverage-functional-2=debian.13 coverage-report=debian.13 \
                 build-ubuntu-2204=ubuntu.22.04 build-low-difficulty=ubuntu.22.04 warnings=ubuntu.22.04 \
-                build-windows=windows build-macos=macos build-macos-arm64=macos; do
+                build-windows=windows build-macos=macos build-macos-arm64=macos \
+                unit-tests-gcc15=ubuntu.26.04 unit-tests-clang19=debian.13; do
         job=${want%%=*} image=${want#*=}
         check "$job: runs the $image image" test "$(job_text_of "$1" "$job" | sed -n 's/^      IMAGE: *//p')" = "$image"
     done
@@ -1230,8 +1247,8 @@ image_checks() {
         publishers+="${publishers:+ }$job"
         check "$job: publishes with registry-login 'true' and packages: write" logged_in "$text"
     done < <(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { j = $1; sub(/:$/, "", j); print j }' "$1")
-    check "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" \
-        test "$(tr ' ' '\n' <<< "$publishers" | LC_ALL=C sort | tr '\n' ' ')" = "build-macos build-ubuntu-2204 build-windows functional-tests "
+    check "$publish_check" \
+        test "$(tr ' ' '\n' <<< "$publishers" | LC_ALL=C sort | tr '\n' ' ')" = "build-macos build-ubuntu-2204 build-windows functional-tests unit-tests-gcc15 "
 }
 
 echo "== the jobs' images =="
@@ -1419,6 +1436,33 @@ image_step_checks() {
                   END { for (i = 1; i <= n; i++) if (r[order[i]] + s[order[i]]) print order[i] "\t" r[order[i]] + 0 "\t" s[order[i]] + 0 }' "$1")
 }
 
+# compiler_job_checks <workflow>: each compiler job runs its mode in its one
+# docker run, with ccache on, and uploads only when it fails.
+compiler_job_checks() {
+    local job text joined runs ok conds
+    for job in "${compiler_jobs[@]}"; do
+        text=$(job_text_of "$1" "$job")
+        joined=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' <<< "$text")
+        runs=$(grep -E '^[[:space:]]*docker run ' <<< "$joined") || runs=""
+        ok=0
+        if [[ -n "$runs" && "$runs" != *$'\n'* && "$runs" =~ \"\$IMAGE_TAG\"[[:space:]]+${job}[[:space:]]*$ &&
+              "$runs" != *CCACHE_DISABLE* ]]; then
+            ok=1
+        fi
+        check "$job: one docker run, of the $job mode with ccache on" test "$ok" = 1
+        # The if: of each upload step (none: "none").
+        conds=$(awk '/^      - / { if (on) print c; on = 0 }
+                     /^      - uses: actions\/upload-artifact@/ { on = 1; c = "none" }
+                     on && /^        if: / { c = substr($0, 13) }
+                     END { if (on) print c }' <<< "$text")
+        [[ -n "$conds" && -z "$(grep -vx 'failure()' <<< "$conds")" ]] && ok=1 || ok=0
+        check "$job: uploads only when it fails" test "$ok" = 1
+    done
+}
+
+echo "== the compiler jobs =="
+compiler_job_checks "$wf"
+
 # plant <check> <job> <sed script>: a copy of the workflow with the script
 # applied to one job's lines must fail <check>.
 plant() {
@@ -1430,7 +1474,7 @@ plant() {
     sed -e "$range{" -e "$script" -e "}" "$wf" > "$copy"
     if cmp -s "$wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
     out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy"
-          macos_test_checks "$copy") || true
+          macos_test_checks "$copy"; compiler_job_checks "$copy") || true
     check "planted copy of $job fails: $want" grep -qxF "FAIL  $want" <<< "$out"
 }
 plant "unit-tests: one image step, and it runs docker" unit-tests \
@@ -1468,7 +1512,7 @@ plant "prune-caches needs every job that saves a cache and nothing else" prune-c
 plant "build-macos-arm64: its cache keys differ from build-macos's" build-macos-arm64 "s/release-arm64-/release-/"
 plant "build-macos-arm64: the depends key holds the image tag" build-macos-arm64 "s/release-arm64-/release-/"
 plant "build-macos-arm64 runs the build-arm64 mode" build-macos-arm64 "s/\"\$IMAGE_TAG\" build-arm64$/\"\$IMAGE_TAG\"/"
-plant "only the build jobs' cache restores set lookup-only" unit-tests \
+plant "$lookup_check" unit-tests \
     "/^          key: \${{ env\.KEY_DEPENDS }}$/a\          lookup-only: \${{ $master_push }}"
 plant "fuzz-corpus: restores the functional-tests depends entry and nothing else" fuzz-corpus \
     "s|/depends-built-tests$|/depends-built|"
@@ -1480,7 +1524,7 @@ plant "prune-caches is the one job with actions: write" build-ubuntu-2204 \
     "/^      contents: read$/a\      actions: write"
 plant "prune-caches runs only on a push to master and runs no docker" prune-caches \
     "s/^    if: .*/    if: \${{ !cancelled() }}/"
-plant "prune-caches needs every job that saves a cache and nothing else" prune-caches "/^    needs: /s/, warnings\]/]/"
+plant "prune-caches needs every job that saves a cache and nothing else" prune-caches "/^    needs: /s/, warnings,/,/"
 plant "prune-caches needs every job that saves a cache and nothing else" prune-caches "/^    needs: /s/\]/, coverage-unit]/"
 plant "warnings: the cache save runs only on a push to master" warnings \
     "/steps\.ccache\.outputs\.cache-hit/s/ && github\.event_name == 'push' && [^&]* && / \&\& /"
@@ -1495,12 +1539,12 @@ plant "warnings: the ccache save is skipped on an exact restore" warnings \
 plant "unit-tests: runs the debian.13 image" unit-tests "s/^      IMAGE: debian\.13$/      IMAGE: windows/"
 plant "functional-tests: runs the debian.13 image" functional-tests "s/^      IMAGE: debian\.13$/      IMAGE: ubuntu.22.04/"
 plant "warnings: runs the ubuntu.22.04 image" warnings "s/^      IMAGE: ubuntu\.22\.04$/      IMAGE: debian.13/"
-plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" functional-tests \
+plant "$publish_check" functional-tests \
     "/^          publish: /d"
 plant "build-macos-arm64: runs the macos image" build-macos-arm64 "s/^      IMAGE: macos$/      IMAGE: windows/"
-plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" build-macos-arm64 \
+plant "$publish_check" build-macos-arm64 \
     "s|^          image: \${{ env\.IMAGE }}$|&\n          publish: \${{ $master_push }}|"
-plant "exactly functional-tests, build-ubuntu-2204, build-windows and build-macos publish" unit-tests \
+plant "$publish_check" unit-tests \
     "s|^          image: \${{ env\.IMAGE }}$|&\n          publish: \${{ $master_push }}|"
 plant "functional-tests: publishes with registry-login 'true' and packages: write" functional-tests \
     "/^          registry-login: 'true'$/d"
@@ -1579,9 +1623,34 @@ plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
 plant "all-jobs-passed.sh: its NO_RUNNER_JOB is $mt_job, a job on $mt_label" "$mt_job" "s/^  $mt_job:$/  $mt_job-x:/"
 plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - $mt_job$/d"
 
+# The compiler jobs.
+plant "unit-tests-gcc15: runs the ubuntu.26.04 image" unit-tests-gcc15 "s/^      IMAGE: ubuntu\.26\.04$/      IMAGE: debian.13/"
+plant "unit-tests-clang19: runs the debian.13 image" unit-tests-clang19 "s/^      IMAGE: debian\.13$/      IMAGE: ubuntu.26.04/"
+plant "$publish_check" unit-tests-gcc15 "/^          publish: /d"
+plant "$publish_check" unit-tests-clang19 \
+    "s|^          image: \${{ env\.IMAGE }}$|&\n          publish: \${{ $master_push }}|"
+plant "unit-tests-gcc15: publishes with registry-login 'true' and packages: write" unit-tests-gcc15 "/^      packages: write/d"
+plant "unit-tests-gcc15: the cache restore is skipped on a tag push" unit-tests-gcc15 "/^        id: depends$/{n;d}"
+plant "unit-tests-clang19: the cache restore downloads nothing on a push to master" unit-tests-clang19 \
+    "/^        id: ccache$/,/^      - /{/^ *lookup-only:/d}"
+plant "unit-tests-clang19: the depends entry holds debian.13/depends-built-unit-tests-clang19 and depends-sources" \
+    unit-tests-clang19 "s|/depends-built-unit-tests-clang19$|/depends-built-tests|"
+plant "unit-tests-gcc15: the cache save runs only on a push to master" unit-tests-gcc15 \
+    "/steps\.ccache\.outputs\.cache-hit/s/ && github\.event_name == 'push' && [^&]* && / \&\& /"
+plant "unit-tests-gcc15: the depends key holds the image tag" unit-tests-gcc15 "s/unit-tests-gcc15-depends-/unit-tests-depends-/"
+plant "unit-tests-clang19: the ccache key holds the image tag and the commit" unit-tests-clang19 \
+    "s/unit-tests-clang19-ccache-/unit-tests-ccache-/"
+plant "prune-caches needs every job that saves a cache and nothing else" prune-caches "/^    needs: /s/, unit-tests-clang19//"
+plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - unit-tests-gcc15$/d"
+plant "unit-tests-clang19: one docker run, of the unit-tests-clang19 mode with ccache on" unit-tests-clang19 \
+    "s/\"\$IMAGE_TAG\" unit-tests-clang19$/\"\$IMAGE_TAG\" unit-tests-gcc15/"
+plant "unit-tests-gcc15: one docker run, of the unit-tests-gcc15 mode with ccache on" unit-tests-gcc15 \
+    "s/-e CCACHE_MAXSIZE=250M /&-e CCACHE_DISABLE=1 /"
+plant "unit-tests-gcc15: uploads only when it fails" unit-tests-gcc15 "/^        if: failure()$/d"
+
 # A job added or removed is a deliberate change of this number.
 jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END { print n + 0 }' "$wf")
-check "${wf#"$ROOT"/}: 19 jobs ($jobs)" test "$jobs" = 19
+check "${wf#"$ROOT"/}: 21 jobs ($jobs)" test "$jobs" = 21
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
 for wf in "$ROOT"/.github/workflows/*.yml; do image_step_checks "$wf"; done

@@ -30,14 +30,15 @@ that height ([`src/kernel.cpp`](src/kernel.cpp)), and it has no staking code.
 ## Build
 
 [`dev.sh`](dev.sh) builds against the pinned libraries in `depends/`, never against system libraries. On x86_64 Linux, `depends/` builds
-with gcc 14, gcc 15 and clang 19, and so do YACoin's own sources without the GUI (see
-[`doc/developer-build.md`](doc/developer-build.md)). The host build below is for gcc 15 or older; with another compiler, build in the CI
+with gcc 14, gcc 15 and clang 19, and so do YACoin's own sources without the GUI; with the GUI, depends and the sources build with
+gcc 15 (see [`doc/developer-build.md`](doc/developer-build.md)). The host build below is for gcc 15 or older; with another compiler, build in the CI
 images.
 
 ### In the CI images (needs only Docker)
 
 `./dev.sh container` builds an image from [`ci/containers/`](ci/containers/) and runs one of its modes on this checkout. The images are
-`debian.13` (the test modes, by default), `ubuntu.22.04` (the release builds and `warnings`, by default for them), `windows` and `macos`;
+`debian.13` (the test modes, by default), `ubuntu.22.04` (the release builds and `warnings`, by default for them), `ubuntu.26.04`
+(`unit-tests-gcc15`, by default for it), `windows` and `macos`;
 the `macos` image builds for x86_64 by default and, with the mode `build-arm64`, `yacoind` and `yacoin-cli` for arm64 without the GUI.
 
 ```sh
@@ -46,6 +47,8 @@ the `macos` image builds for x86_64 by default and, with the mode `build-arm64`,
 ./dev.sh container build-low-difficulty      # low-difficulty build, its unit tests and the functional tests listed in test/functional/regtest-excluded-scripts
 ./dev.sh container unit-tests-asan           # all unit test suites under ASan, LSan and UBSan in one build (CI runs one leg per sanitizer)
 ./dev.sh container unit-tests-tsan           # all unit test suites under ThreadSanitizer, as CI's unit-tests-tsan job
+./dev.sh container unit-tests-gcc15          # depends with Qt and the programs with gcc 15, yacoin-qt too, then all unit test suites, as CI's unit-tests-gcc15 job
+./dev.sh container unit-tests-clang19        # depends without Qt and the programs with clang 19, then all unit test suites, as CI's unit-tests-clang19 job
 ./dev.sh container functional-tests-asan     # the functional tests of functional-tests except those listed in test/sanitizer_suppressions/asan-excluded-scripts, under ASan, LSan and UBSan, as CI's functional-tests-asan job
 SANITIZE=address ./dev.sh container unit-tests-asan      # one leg of CI's unit-tests-asan (address: ASan and LSan; undefined: UBSan)
 FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan (1/2 or 2/2)
