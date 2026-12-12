@@ -42,7 +42,7 @@ void benchmark::BenchRunner::List(const std::regex& filter)
 
 int benchmark::BenchRunner::RunAll(const std::regex& filter, double elapsedTimeForOne)
 {
-    int nFailed = 0;
+    int  nFailed=0;
     std::cout << "#Benchmark" << "," << "count" << "," << "min" << "," << "max" << "," << "average" << std::endl;
 
     for (const auto& p : benchmarks()) {
