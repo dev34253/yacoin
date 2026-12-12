@@ -494,8 +494,12 @@ endif
 
 check-security: $(bin_PROGRAMS)
 if HARDEN
-	@echo "Checking binary security..."
-	$(AM_V_at) READELF=$(READELF) OBJDUMP=$(OBJDUMP) $(top_srcdir)/contrib/devtools/security-check.py < $(bin_PROGRAMS)
+	$(AM_V_at) set -- $(bin_PROGRAMS); if test $$# -gt 0; then \
+	  echo "Checking binary security..."; \
+	  READELF="$(READELF)" OBJDUMP="$(OBJDUMP)" OTOOL="$(OTOOL)" $(PYTHON) $(top_srcdir)/contrib/devtools/security-check.py "$$@"; \
+	fi
+else
+	@echo "check-security checks hardened builds only"
 endif
 
 if EMBEDDED_LEVELDB
