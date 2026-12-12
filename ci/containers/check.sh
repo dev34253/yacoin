@@ -783,6 +783,124 @@ format_image() {
 }
 
 
+# format_tools <package dir> <tree> <input dir> <command> [arg...]: runs the
+# command in the step's image (format_img) without network, with the
+# package's programs (clang-format-19, clang-format-diff-19) on PATH,
+# contrib/devtools/ at /tools, <tree> as the working directory /w and
+# <input dir> at /in, all read-only; the command reads /in/diff on stdin
+# when it exists. The package is checked against its pinned SHA-256 first
+# and the image's libllvm19 against the version the package needs; when
+# either differs, nothing runs and it returns 2.
+format_tools() {
+    local debs="$1" tree="$2" input="$3"
+    shift 3
+    archive_ok "$debs/$FORMAT_DEB" "$FORMAT_DEB_SHA256" || return 2
+    # shellcheck disable=SC2016 # expanded inside the container
+    docker run --rm --network none --platform linux/amd64 -v "$debs:/pkg:ro" -v "$ROOT/contrib/devtools:/tools:ro" \
+        -v "$input:/in:ro" -v "$tree:/w:ro" -w /w --entrypoint bash "${format_img:-}" \
+        -c 'v=$(dpkg-query -W -f "\${Version}" libllvm19 2> /dev/null) || v=none
+            [ "$v" = "$2" ] || { echo "the image has libllvm19 $v, the package needs $2" >&2; exit 2; }
+            mkdir /tmp/cf && dpkg-deb -x "/pkg/$1" /tmp/cf && PATH="/tmp/cf/usr/bin:$PATH" && shift 2 || exit 2
+            if [ -f /in/diff ]; then exec "$@" < /in/diff; fi
+            exec "$@"' \
+        _ "$FORMAT_DEB" "$FORMAT_LLVM_VERSION" "$@"
+}
+
+# format_diff <tree> <base> <out>: the diff of the checked files from <base>
+# to the work tree of <tree>, and each untracked file among them as wholly
+# added, into <out>; the untracked files' names go into <out>.untracked.
+format_diff() {
+    local tree="$1" base="$2" out="$3" f st
+    git -C "$tree" "${FORMAT_DIFF[@]}" "$base" -- "${FORMAT_PATHSPEC[@]}" > "$out" || return 1
+    git -C "$tree" ls-files -z --others --exclude-standard -- "${FORMAT_PATHSPEC[@]}" > "$out.untracked" || return 1
+    while IFS= read -r -d '' f; do
+        st=0
+        git -C "$tree" -c core.quotePath=false diff --no-index -U0 --no-textconv --no-color --no-ext-diff \
+            --src-prefix=a/ --dst-prefix=b/ -- /dev/null "$f" >> "$out" || st=$?
+        (( st == 1 )) || return 1
+    done < "$out.untracked"
+}
+
+# format_check <package dir> <tree> [base]: the format check of the lines the
+# work tree of <tree> adds or modifies from <base> (default: the merge base
+# of HEAD and origin/master). Prints the range, what it found and a last
+# line "PASS  format: ..." or "FAIL  format: ..."; returns 0 (pass), 1 (a
+# line to format) or 2 (an error).
+format_check() {
+    local debs="$1" tree="$2" base="${3:-}" dir="$work/format-run" range head files out note st n
+    rm -rf "$dir"; mkdir -p "$dir"
+    if [[ -z "$base" ]]; then
+        if ! base=$(git -C "$tree" merge-base HEAD refs/remotes/origin/master 2> /dev/null); then
+            echo "FAIL  format: no merge base of HEAD and origin/master in $tree; set FORMAT_BASE to the commit to compare with"
+            return 2
+        fi
+    fi
+    if ! base=$(git -C "$tree" rev-parse --verify -q "$base^{commit}"); then
+        echo "FAIL  format: the base '$base' is no commit in $tree"
+        return 2
+    fi
+    head=$(git -C "$tree" rev-parse HEAD) range="$base..$head"
+    if ! format_diff "$tree" "$base" "$dir/diff"; then
+        echo "FAIL  format: $range: git diff fails"
+        return 2
+    fi
+    if [[ -s "$dir/diff.untracked" ]] || ! git -C "$tree" --no-optional-locks diff --quiet HEAD -- "${FORMAT_PATHSPEC[@]}"; then
+        echo "format: range $range and the uncommitted changes"
+    else
+        echo "format: range $range"
+    fi
+    if ! files=$(python3 -I -B "$ROOT/$FORMAT_HELPER" -files < "$dir/diff" 2>&1); then
+        echo "$files"; echo "FAIL  format: $range: $FORMAT_HELPER cannot read the diff"
+        return 2
+    fi
+    if [[ -z "$files" ]]; then
+        echo "PASS  format: $range: no added or modified C++ lines"
+        return 0
+    fi
+    out=$(format_tools "$debs" "$tree" "$dir" python3 -I -B "/tools/${FORMAT_HELPER##*/}" -binary clang-format-19 \
+            -style-file /w/.clang-format -note-heading "NOTE  format: $range: not required:" 2>&1) && st=0 || st=$?
+    if (( st == 1 )); then
+        # The "<file>:<line>: <text>" lines (the diffs' lines start with
+        # "-", "+", " ", "@" or a backslash).
+        n=$(awk '/^NOTE  format: / { exit } /^[^-+ @\\]/ && /:[0-9]+: / { n++ } END { print n + 0 }' <<< "$out")
+        echo "$out"; echo "FAIL  format: $range: $n added or modified line(s) need the formatting marked (required) above"
+        return 1
+    elif (( st != 0 )); then
+        echo "$out"; echo "FAIL  format: $range: ${FORMAT_HELPER##*/} exits with status $st"
+        return 2
+    fi
+    note=$(format_tools "$debs" "$tree" "$dir" clang-format-diff-19 -p1 -style file:/w/.clang-format 2>&1) && st=0 || st=$?
+    if (( st == 1 )) && [[ "$note" == "--- "* ]]; then
+        echo "NOTE  format: $range: not required: the expected formatting of other lines clang-format formats with them," \
+            "and the expected order of #include lines and using declarations:"
+        echo "$note"
+    elif (( st != 0 )) || [[ -n "$note" ]]; then
+        echo "$note"; echo "FAIL  format: $range: clang-format-diff-19 exits with status $st"
+        return 2
+    fi
+    echo "PASS  format: $range: the added or modified C++ lines of $(wc -l <<< "$files") file(s) are formatted"
+}
+
+# format_style_check <package dir> <tree>: the version of clang-format and
+# whether it reads <tree>'s .clang-format; prints a line and fails on an
+# error. format_style_files <tree>: prints each tracked .clang-format other
+# than the root one and each .clang-format-ignore.
+format_style_check() {
+    local out
+    out=$(format_tools "$1" "$2" "$work/format-empty" bash -c \
+        'clang-format-19 --version && clang-format-19 -style=file:/w/.clang-format --dump-config > /dev/null' 2>&1) || {
+        echo "$out"; return 1; }
+    [[ "$out" == *"clang-format version 19.1.7 "* ]] || { echo "$out (want 19.1.7)"; return 1; }
+    echo "${out%%$'\n'*}"
+}
+format_style_files() {
+    local f
+    [[ -f "$1/.clang-format" ]] || echo ".clang-format (missing at the root)"
+    while IFS= read -r -d '' f; do
+        [[ "$f" == .clang-format ]] || echo "$f"
+    done < <(git -C "$1" -c core.quotePath=false ls-files -z -- ':(glob)**/.clang-format' ':(glob)**/.clang-format-ignore')
+}
+
 # For the format step's plant scripts: put <file> <line>... writes the lines
 # into <file>; plant_git is git with a fixed identity and no signing or
 # hooks of the caller's configuration.
@@ -840,7 +958,7 @@ format_case() {
         why=$(format_expect "$out" "$@") || true
     fi
     if [[ -z "$why" ]]; then
-        pass "format: plant $name: status $st as expected: ${out##*$'\n'}"
+        pass "format: plant $name: status $st as expected"
     else
         printf '%s\n' "$out" | sed 's/^/    /'
         fail "format: plant $name: $why"
@@ -895,7 +1013,7 @@ format_style_plants() {
     printf 'Language: Cpp\nNoSuchKey: 1\n' > "$dir/.clang-format"
     out=$(format_style_check "$work/format-deb" "$dir" 2>&1) && st=0 || st=$?
     [[ "$st" == 1 && "$out" == *"unknown key 'NoSuchKey'"* ]] &&
-        pass "format: a .clang-format with an unknown key fails: ${out%%$'\n'*}" ||
+        pass "format: a .clang-format with an unknown key fails: $(grep -m 1 'unknown key' <<< "$out")" ||
         fail "format: a .clang-format with an unknown key gives status $st, '${out//$'\n'/ | }'"
     cp "$ROOT/.clang-format" "$dir/.clang-format"; cp "$ROOT/.clang-format" "$dir/src/.clang-format"
     : > "$dir/.clang-format-ignore"
@@ -1037,6 +1155,10 @@ step_format() {
         return
     fi
     pass "format: $FORMAT_DEB has its pinned SHA-256"
+    st=0
+    out=$(cd "$ROOT" && python3 -I -B -m unittest discover -s contrib/devtools/test -p test_format_changed_lines.py 2>&1) || st=$?
+    [[ "$st" == 0 ]] && pass "format: the tests of ${FORMAT_HELPER##*/}: $(grep '^Ran ' <<< "$out")" ||
+        { echo "$out"; fail "format: the tests of ${FORMAT_HELPER##*/} fail (status $st)"; }
     format_plants
     out=$(format_style_files "$ROOT" 2>&1) || out="format_style_files fails: $out"
     if [[ -z "$out" ]]; then
