@@ -25,7 +25,7 @@ checkout, which all checkouts and worktrees of the repository share (see [Shared
 | `depends/<key>/x86_64-pc-linux-gnu/` | Built dependencies (the install prefix; shared by all variants) |
 | `depends/<key>/built/`, `depends/<key>/work/` | depends' package cache and work area |
 | `container/<key>/` | The cache of `./dev.sh container` (depends packages, depends sources and ccache, per image), one per set of depends inputs |
-| `lint/` | The release archives of shellcheck, actionlint and ruff that `ci/containers/check.sh --steps lint` uses |
+| `lint/` | The release archives of shellcheck, actionlint and ruff that `ci/containers/check.sh --steps lint` uses, and the `clang-format-19` package that `--steps format` uses |
 
 ## One-time setup
 
@@ -161,6 +161,12 @@ are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the D
   the archives and the Ubuntu 22.04 base image. The lint runs right after the checkout in
   `unit-tests`, a job that runs on every pull request commit and push. The scripts and checks are listed in
   `ci/containers/README.md` (Lint), with the allow file and how to lower the recorded Boost value.
+- Format: `ci/containers/check.sh --steps format` checks only the C and C++ lines a change adds or modifies, with clang-format 19.1.7 and
+  the style of `.clang-format` at the repository root, from the merge base of `HEAD` and `origin/master` to the work tree (uncommitted
+  changes and untracked files count; `FORMAT_BASE` names another base). It runs in the `debian.13` image built from
+  `ci/containers/Dockerfile.debian.13`. The test image has no clang-format; the step unpacks Debian's `clang-format-19` package in it. It
+  needs Docker, curl, git and Python 3.10 or newer. In CI it runs in the `debian.13` test image of the `unit-tests` job. What it checks and
+  prints is in `ci/containers/README.md` (Format).
 
 ## Build variants
 
@@ -283,7 +289,8 @@ the same paths. To clear the cache, remove the directory; the next
   (see [Building in the CI containers](#building-in-the-ci-containers)); the
   host builds do not use them.
 - `ci/containers/check.sh --steps lint` keeps the archives of its lint tools
-  in `lint/` of this cache and downloads them again when missing or changed.
+  in `lint/` of this cache and downloads them again when missing or changed;
+  `--steps format` keeps its `clang-format-19` package there in the same way.
 
 ### TDD loop
 

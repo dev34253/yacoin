@@ -187,9 +187,11 @@ jobs:
             build/docker-*/functional-tests-asan/config.log
           retention-days: 14
   unit-tests:
-    # The lint of the scripts, workflows and sources (check.sh lint), then the
-    # mainnet consensus build of test_bitcoin and bench_yacoin, every unit
-    # test suite in parallel, then every benchmark once in a short mode
+    # The lint of the scripts, workflows and sources (check.sh lint), the
+    # format of the C and C++ lines the commit adds or modifies (check.sh
+    # format), then the mainnet consensus build of test_bitcoin and
+    # bench_yacoin, every unit test suite in parallel, then every benchmark
+    # once in a short mode
     # (unit-tests mode of the yacoin-build image), then the same for the
     # build without the wallet, with feature_help.py and rpc_help.py on it
     # (no-wallet mode; one ccache entry holds both builds). Restores the

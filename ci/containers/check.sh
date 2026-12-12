@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Image checks, run locally; CI runs the lint step.
+# Image checks, run locally; CI runs the lint and format steps.
 #
 # Usage: ci/containers/check.sh [--steps LIST] [image...]
 #
-# Steps (default: lint,tag,static,depends,openssl,devsh,build,smoke,ccache;
+# Steps (default: lint,format,tag,static,depends,openssl,devsh,build,smoke,ccache;
 # all images by default):
 #   lint    bash -n and shellcheck --severity=warning on the scripts of
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
@@ -21,6 +21,18 @@
 #           guards, using namespace in headers, the Boost include count) and
 #           ruff on the Python files of test/functional/ and contrib/ (first
 #           on planted files), less contrib/devtools/lint-allow.txt
+#   format  the C and C++ lines a change adds or modifies, against
+#           .clang-format, with clang-format 19.1.7 of Debian's clang-format-19
+#           package in the debian.13 image built from
+#           ci/containers/Dockerfile.debian.13 (FORMAT_IMAGE names another
+#           existing image); the change is the diff from the merge base of
+#           HEAD and origin/master (FORMAT_BASE names another commit) to the
+#           work tree, untracked files included; fails when clang-format
+#           would change an added or modified line, or the indentation or
+#           empty lines in front of it, and prints the rest as a note
+#           (ci/containers/README.md, "Format"); first the tests of
+#           contrib/devtools/format-changed-lines.py and planted cases, each
+#           with its expected result
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
 #           workflow's use of them, its jobs and caches, all-jobs-passed.sh
 #           (needs jq) and macos-arm64-tests.sh (on fake programs)
