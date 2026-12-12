@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Image checks, run locally; CI runs the lint step.
+# Image checks, run locally; CI runs the lint and format steps.
 #
 # Usage: ci/containers/check.sh [--steps LIST] [image...]
 #
-# Steps (default: lint,tag,static,depends,openssl,devsh,build,smoke,ccache;
+# Steps (default: lint,format,tag,static,depends,openssl,devsh,build,smoke,ccache;
 # all images by default):
 #   lint    bash -n and shellcheck --severity=warning on the scripts of
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
@@ -21,6 +21,18 @@
 #           guards, using namespace in headers, the Boost include count) and
 #           ruff on the Python files of test/functional/ and contrib/ (first
 #           on planted files), less contrib/devtools/lint-allow.txt
+#   format  the C and C++ lines a change adds or modifies, against
+#           .clang-format, with clang-format 19.1.7 of Debian's clang-format-19
+#           package in the debian.13 image built from
+#           ci/containers/Dockerfile.debian.13 (FORMAT_IMAGE names another
+#           existing image); the change is the diff from the merge base of
+#           HEAD and origin/master (FORMAT_BASE names another commit) to the
+#           work tree, untracked files included; fails when clang-format
+#           would change an added or modified line, or the indentation or
+#           empty lines in front of it, and prints the rest as a note
+#           (ci/containers/README.md, "Format"); first the tests of
+#           contrib/devtools/format-changed-lines.py and planted cases, each
+#           with its expected result
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
 #           workflow's use of them, its jobs and caches, all-jobs-passed.sh
 #           (needs jq) and macos-arm64-tests.sh (on fake programs)
@@ -241,7 +253,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=run.sh
 source "$HERE/run.sh"
 
-steps=lint,tag,static,depends,openssl,devsh,build,smoke,ccache
+steps=lint,format,tag,static,depends,openssl,devsh,build,smoke,ccache
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --steps) steps="$2"; shift 2 ;;
@@ -714,6 +726,468 @@ lint_uses() {
     else
         while IFS= read -r f; do fail "lint: $f"; done <<< "$out"
     fi
+}
+
+# The format step's tool: Debian's clang-format-19 package, checked against
+# this SHA-256 before use. The test image has no clang-format; the step
+# unpacks the package in it. 1:19.1.7-3+b1 is the version of the clang 19
+# packages (clang-19, llvm-19) that the test image's Dockerfile installs from
+# the same snapshot (20261201T000000Z); the package needs the image's
+# libllvm19 of exactly that version.
+FORMAT_DEB=clang-format-19_19.1.7-3+b1_amd64.deb
+FORMAT_DEB_SHA256=25c849491d8cddc1d65e6f5f67d188a4406c5cdb8c78c490bef08c9477a4e150
+FORMAT_DEB_URLS=(https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/l/llvm-toolchain-19/clang-format-19_19.1.7-3%2Bb1_amd64.deb
+                 https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/clang-format-19_19.1.7-3%2Bb1_amd64.deb)
+FORMAT_LLVM_VERSION=1:19.1.7-3+b1
+# The files the format step checks: C and C++ files outside the vendored code.
+FORMAT_PATHSPEC=('*.h' '*.hpp' '*.c' '*.cc' '*.cpp' ':(exclude)src/leveldb/' ':(exclude)src/secp256k1/'
+                 ':(exclude)src/univalue/' ':(exclude)src/crypto/ctaes/' ':(exclude)src/scrypt-jane/' ':(exclude)src/tinyformat.h')
+# The diff of the changed lines, with the context, hunk merging, algorithm,
+# rename detection, path quoting, prefixes, colour, external diff and text
+# conversion given, which git's configuration could otherwise change.
+FORMAT_DIFF=(-c core.quotePath=false --no-optional-locks diff -U0 --inter-hunk-context=0 -M --diff-algorithm=myers
+             --indent-heuristic --no-textconv --no-color --no-ext-diff --no-relative --src-prefix=a/ --dst-prefix=b/)
+FORMAT_HELPER=contrib/devtools/format-changed-lines.py
+
+# format_fetch <dir> <cache> <url>...: copies the package from <cache> into
+# <dir>, downloaded into <cache> first from the first URL that gives it with
+# its pinned SHA-256 (two tries of at most 40 s each per URL; a download with
+# another hash is removed). Prints a line for each URL that fails, and fails
+# when <cache> then has no such file.
+format_fetch() {
+    local dir="$1" cache="$2" url tmp out
+    shift 2
+    mkdir -p "$dir" "$cache"
+    if ! archive_ok "$cache/$FORMAT_DEB" "$FORMAT_DEB_SHA256" > /dev/null; then
+        for url in "$@"; do
+            tmp=$(mktemp "$cache/.$FORMAT_DEB.XXXXXX")
+            if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 40 --retry 1 \
+                    -o "$tmp" "$url" 2> /dev/null; then
+                rm -f "$tmp"; echo "cannot download $url"; continue
+            fi
+            if ! out=$(archive_ok "$tmp" "$FORMAT_DEB_SHA256"); then
+                rm -f "$tmp"; echo "$url: ${out#"$tmp: "}; not kept"; continue
+            fi
+            mv -f "$tmp" "$cache/$FORMAT_DEB"; break
+        done
+    fi
+    if ! archive_ok "$cache/$FORMAT_DEB" "$FORMAT_DEB_SHA256" > /dev/null; then
+        echo "no $FORMAT_DEB with its pinned SHA-256 in $cache (put it there, or let the step download it)"
+        return 1
+    fi
+    cp "$cache/$FORMAT_DEB" "$dir/$FORMAT_DEB"
+}
+
+# format_image: the image the format step runs in: FORMAT_IMAGE, which must
+# exist (it is not pulled or built), or else the debian.13 image built from
+# ci/containers/Dockerfile.debian.13 (run.sh's build_image).
+format_image() {
+    if [[ -n "${FORMAT_IMAGE:-}" ]]; then
+        docker image inspect "$FORMAT_IMAGE" > /dev/null 2>&1 || { echo "there is no image $FORMAT_IMAGE (FORMAT_IMAGE)"; return 1; }
+        echo "$FORMAT_IMAGE"
+        return 0
+    fi
+    if ! (build_image "$TEST_IMAGE") > "$work/format-image.log" 2>&1; then
+        tail -n 20 "$work/format-image.log"; echo "cannot build the $TEST_IMAGE image (log: $work/format-image.log)"
+        return 1
+    fi
+    echo "$LOCAL_REPO:$TEST_IMAGE"
+}
+
+
+# format_tools <package dir> <tree> <input dir> <command> [arg...]: runs the
+# command in the step's image (format_img) without network, with the
+# package's programs (clang-format-19, clang-format-diff-19) on PATH,
+# contrib/devtools/ at /tools, <tree> as the working directory /w and
+# <input dir> at /in, all read-only; the command reads /in/diff on stdin
+# when it exists. The package is checked against its pinned SHA-256 first
+# and the image's libllvm19 against the version the package needs; when
+# either differs, nothing runs and it returns 2.
+format_tools() {
+    local debs="$1" tree="$2" input="$3"
+    shift 3
+    archive_ok "$debs/$FORMAT_DEB" "$FORMAT_DEB_SHA256" || return 2
+    # shellcheck disable=SC2016 # expanded inside the container
+    docker run --rm --network none --platform linux/amd64 -v "$debs:/pkg:ro" -v "$ROOT/contrib/devtools:/tools:ro" \
+        -v "$input:/in:ro" -v "$tree:/w:ro" -w /w --entrypoint bash "${format_img:-}" \
+        -c 'v=$(dpkg-query -W -f "\${Version}" libllvm19 2> /dev/null) || v=none
+            [ "$v" = "$2" ] || { echo "the image has libllvm19 $v, the package needs $2" >&2; exit 2; }
+            mkdir /tmp/cf && dpkg-deb -x "/pkg/$1" /tmp/cf && PATH="/tmp/cf/usr/bin:$PATH" && shift 2 || exit 2
+            if [ -f /in/diff ]; then exec "$@" < /in/diff; fi
+            exec "$@"' \
+        _ "$FORMAT_DEB" "$FORMAT_LLVM_VERSION" "$@"
+}
+
+# format_diff <tree> <base> <out>: the diff of the checked files from <base>
+# to the work tree of <tree>, and each untracked file among them as wholly
+# added, into <out>; the untracked files' names go into <out>.untracked.
+format_diff() {
+    local tree="$1" base="$2" out="$3" f st
+    git -C "$tree" "${FORMAT_DIFF[@]}" "$base" -- "${FORMAT_PATHSPEC[@]}" > "$out" || return 1
+    git -C "$tree" ls-files -z --others --exclude-standard -- "${FORMAT_PATHSPEC[@]}" > "$out.untracked" || return 1
+    while IFS= read -r -d '' f; do
+        st=0
+        git -C "$tree" -c core.quotePath=false diff --no-index -U0 --no-textconv --no-color --no-ext-diff \
+            --src-prefix=a/ --dst-prefix=b/ -- /dev/null "$f" >> "$out" || st=$?
+        (( st == 1 )) || return 1
+    done < "$out.untracked"
+}
+
+# format_check <package dir> <tree> [base]: the format check of the lines the
+# work tree of <tree> adds or modifies from <base> (default: the merge base
+# of HEAD and origin/master). Prints the range, what it found and a last
+# line "PASS  format: ..." or "FAIL  format: ..."; returns 0 (pass), 1 (a
+# line to format) or 2 (an error).
+format_check() {
+    local debs="$1" tree="$2" base="${3:-}" dir="$work/format-run" range head files out note st n
+    rm -rf "$dir"; mkdir -p "$dir"
+    if [[ -z "$base" ]]; then
+        if ! base=$(git -C "$tree" merge-base HEAD refs/remotes/origin/master 2> /dev/null); then
+            echo "FAIL  format: no merge base of HEAD and origin/master in $tree; set FORMAT_BASE to the commit to compare with"
+            return 2
+        fi
+    fi
+    if ! base=$(git -C "$tree" rev-parse --verify -q "$base^{commit}"); then
+        echo "FAIL  format: the base '$base' is no commit in $tree"
+        return 2
+    fi
+    head=$(git -C "$tree" rev-parse HEAD) range="$base..$head"
+    if ! format_diff "$tree" "$base" "$dir/diff"; then
+        echo "FAIL  format: $range: git diff fails"
+        return 2
+    fi
+    if [[ -s "$dir/diff.untracked" ]] || ! git -C "$tree" --no-optional-locks diff --quiet HEAD -- "${FORMAT_PATHSPEC[@]}"; then
+        echo "format: range $range and the uncommitted changes"
+    else
+        echo "format: range $range"
+    fi
+    if ! files=$(python3 -I -B "$ROOT/$FORMAT_HELPER" -files < "$dir/diff" 2>&1); then
+        echo "$files"; echo "FAIL  format: $range: $FORMAT_HELPER cannot read the diff"
+        return 2
+    fi
+    if [[ -z "$files" ]]; then
+        echo "PASS  format: $range: no added or modified C++ lines"
+        return 0
+    fi
+    out=$(format_tools "$debs" "$tree" "$dir" python3 -I -B "/tools/${FORMAT_HELPER##*/}" -binary clang-format-19 \
+            -style-file /w/.clang-format -note-heading "NOTE  format: $range: not required:" 2>&1) && st=0 || st=$?
+    if (( st == 1 )); then
+        # The "<file>:<line>: <text>" lines (the diffs' lines start with
+        # "-", "+", " ", "@" or a backslash).
+        n=$(awk '/^NOTE  format: / { exit } /^[^-+ @\\]/ && /:[0-9]+: / { n++ } END { print n + 0 }' <<< "$out")
+        echo "$out"; echo "FAIL  format: $range: $n added or modified line(s) need the formatting marked (required) above"
+        return 1
+    elif (( st != 0 )); then
+        echo "$out"; echo "FAIL  format: $range: ${FORMAT_HELPER##*/} exits with status $st"
+        return 2
+    fi
+    note=$(format_tools "$debs" "$tree" "$dir" clang-format-diff-19 -p1 -style file:/w/.clang-format 2>&1) && st=0 || st=$?
+    if (( st == 1 )) && [[ "$note" == "--- "* ]]; then
+        echo "NOTE  format: $range: not required: the expected formatting of other lines clang-format formats with them," \
+            "and the expected order of #include lines and using declarations:"
+        echo "$note"
+    elif (( st != 0 )) || [[ -n "$note" ]]; then
+        echo "$note"; echo "FAIL  format: $range: clang-format-diff-19 exits with status $st"
+        return 2
+    fi
+    echo "PASS  format: $range: the added or modified C++ lines of $(wc -l <<< "$files") file(s) are formatted"
+}
+
+# format_style_check <package dir> <tree>: the version of clang-format and
+# whether it reads <tree>'s .clang-format; prints a line and fails on an
+# error. format_style_files <tree>: prints each tracked .clang-format other
+# than the root one and each .clang-format-ignore.
+format_style_check() {
+    local out
+    out=$(format_tools "$1" "$2" "$work/format-empty" bash -c \
+        'clang-format-19 --version && clang-format-19 -style=file:/w/.clang-format --dump-config > /dev/null' 2>&1) || {
+        echo "$out"; return 1; }
+    [[ "$out" == *"clang-format version 19.1.7 "* ]] || { echo "$out (want 19.1.7)"; return 1; }
+    echo "${out%%$'\n'*}"
+}
+format_style_files() {
+    local f
+    [[ -f "$1/.clang-format" ]] || echo ".clang-format (missing at the root)"
+    while IFS= read -r -d '' f; do
+        [[ "$f" == .clang-format ]] || echo "$f"
+    done < <(git -C "$1" -c core.quotePath=false ls-files -z -- ':(glob)**/.clang-format' ':(glob)**/.clang-format-ignore')
+}
+
+# For the format step's plant scripts: put <file> <line>... writes the lines
+# into <file>; plant_git is git with a fixed identity and no signing or
+# hooks of the caller's configuration.
+put() { local f="$1"; shift; mkdir -p "$(dirname "$f")"; printf '%s\n' "$@" > "$f"; }
+plant_git() {
+    git -c user.name=plant -c user.email=plant@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"
+}
+
+# format_expect <output> <expectation>...: prints the first expectation the
+# output does not meet and fails. "<line": a line before the note heading,
+# ">line": a line after it, "*text": a line holds the text, "^text": no line
+# holds it.
+format_expect() {
+    local out="$1" req note e
+    shift
+    req=${out%%$'\n'NOTE  format:*} note=${out#"$req"}
+    for e in "$@"; do
+        case "$e" in
+            '<'*) grep -Fxq -- "${e:1}" <<< "$req" || { echo "no line '${e:1}' before the note"; return 1; } ;;
+            '>'*) grep -Fxq -- "${e:1}" <<< "$note" || { echo "no line '${e:1}' in the note"; return 1; } ;;
+            '*'*) grep -Fq -- "${e:1}" <<< "$out" || { echo "no line holds '${e:1}'"; return 1; } ;;
+            '^'*) ! grep -Fq -- "${e:1}" <<< "$out" || { echo "a line holds '${e:1}'"; return 1; } ;;
+            *) echo "unknown expectation '$e'"; return 1 ;;
+        esac
+    done
+}
+
+# format_case <name> <status> <base script> <change script> [expectation...]:
+# a throw-away git repository with the tree's .clang-format and the files of
+# <base script> as its first commit, which refs/remotes/origin/master names;
+# <change script> then changes it (commits, work tree, refs). format_check
+# (with the base plant_base names, if set) must return <status>, name the
+# range with HEAD's full id, leave git ls-files -s and git status
+# --porcelain as they were, and meet each expectation (format_expect).
+format_case() {
+    local name="$1" want="$2" r="$work/format-plant/$1" out st before after why="" base=""
+    rm -rf "$r"; mkdir -p "$r"
+    if ! (cd "$r" && plant_git init -q && cp "$ROOT/.clang-format" . && eval "$3" && plant_git add -A &&
+          plant_git commit -qm base && plant_git update-ref refs/remotes/origin/master HEAD && eval "$4") > "$r.log" 2>&1; then
+        fail "format: plant $name: cannot make the repository: $(tail -n 1 "$r.log")"
+        return
+    fi
+    shift 4
+    [[ -z "${plant_base:-}" ]] || base=$(git -C "$r" rev-parse "$plant_base")
+    before=$(git -C "$r" ls-files -s; git -C "$r" status --porcelain)
+    out=$(format_check "$work/format-deb" "$r" "$base" 2>&1) && st=0 || st=$?
+    after=$(git -C "$r" ls-files -s; git -C "$r" status --porcelain)
+    if [[ "$st" != "$want" ]]; then
+        why="status $st, want $want"
+    elif (( st != 2 )) && [[ "$out" != "format: range "[0-9a-f]*"..$(git -C "$r" rev-parse HEAD)"* ]]; then
+        why="no range line with HEAD's id first"
+    elif [[ "$before" != "$after" ]]; then
+        why="git ls-files -s or git status --porcelain changed"
+    else
+        why=$(format_expect "$out" "$@") || true
+    fi
+    if [[ -z "$why" ]]; then
+        pass "format: plant $name: status $st as expected"
+    else
+        printf '%s\n' "$out" | sed 's/^/    /'
+        fail "format: plant $name: $why"
+    fi
+}
+
+# format_archive_plant: a package of that name with another SHA-256 is
+# refused with a message naming it, before any docker command (a stub docker
+# logs each call).
+format_archive_plant() {
+    local dir="$work/format-plant/archive" log="$work/format-plant/docker.log" out st
+    rm -rf "$dir"; mkdir -p "$dir/bin"; : > "$log"
+    echo "not the package" > "$dir/$FORMAT_DEB"
+    printf '#!/bin/sh\necho "$*" >> "%s"\n' "$log" > "$dir/bin/docker"; chmod +x "$dir/bin/docker"
+    out=$(PATH="$dir/bin:$PATH" format_tools "$dir" "$dir" "$dir" true 2>&1) && st=0 || st=$?
+    if [[ "$st" == 2 && "$out" == "$dir/$FORMAT_DEB: SHA-256 "*", want $FORMAT_DEB_SHA256" && ! -s "$log" ]]; then
+        pass "format: a planted $FORMAT_DEB with another SHA-256 is refused before any docker command: ${out#"$dir/"}"
+    else
+        fail "format: a planted $FORMAT_DEB gives status $st, '$out', docker calls: '$(cat "$log")'"
+    fi
+}
+
+# format_fetch_plant: without the package in the cache and with URLs that
+# fail at once (no network), the download fails naming each URL.
+format_fetch_plant() {
+    local dir="$work/format-plant/fetch" out st
+    rm -rf "$dir"
+    out=$(format_fetch "$dir/out" "$dir/cache" https://127.0.0.1:9/one.deb https://127.0.0.1:9/two.deb 2>&1) && st=0 || st=$?
+    if [[ "$st" == 1 && "$out" == "cannot download https://127.0.0.1:9/one.deb"$'\n'"cannot download https://127.0.0.1:9/two.deb"$'\n'"no $FORMAT_DEB "* ]]; then
+        pass "format: a package that cannot be downloaded fails naming each URL: ${out//$'\n'/ | }"
+    else
+        fail "format: the download plant gives status $st, '${out//$'\n'/ | }'"
+    fi
+}
+
+# format_prerequisite_plant: an image whose libllvm19 is not the version the
+# package needs is refused before the package runs.
+format_prerequisite_plant() {
+    local out st
+    out=$(FORMAT_LLVM_VERSION=1:0 format_tools "$work/format-deb" "$work/format-empty" "$work/format-empty" true 2>&1) && st=0 || st=$?
+    [[ "$st" == 2 && "$out" == "the image has libllvm19 $FORMAT_LLVM_VERSION, the package needs 1:0" ]] &&
+        pass "format: an image with another libllvm19 is refused: $out" ||
+        fail "format: the libllvm19 plant gives status $st, '$out'"
+}
+
+# format_style_plants: a .clang-format with an unknown key fails the style
+# check; a tracked .clang-format below the root and a .clang-format-ignore
+# are listed.
+format_style_plants() {
+    local dir="$work/format-plant/style" out st
+    rm -rf "$dir"; mkdir -p "$dir/src"
+    printf 'Language: Cpp\nNoSuchKey: 1\n' > "$dir/.clang-format"
+    out=$(format_style_check "$work/format-deb" "$dir" 2>&1) && st=0 || st=$?
+    [[ "$st" == 1 && "$out" == *"unknown key 'NoSuchKey'"* ]] &&
+        pass "format: a .clang-format with an unknown key fails: $(grep -m 1 'unknown key' <<< "$out")" ||
+        fail "format: a .clang-format with an unknown key gives status $st, '${out//$'\n'/ | }'"
+    cp "$ROOT/.clang-format" "$dir/.clang-format"; cp "$ROOT/.clang-format" "$dir/src/.clang-format"
+    : > "$dir/.clang-format-ignore"
+    out=$( (cd "$dir" && plant_git init -q && plant_git add -A) && format_style_files "$dir" 2>&1) || true
+    [[ "$out" == ".clang-format-ignore"$'\n'"src/.clang-format" ]] &&
+        pass "format: a tracked src/.clang-format and .clang-format-ignore are reported: ${out//$'\n'/, }" ||
+        fail "format: the style-file plant gives '${out//$'\n'/ | }'"
+}
+
+format_plants() {
+    format_archive_plant
+    format_fetch_plant
+    format_prerequisite_plant
+    format_style_plants
+    local inc="put i.cpp '#include <b.h>' '#include <c.h>' '' 'int e = 1;'"
+    local body2="put f.cpp 'int f()' '{' '  int a = 1;' '  return a;' '}'"
+    local none='*no added or modified C++ lines'
+    # A changed line, an added line and a new file, badly formatted.
+    format_case changed-line 1 "put a.cpp 'int a = 1;' 'int b = 2;'" "put a.cpp 'int a = 1;' 'int b=2;'" \
+        '<a.cpp:2: int b=2;' '<+int b = 2;'
+    format_case added-line-header 1 "put a.h 'int a = 1;'" "put a.h 'int a = 1;' 'int  c=3;'" '<a.h:2: int  c=3;' '<+int c = 3;'
+    format_case new-file 1 "put a.cpp 'int a = 1;'" "put n.cpp 'int  n=1;'; plant_git add n.cpp; plant_git commit -qm n" \
+        '<n.cpp:1: int  n=1;'
+    # Untouched badly formatted lines.
+    format_case untouched-line 0 "put c.cpp 'int  c=3;' 'int d = 4;'" "put c.cpp 'int  c=3;' 'int d = 5;'" \
+        '^(required)' '^NOTE' '*the added or modified C++ lines of 1 file(s) are formatted'
+    format_case untouched-line-next-to-a-changed-one 1 "put c.cpp 'int  c=3;' 'int d = 4;'" \
+        "put c.cpp 'int  c=3;' 'int d=5;'" '<c.cpp:2: int d=5;' '^c.cpp:1:' '^+int c = 3;'
+    # Units clang-format formats as one.
+    format_case call-well-formatted-change 0 "put g.cpp 'int f(int a, int b, int c);' 'int g = f(1,' '    2 ,' '    3);'" \
+        "put g.cpp 'int f(int a, int b, int c);' 'int g = f(4,' '    2 ,' '    3);'" '^(required)' '>+    2,'
+    format_case call-badly-formatted-change 1 "put g.cpp 'int f(int a, int b, int c);' 'int g = f(1,' '    2 ,' '    3);'" \
+        "put g.cpp 'int f(int a, int b, int c);' 'int g = f(4 ,' '    2 ,' '    3);'" \
+        '<g.cpp:2: int g = f(4 ,' '<+int g = f(4,' '^g.cpp:3:' '>+    2,'
+    format_case define-well-formatted-change 0 "put m.cpp '#define SUM(a, b) \\' '    ((a)+(b))' 'int s = SUM(1, 2);'" \
+        "put m.cpp '#define ADD(a, b) \\' '    ((a)+(b))' 'int s = ADD(1, 2);'" '^(required)' '>+    ((a) + (b))'
+    format_case define-badly-formatted-change 1 "put m.cpp '#define SUM(a, b) \\' '    ((a)+(b))' 'int s = SUM(1, 2);'" \
+        "put m.cpp '#define ADD(a,b) \\' '    ((a)+(b))' 'int s = ADD(1, 2);'" \
+        '<m.cpp:1: #define ADD(a,b) \' '<+#define ADD(a, b) \' '^m.cpp:2:' '>+    ((a) + (b))'
+    format_case include-added-at-the-top 0 "$inc" "put i.cpp '#include <d.h>' '#include <b.h>' '#include <c.h>' '' 'int e = 1;'" \
+        '^(required)' '>-#include <d.h>' '>+#include <d.h>'
+    format_case include-added-at-the-end 0 "$inc" "put i.cpp '#include <b.h>' '#include <c.h>' '#include <a.h>' '' 'int e = 1;'" \
+        '^(required)' '>+#include <a.h>' '>-#include <a.h>'
+    format_case include-with-bad-spacing 1 "$inc" "put i.cpp '#include <b.h>' '#include <c.h>' '#include  <d.h>' '' 'int e = 1;'" \
+        '<i.cpp:3: #include  <d.h>' '<+#include <d.h>'
+    format_case using-added-to-an-unsorted-block 0 \
+        "put u.cpp '#include <string>' '#include <vector>' 'using std::vector;' 'using std::string;' '' 'int u = 1;'" \
+        "put u.cpp '#include <string>' '#include <vector>' 'using std::vector;' 'using std::string;' 'using std::size_t;' '' 'int u = 1;'" \
+        '^(required)' '>+using std::size_t;'
+    format_case macro-lines-joined 1 "put j.cpp '#define SUM(a, b) \\' '    ((a) + (b))'" \
+        "put j.cpp '#define SUM(a, b) \\' '    ((a) + (b)) \\' '    + 1'" '<j.cpp:2:     ((a) + (b)) \' '<j.cpp:3:     + 1'
+    # Whitespace in front of an added line.
+    format_case access-label-without-empty-line 1 "put c.h 'class C' '{' 'public:' '    int a;' '};'" \
+        "put c.h 'class C' '{' 'public:' '    int a;' 'private:' '    int b;' '};'" '<c.h:5: private:' '^c.h:6:'
+    format_case added-line-indented-wrongly 1 "put f.cpp 'int f()' '{' '    return 1;' '}'" \
+        "put f.cpp 'int f()' '{' '    int a = 1;' '  return a;' '}'" '<f.cpp:4:   return a;' '<+    return a;' '^f.cpp:3:'
+    format_case added-line-with-the-style-indentation-in-a-2-space-body 1 "$body2" \
+        "put f.cpp 'int f()' '{' '  int a = 1;' '    int b = 2;' '  return a;' '}'" '<f.cpp:4:     int b = 2;' '<+  int b = 2;'
+    format_case added-line-with-the-indentation-of-a-2-space-body 0 "$body2" \
+        "put f.cpp 'int f()' '{' '  int a = 1;' '  int b = 2;' '  return a;' '}'" '^(required)'
+    format_case first-line-of-a-2-space-body-with-2-spaces 1 "put f.cpp 'int f()' '{' '  return 1;' '}'" \
+        "put f.cpp 'int f()' '{' '  int a = 1;' '  return 1;' '}'" '<f.cpp:3:   int a = 1;' '<+    int a = 1;'
+    format_case first-line-of-a-2-space-body-with-4-spaces 0 "put f.cpp 'int f()' '{' '  return 1;' '}'" \
+        "put f.cpp 'int f()' '{' '    int a = 1;' '  return 1;' '}'" '^(required)'
+    format_case three-added-empty-lines 1 "put e.cpp 'int a = 1;' 'int b = 2;'" "put e.cpp 'int a = 1;' '' '' '' 'int b = 2;'" \
+        '*e.cpp:4: '
+    format_case added-whitespace-only-line 1 "put w.cpp 'void f()' '{' '    a();' '    b();' '}'" \
+        "put w.cpp 'void f()' '{' '    a();' '    ' '    b();' '}'" '<w.cpp:4:     '
+    format_case added-line-before-three-empty-lines 0 "put w.cpp 'void f()' '{' '    x();' '' '' '' '    y();' '}'" \
+        "put w.cpp 'void f()' '{' '    x();' '    int a = 1;' '' '' '' '    y();' '}'" '^(required)' '*NOTE  format:'
+    format_case modified-last-line-before-empty-lines 0 "put z.cpp 'int a = 1;' 'int z = 1;' '' ''" \
+        "put z.cpp 'int a = 1;' 'int z = 2;' '' ''" '^(required)' '*NOTE  format:'
+    format_case added-line-after-trailing-whitespace 0 "put t.cpp 'int a = 1;   ' 'int c = 3;'" \
+        "put t.cpp 'int a = 1;   ' 'int b = 2;' 'int c = 3;'" '^(required)' '>-int a = 1;   ' '>+int a = 1;'
+    format_case added-line-with-trailing-whitespace 1 "put t.cpp 'int a = 1;' 'int c = 3;'" \
+        "put t.cpp 'int a = 1;' 'int b = 2;   ' 'int c = 3;'" '<t.cpp:2: int b = 2;   ' '<+int b = 2;'
+    format_case added-first-line-of-a-file-indented 1 "put n.cpp 'int m = 2;'" "put n.cpp '  int n = 1;' 'int m = 2;'" \
+        '<n.cpp:1:   int n = 1;' '<+int n = 1;' '*1 added or modified line(s)'
+    format_case hunks-close-together 1 "put h.cpp 'int a = 1;' 'int b = 2;' 'int c = 3;' 'int d = 4;'" \
+        "plant_git config diff.interHunkContext 5; put h.cpp 'int a=1;' 'int b = 2;' 'int c = 3;' 'int d=4;'" \
+        '<h.cpp:1: int a=1;' '<h.cpp:4: int d=4;' '*2 added or modified line(s)'
+    format_case added-line-without-spaces 1 "put x.cpp 'int a = 1;'" "put x.cpp 'int a = 1;' 'int x=1;'" \
+        '<x.cpp:2: int x=1;' '<+int x = 1;'
+    format_case added-if-without-space 1 "put x.cpp 'void f(int x)' '{' '}'" \
+        "put x.cpp 'void f(int x)' '{' '    if(x) return;' '}'" '<x.cpp:3:     if(x) return;' '<+    if (x) return;'
+    format_case deletion-only 0 "put d.cpp 'int  f=1;' 'int g = 2;' 'int h = 3;'" "put d.cpp 'int  f=1;' 'int h = 3;'" "$none"
+    # Lines moved unchanged count as existing code; a single short line does not.
+    format_case block-moved-within-a-file 0 "put v.cpp 'int  first_value=1;' 'int  second_value=2;' 'int c = 3;' 'int d = 4;'" \
+        "put v.cpp 'int c = 3;' 'int d = 4;' 'int  first_value=1;' 'int  second_value=2;'" '^(required)' '>+int first_value = 1;'
+    format_case block-moved-between-files 0 "put v.cpp 'int  first_value=1;' 'int  second_value=2;' 'int c = 3;'; put w.cpp 'int d = 4;'" \
+        "put v.cpp 'int c = 3;'; put w.cpp 'int d = 4;' 'int  first_value=1;' 'int  second_value=2;'" '^(required)'
+    format_case short-line-equal-to-a-deleted-one 1 \
+        "put n.cpp 'struct S' '{' '    struct T' '    {' '        void f()' '        {' '            g();' '        }' '    };' '};' 'void h()' '{' '}'" \
+        "put n.cpp 'struct S' '{' '    struct T' '    {' '    };' '};' 'void h()' '{' '    while (k()) {' '        m();' '        }' '}'" \
+        '<n.cpp:11:         }' '<+    }'
+    format_case empty-lines-equal-to-a-deleted-one 1 "put e.cpp 'int a = 1;' '' 'int b = 2;' 'int c = 3;'" \
+        "put e.cpp 'int a = 1;' 'int b = 2;' '' '' '' 'int c = 3;'" '*e.cpp:5: '
+    format_case file-name-with-a-space 1 "put a.cpp 'int a = 1;'" "put 's p.cpp' 'int a=1;'" '<s p.cpp:1: int a=1;'
+    # Vendored code and files that are not C or C++.
+    format_case vendored-code 0 "put src/tinyformat.h 'int a = 1;'" \
+        "for d in leveldb secp256k1 univalue crypto/ctaes scrypt-jane; do put src/\$d/plant.c 'int  a=1;'; done;
+         put src/tinyformat.h 'int  a=1;'; plant_git add -A; plant_git commit -qm vendored" "$none"
+    format_case not-c-or-cpp 0 "put a.py 'x = 1'" \
+        "put a.py 'x=1'; put a.md 'text'; put a.sh 'x=1'; put a.mm 'int  a=1;'; plant_git add -A; plant_git commit -qm other" "$none"
+    # Deleted and renamed files, the work tree and the base.
+    format_case deleted-file 0 "put r.cpp 'int  r=1;'" "plant_git rm -q r.cpp; plant_git commit -qm rm" "$none"
+    format_case renamed-file 0 "put r.cpp 'int  r=1;'" "plant_git mv r.cpp s.cpp; plant_git commit -qm mv" "$none"
+    format_case uncommitted-change 1 "put a.cpp 'int a = 1;'" "put a.cpp 'int a=1;'" \
+        '*and the uncommitted changes' '<a.cpp:1: int a=1;'
+    format_case untracked-file 1 "put a.cpp 'int a = 1;'" "put n.cpp 'int  n=1;'" \
+        '*and the uncommitted changes' '<n.cpp:1: int  n=1;'
+    format_case base-is-the-merge-base 1 "put a.cpp 'int a = 1;'; put b.cpp 'int b = 1;'; put x.cpp 'int  x=1;' 'int y = 2;'" \
+        "put a.cpp 'int a=2;'; plant_git commit -qam one; put b.cpp 'int b=2;'; plant_git commit -qam two
+         plant_git checkout -q -b upstream HEAD~2; put x.cpp 'int y = 2;'; put m.cpp 'int  m=1;'; plant_git add -A
+         plant_git commit -qm upstream; plant_git update-ref refs/remotes/origin/master HEAD; plant_git checkout -q -" \
+        '<a.cpp:1: int a=2;' '<b.cpp:1: int b=2;' '^x.cpp' '^m.cpp'
+    plant_base=HEAD^1 format_case base-is-the-first-parent 1 "put a.cpp 'int a = 1;'" \
+        "plant_git checkout -q -b topic; put a.cpp 'int a = 1;' 'int b=2;'; plant_git commit -qam topic; plant_git checkout -q -
+         put a.cpp 'int z = 0;' 'int a = 1;'; plant_git commit -qam upstream; plant_git merge -q --no-ff --no-edit topic" \
+        '<a.cpp:3: int b=2;'
+    format_case no-origin-master 2 "put a.cpp 'int a = 1;'" "plant_git update-ref -d refs/remotes/origin/master" \
+        '*set FORMAT_BASE'
+}
+
+step_format() {
+    local debs="$work/format-deb" out st f before after
+    rm -rf "$work/format-plant" "$work/format-empty"; mkdir -p "$work/format-plant" "$work/format-empty"
+    if ! docker info > /dev/null 2>&1; then
+        fail "format: docker info fails; clang-format runs in a container"
+        return
+    fi
+    if ! format_img=$(format_image); then
+        while IFS= read -r f; do fail "format: $f"; done <<< "$format_img"
+        return
+    fi
+    pass "format: image $format_img"
+    if ! out=$(format_fetch "$debs" "$(lint_cache_dir)" "${FORMAT_DEB_URLS[@]}"); then
+        while IFS= read -r f; do fail "format: $f"; done <<< "$out"
+        return
+    fi
+    pass "format: $FORMAT_DEB has its pinned SHA-256"
+    st=0
+    out=$(cd "$ROOT" && python3 -I -B -m unittest discover -s contrib/devtools/test -p test_format_changed_lines.py 2>&1) || st=$?
+    [[ "$st" == 0 ]] && pass "format: the tests of ${FORMAT_HELPER##*/}: $(grep '^Ran ' <<< "$out")" ||
+        { echo "$out"; fail "format: the tests of ${FORMAT_HELPER##*/} fail (status $st)"; }
+    format_plants
+    out=$(format_style_files "$ROOT" 2>&1) || out="format_style_files fails: $out"
+    if [[ -z "$out" ]]; then
+        pass "format: .clang-format at the root is the only style file"
+    else
+        while IFS= read -r f; do fail "format: $f: only the root .clang-format applies"; done <<< "$out"
+    fi
+    out=$(format_style_check "$debs" "$ROOT" 2>&1) && pass "format: $out reads .clang-format" ||
+        { echo "$out"; fail "format: clang-format cannot read .clang-format"; }
+    before=$(git -C "$ROOT" ls-files -s; git -C "$ROOT" status --porcelain)
+    out=$(format_check "$debs" "$ROOT" "${FORMAT_BASE:-}" 2>&1) && st=0 || st=$?
+    after=$(git -C "$ROOT" ls-files -s; git -C "$ROOT" status --porcelain)
+    [[ "$out" != *$'\n'* ]] || printf '%s\n' "${out%$'\n'*}"
+    f=${out##*$'\n'}
+    if (( st == 0 )); then pass "${f#PASS  }"; else fail "${f#FAIL  }"; fi
+    [[ "$before" == "$after" ]] && pass "format: git ls-files -s and git status --porcelain are as before" ||
+        fail "format: the check changed git ls-files -s or git status --porcelain"
 }
 
 step_tag() {
@@ -3512,7 +3986,7 @@ step_cache() {
     done
 }
 
-for s in lint tag static depends openssl devsh build smoke ccache cache; do
+for s in lint format tag static depends openssl devsh build smoke ccache cache; do
     if has_step "$s"; then echo "== $s =="; "step_$s"; fi
 done
 echo "== ${#failures[@]} failure(s) =="

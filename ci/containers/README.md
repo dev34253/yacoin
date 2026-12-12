@@ -14,15 +14,16 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
 | `macos-arm64-tests.sh` | Runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`) of the arm64 macOS programs on an arm64 Mac |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
-| `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), image tags, digest pins, depends' prefix stamp, depends' OpenSSL for x86_64 Linux without `<termio.h>` and `dev.sh`'s shared cache (all three without Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
+| `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), the format of the C and C++ lines a change adds or modifies (see [Format](#format)), image tags, digest pins, depends' prefix stamp, depends' OpenSSL for x86_64 Linux without `<termio.h>` and `dev.sh`'s shared cache (all three without Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone |
 
 ```bash
 ./dev.sh container unit-tests                  # debian.13 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
 ci/containers/run.sh macos build-arm64          # yacoind and yacoin-cli for arm64 macOS
-ci/containers/check.sh                          # all images: lint, tag, static, depends, openssl, devsh, build, smoke, ccache
+ci/containers/check.sh                          # all images: lint, format, tag, static, depends, openssl, devsh, build, smoke, ccache
 ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
+ci/containers/check.sh --steps format           # the format of the C and C++ lines a change adds or modifies
 ci/containers/image-tag.sh debian.13            # the tag CI runs the debian.13 image under
 ci/containers/check.sh --steps cache windows    # slow: two builds with one cache
 ci/containers/parity.sh ubuntu.22.04            # parity with the image CI uses, then build, unit-tests, functional-tests and build-low-difficulty
@@ -261,6 +262,51 @@ warning and a note, workflow errors, a `grep -q` at the end of a pipe in copies 
 with ruff findings, one allowed; it also runs the tests of `lint-tree.py` (`contrib/devtools/test/test_lint_tree.py`).
 
 The lint runs right after the checkout in `unit-tests`, a job that runs on every pull request commit and push.
+
+## Format
+
+`check.sh --steps format` checks the format of the C and C++ lines a change adds or modifies, against the style of `.clang-format` at the
+repository root. The check covers the lines a change adds or modifies: it fails when clang-format would change one of them, or the
+indentation or empty lines in front of it. clang-format fits an added line to the unchanged code before it: in code indented otherwise than
+the style, an added line is indented to match that code, not by the style's own indentation. clang-format formats such a line together with
+the code that forms one unit with it, for example all lines of a call over several lines or of a `#define`; the step prints the expected
+formatting of the other lines clang-format would change with them as a note, and, when the step passes, the expected order of `#include`
+lines and of `using` declarations, and a change need not take it. Lines a change only deletes are not checked, a block of lines it moves
+unchanged counts as existing code, and existing code is not reformatted.
+
+- Files: the `.h`, `.hpp`, `.c`, `.cc` and `.cpp` files tracked by git, outside `src/leveldb/`, `src/secp256k1/`, `src/univalue/`,
+  `src/crypto/ctaes/`, `src/scrypt-jane/` and `src/tinyformat.h`. The root `.clang-format` is the only style file: another tracked
+  `.clang-format` or a `.clang-format-ignore` fails the step.
+- Change: `git diff -U0` from the base to the work tree, so uncommitted changes count, and each untracked file of these types counts as
+  wholly added. Locally the base is the merge base of `HEAD` and `origin/master`; `FORMAT_BASE` names another commit. CI sets it to the
+  first parent of the checked-out commit (`HEAD^1`; the `unit-tests` checkout has `fetch-depth: 2`): for a pull request the target branch's
+  tip, for a push the commit before it. The step prints the range it checks, `format: range <base>..<HEAD>` with full ids.
+- Required lines: `contrib/devtools/format-changed-lines.py` runs clang-format with `--lines` of the added and modified lines, with the
+  style of `.clang-format` and include and using-declaration sorting off, and maps each change clang-format would make to the lines it
+  changes: text within a line and the whitespace at its end count against that line, the empty lines and indentation in front of a line
+  against that line. A line of a block of at least 20 letters and digits that the change deletes and adds unchanged, in the same order,
+  counts as existing code; lines that hold only whitespace never do. The step fails when an added or modified line is changed: it prints
+  `<file>:<line>: <text>` for each, the diff of the file to the file with only those changes (`(required)`), and the rest under
+  `NOTE  format: <range>: not required:`.
+- Note: when the step passes, `clang-format-diff-19` on the same diff prints the expected formatting of the other lines that clang-format
+  formats together with the added and modified lines, and the expected order of `#include` lines and `using` declarations, under a `NOTE`
+  line. The step passes with `PASS  format: <range>: the added or modified C++ lines of <n> file(s) are formatted`, or
+  `... no added or modified C++ lines` when the change adds or modifies none. The note leaves out files whose name holds a space, because
+  `clang-format-diff-19` reads a file name only up to the first space; the check of the added and modified lines covers them. Nothing is
+  rewritten.
+- Tool: clang-format 19.1.7 from Debian's `clang-format-19` package, version 1:19.1.7-3+b1, the version of the clang 19 packages
+  (`clang-19`, `llvm-19`) that the test image's Dockerfile installs from the same snapshot (`20261201T000000Z`). The test image has no
+  clang-format; the step unpacks Debian's `clang-format-19` package in it. The package comes from snapshot.debian.org, is kept in
+  `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`) and is checked against the SHA-256 in `check.sh` before use; that hash is the package's
+  entry in the snapshot's package index, verified against Debian's archive signing keys. The step also checks that the image's `libllvm19`
+  is the version the package needs.
+- Where it runs: locally in the `debian.13` image built from `ci/containers/Dockerfile.debian.13` (`FORMAT_IMAGE` names another existing
+  image), without network and with the tree read-only; in CI in the `debian.13` test image of the `unit-tests` job. It needs Docker, curl,
+  git and Python 3.10 or newer; the first run downloads the package.
+- Before the tree, the step runs the tests of `format-changed-lines.py` (`contrib/devtools/test/test_format_changed_lines.py`) and checks
+  planted cases, each with its expected result: a package with another SHA-256, a download that fails, an image with another `libllvm19`, a
+  `.clang-format` with an unknown key, extra style files, and throw-away repositories whose changes it must pass or fail, with the range,
+  the required lines and the note, and with `git ls-files -s` and `git status --porcelain` unchanged.
 
 ## GitHub Actions
 

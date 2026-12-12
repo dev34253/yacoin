@@ -38,6 +38,15 @@ These rules apply to every contributor, human or coding agent.
   `test_bitcoin` with gcc 15 (the `unit-tests-gcc15` job, with `yacoin-qt`) and with clang 19 (the `unit-tests-clang19` job) and
   runs every unit test suite on both builds; `./dev.sh container unit-tests-gcc15` and `./dev.sh container unit-tests-clang19`
   run these builds locally.
+- The C and C++ lines a change adds or modifies follow [`.clang-format`](.clang-format). `ci/containers/check.sh --steps format` runs
+  locally the check that the `unit-tests` job runs in CI; it compares the work tree with the merge base of `HEAD` and `origin/master` (see
+  [`ci/containers/README.md`](ci/containers/README.md#format)). The check covers the lines a change adds or modifies: it fails when
+  clang-format would change one of them, or the indentation or empty lines in front of it. clang-format fits an added line to the unchanged
+  code before it: in code indented otherwise than the style, an added line is indented to match that code, not by the style's own
+  indentation. clang-format formats such a line together with the code that forms one unit with it, for example all lines of a call over
+  several lines or of a `#define`; the step prints the expected formatting of the other lines clang-format would change with them as a note,
+  and, when the step passes, the expected order of `#include` lines and of `using` declarations, and a change need not take it. Lines a
+  change only deletes are not checked, a block of lines it moves unchanged counts as existing code, and existing code is not reformatted.
 
 ## Rules
 
