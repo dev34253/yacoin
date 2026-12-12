@@ -104,7 +104,8 @@ Usage: ./dev.sh <command> [args]
                           in it on this checkout (default: build in the
                           ubuntu.22.04 image; without an image, build,
                           build-low-difficulty and warnings run in
-                          ubuntu.22.04 and the other modes in debian.13;
+                          ubuntu.22.04, unit-tests-gcc15 in ubuntu.26.04
+                          and the other modes in debian.13;
                           options, e.g. --cpus N: ci/containers/run.sh --help;
                           "container macos build-arm64": the arm64 macOS
                           daemon build)
@@ -449,7 +450,8 @@ cmd_cov_check() {
 # checkout, with the container cache under DEV_CACHE (CONTAINER_CACHE;
 # ci/containers/run.sh). Options go to run.sh. The image can be left out: a
 # first argument that is a mode is a mode, and the image is ubuntu.22.04 for
-# the release build modes, warnings and no mode, debian.13 for the others.
+# the release build modes, warnings and no mode, ubuntu.26.04 for
+# unit-tests-gcc15, debian.13 for the others.
 # JOBS and CCACHE_MAXSIZE are passed on only if the caller set them, not
 # dev.sh's own defaults.
 cmd_container() {
@@ -461,12 +463,13 @@ cmd_container() {
         esac
     done
     case "${1:-}" in
-        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings) ;;
+        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19) ;;
         *) image="$1"; shift ;;
     esac
     if [[ -z "$image" ]]; then
         case "${1:-build}" in
             build|build-low-difficulty|warnings) image=ubuntu.22.04 ;;
+            unit-tests-gcc15) image=ubuntu.26.04 ;;
             *) image=debian.13 ;;
         esac
     fi

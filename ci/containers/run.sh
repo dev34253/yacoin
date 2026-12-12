@@ -12,14 +12,16 @@ usage() {
 Usage: ci/containers/run.sh [options] <image> [mode]
        ./dev.sh container [options] [image] [mode]   (image by mode: ubuntu.22.04
                      for build, build-low-difficulty, warnings and no mode,
-                     debian.13 for the others)
+                     ubuntu.26.04 for unit-tests-gcc15, debian.13 for the
+                     others)
 
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
   mode    debian.13: unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan,
           fuzz-corpus, functional-tests, functional-tests-asan, cov-unit,
-          cov-functional
+          cov-functional, unit-tests-clang19
           ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
           no-wallet, functional-tests, cov-unit, cov-functional, warnings
+          ubuntu.26.04: unit-tests-gcc15 (the only mode)
           windows: build (the only mode)
           macos: build (default; x86_64), build-arm64 (arm64, without the GUI)
 
