@@ -176,6 +176,7 @@ class LinesCountedTest(unittest.TestCase):
 
     def test_a_join_counts_both_end_lines(self):
         self.assertEqual(self.counted(b"a(1,\n    2);\n", b"\n    ", b" "), {1, 2})
+        self.assertEqual(self.counted(b"a(1,\n2);\n", b"\n", b""), {1, 2})
 
     def test_carriage_returns_stay_in_their_part(self):
         self.assertEqual(self.counted(b"{\r\n  b;\r\n}\r\n", b"\r\n  ", b"\r\n    "), {2})
@@ -268,6 +269,16 @@ class MainTest(unittest.TestCase):
                          "--- a.cpp\t(as checked)\n+++ a.cpp\t(required)\n@@ -1,2 +1,2 @@\n int  a=1;\n-int b=2;\n+int b = 2;\n"
                          "NOTE  heading\n"
                          "--- a.cpp\t(required)\n+++ a.cpp\t(not required)\n@@ -1,2 +1,2 @@\n-int  a=1;\n+int a=1;\n int b = 2;\n")
+
+    def test_the_required_diff_keeps_the_parts_of_other_lines(self):
+        self.write("a.cpp", b"int a = 1;   \n  int b = 2;\n")
+        self.configure(xml={"a.cpp": xml((10, 6, "&#10;"))})
+        status, out, err = self.run_main(diff("a.cpp", (2, ["int c = 3;"], 2, ["  int b = 2;"])))
+        self.assertEqual((status, err), (1, ""))
+        self.assertEqual(out, "a.cpp:2:   int b = 2;\n"
+                         "--- a.cpp\t(as checked)\n+++ a.cpp\t(required)\n@@ -1,2 +1,2 @@\n int a = 1;   \n-  int b = 2;\n+int b = 2;\n"
+                         "NOTE  heading\n"
+                         "--- a.cpp\t(required)\n+++ a.cpp\t(not required)\n@@ -1,2 +1,2 @@\n-int a = 1;   \n+int a = 1;\n int b = 2;\n")
 
     def test_replacements_on_moved_lines_are_not_required(self):
         block = ["int  first_value=1;", "int  second_value=2;"]
