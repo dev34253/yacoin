@@ -140,6 +140,8 @@ Unreleased
   depends installs links it, and `yacoin-qt` does not need it.
 - depends builds Berkeley DB 4.8.30 with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of
   the CI builds.
+- On x86_64 Linux, depends' `openssl` package, and with it `make -C depends NO_QT=1`, also builds against
+  glibc 2.43 (Ubuntu 26.04), which has no `<termio.h>`.
 - The macOS release build includes `yacoin-qt`; depends builds Qt with clang 18 against the macOS 14.0 SDK.
 - depends builds Qt with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of the CI builds;
   with clang as the host compiler (`x86_64_linux_CC`, `x86_64_linux_CXX`), Qt is compiled with that compiler.

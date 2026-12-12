@@ -3,8 +3,8 @@
 #
 # Usage: ci/containers/check.sh [--steps LIST] [image...]
 #
-# Steps (default: lint,tag,static,depends,devsh,build,smoke,ccache; all
-# images by default):
+# Steps (default: lint,tag,static,depends,openssl,devsh,build,smoke,ccache;
+# all images by default):
 #   lint    bash -n and shellcheck --severity=warning on the scripts of
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
 #           and coverage-capture.sh, ci/depends-sources.sh, the image
@@ -33,6 +33,13 @@
 #           nothing and changes no file of the prefix, a package built again
 #           (its cached files removed) makes the next run unpack again, and
 #           an unpack that fails makes make fail without writing the stamp
+#   openssl depends' OpenSSL for x86_64 Linux, with the host's make, curl,
+#           perl, gcc and nm (no Docker; make downloads the source, so this
+#           step needs the network), on a copy of depends/: configured from
+#           its recipe and patches, crypto/ui/ui_openssl.c compiles with
+#           OpenSSL's own rule and flags and a termio.h that is an #error
+#           first on the include path, and its object calls tcgetattr and
+#           tcsetattr
 #   devsh   dev.sh's shared cache, on copies of dev.sh and depends/ (no
 #           Docker, a stub make): the default path (XDG_CACHE_HOME, HOME),
 #           DEV_CACHE, the help, one depends prefix for two copies, a new one
@@ -211,7 +218,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=run.sh
 source "$HERE/run.sh"
 
-steps=lint,tag,static,depends,devsh,build,smoke,ccache
+steps=lint,tag,static,depends,openssl,devsh,build,smoke,ccache
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --steps) steps="$2"; shift 2 ;;
@@ -1171,6 +1178,56 @@ step_depends() {
         pass "depends: an unpack that fails makes make fail and write no stamp"
     else
         fail "depends: an unpack that fails: exit status $status, stamp $([[ -e "$stamp" ]] && echo written || echo absent)"
+    fi
+}
+
+# depends' OpenSSL for x86_64 Linux, with the host's make, curl, perl, gcc
+# and nm (no Docker), on a copy of depends/: make downloads the source into a
+# sources directory of the step's own and configures the package from its
+# recipe and patches. crypto/ui/ui_openssl.c then compiles with OpenSSL's own
+# rule, compiler and flags and a directory first on the include path whose
+# termio.h is an #error, and the object calls tcgetattr and tcsetattr.
+step_openssl() {
+    local d="$work/openssl" cfg="" b cc="" cflag="" includes="" undef="" status=0
+    rm -rf "$d"; mkdir -p "$d/include"
+    (cd "$ROOT" && git ls-files -co --exclude-standard -- depends) | tar -C "$ROOT" -cf - -T - | tar -C "$d" -xf -
+    local margs=(-C "$d/depends" HOST=x86_64-pc-linux-gnu NO_QT=1 BASE_CACHE="$d/built" SOURCES_PATH="$d/sources")
+    # shellcheck disable=SC2016 # expanded by make
+    cfg=$(make -s --no-print-directory "${margs[@]}" --eval='configured-path: ; @echo $(openssl_configured)' configured-path) || cfg=""
+    if [[ "$cfg" != */.stamp_configured ]]; then
+        fail "openssl: make names no configure stamp of openssl ('$cfg')"; return
+    fi
+    make "${margs[@]}" "$cfg" > "$work/openssl-configure.log" 2>&1 || status=$?
+    if [[ $status != 0 ]]; then
+        tail -n 5 "$work/openssl-configure.log"
+        fail "openssl: configuring depends' openssl for x86_64-pc-linux-gnu (exit status $status)"; return
+    fi
+    b=${cfg%/.stamp_configured}
+    # The compiler and flags OpenSSL's Makefile passes to its subdirectories,
+    # and the include directories crypto/Makefile passes to its own.
+    # shellcheck disable=SC2016 # expanded by make
+    cc=$(make -s --no-print-directory -C "$b" --eval='print-cc: ; @echo $(CC)' print-cc) || cc=""
+    # shellcheck disable=SC2016 # expanded by make
+    cflag=$(make -s --no-print-directory -C "$b" --eval='print-cflag: ; @echo $(CFLAG)' print-cflag) || cflag=""
+    # shellcheck disable=SC2016 # expanded by make
+    includes=$(make -s --no-print-directory -C "$b/crypto" --eval='print-includes: ; @echo $(INCLUDES)' print-includes) || includes=""
+    if [[ -z "$cc" || -z "$cflag" || -z "$includes" ]]; then
+        fail "openssl: no CC or CFLAG in OpenSSL's Makefile, or no INCLUDES in crypto/Makefile"; return
+    fi
+    echo '#error "termio.h is included"' > "$d/include/termio.h"
+    rm -f "$b/crypto/ui/ui_openssl.o"
+    make --no-print-directory -C "$b/crypto/ui" CC="$cc -I$d/include" CFLAG="$cflag" INCLUDES="$includes" ui_openssl.o \
+        > "$work/openssl-ui.log" 2>&1 || status=$?
+    if [[ $status != 0 ]]; then
+        grep -m 1 'error' "$work/openssl-ui.log" || true
+        fail "openssl: crypto/ui/ui_openssl.c for x86_64 Linux (exit status $status)"; return
+    fi
+    pass "openssl: crypto/ui/ui_openssl.c compiles for x86_64 Linux without termio.h"
+    undef=$(nm -u "$b/crypto/ui/ui_openssl.o") || undef=""
+    if grep -qx ' *U tcgetattr' <<< "$undef" && grep -qx ' *U tcsetattr' <<< "$undef"; then
+        pass "openssl: ui_openssl.o calls tcgetattr and tcsetattr"
+    else
+        fail "openssl: ui_openssl.o does not call tcgetattr and tcsetattr"
     fi
 }
 
@@ -3093,7 +3150,7 @@ step_cache() {
     done
 }
 
-for s in lint tag static depends devsh build smoke ccache cache; do
+for s in lint tag static depends openssl devsh build smoke ccache cache; do
     if has_step "$s"; then echo "== $s =="; "step_$s"; fi
 done
 echo "== ${#failures[@]} failure(s) =="
