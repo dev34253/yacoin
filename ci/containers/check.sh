@@ -95,9 +95,14 @@
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
 #   smoke   tools present (ccache as /usr/bin/ccache with the system config
-#           /etc/ccache.conf; file and llvm-lipo in the macOS image, each
-#           checked on its own, first with a name that is no tool),
-#           unknown modes and arguments rejected, the macOS image's modes on
+#           /etc/ccache.conf; file, llvm-lipo, llvm-otool, clang, ld64.lld
+#           and python3 in the macOS image, each checked on its own, first
+#           with a name that is no tool),
+#           unknown modes and arguments rejected, the Windows image's build
+#           on a stub tree running make, the PE cases of the security
+#           check's tests (SECURITY_CHECK_TESTS_REQUIRE=PE), "make -C src
+#           check-security" and make install in that order and stopping
+#           when the tests or the check fail, the macOS image's modes on
 #           a stub tree (it downloads the SDK file, so this step needs the
 #           network for the macOS image) whose programs are linked with the
 #           link flags the tree's depends/ gives each host: an unknown mode
@@ -107,7 +112,12 @@
 #           printing the file type, architectures and version load command
 #           of yacoind, yacoin-cli and test_bitcoin and nothing for
 #           yacoin-qt, and after them exactly "<program>: Signature=adhoc"
-#           for each of the three, the build mode (no argument) the same for
+#           for each of the three, running make, the Mach-O cases of the
+#           security check's tests (SECURITY_CHECK_TESTS_REQUIRE=MACHO,
+#           MACOS_SDK the unpacked SDK), "make -C src check-security
+#           OTOOL=llvm-otool" and make install in that order and stopping
+#           when the tests or the check fail, the build mode (no argument)
+#           the same for
 #           x86_64-apple-darwin15 with yacoin-qt and without NO_QT and
 #           --without-gui, and no ad-hoc signature section (then an
 #           unchanged copy of entrypoint.macos.sh run in the image in place
@@ -121,9 +131,9 @@
 #           that run tests stop early on a tree without the scripts,
 #           targets and files they need, the Linux release build modes
 #           (build, build-low-difficulty; 22.04 image, refused by the Debian
-#           13 image; they run "make -C src check-symbols"
-#           after make and before make install and fail
-#           when it fails), the sanitizer modes
+#           13 image; they run "make -C src check-symbols" and "make -C
+#           src check-security" after make and before make install and fail
+#           when one fails), the sanitizer modes
 #           (unit-tests-asan, unit-tests-tsan, functional-tests-asan) and the
 #           coverage modes (cov-unit, cov-functional; the Debian 13 and Ubuntu
 #           22.04 images) configure
@@ -1709,7 +1719,8 @@ step_smoke() {
             status=0; macos_tools "$tag" file nosuchtool > "$work/out.txt" 2>&1 || status=$?
             [[ $status != 0 ]] && pass "smoke: macos: the tools check fails for a missing tool (nosuchtool)" ||
                 fail "smoke: macos: the tools check fails for a missing tool (nosuchtool)"
-            expect_status 0 "smoke: macos: file and llvm-lipo present" macos_tools "$tag" file llvm-lipo
+            expect_status 0 "smoke: macos: file, llvm-lipo, llvm-otool, clang, ld64.lld and python3 present" \
+                macos_tools "$tag" file llvm-lipo llvm-otool clang ld64.lld python3
             macos_depends_copy "$work/macos-depends"
             macos_mode_checks "$tag"
             macos_plants "$tag"
@@ -1717,6 +1728,7 @@ step_smoke() {
             continue
         elif is_cross "$image"; then
             expect_status 2 "smoke: $image: an argument is rejected" docker run --rm "$tag" build
+            [[ "$image" != windows ]] || windows_mode_checks "$tag"
             continue
         fi
         # An unknown mode must be rejected before anything is built, with
@@ -1773,15 +1785,14 @@ step_smoke() {
                 fi
             done
             # The release build modes run make, then "make -C src check-symbols",
-            # then make install, and fail when the check fails, before make
-            # install and the tests.
+            # then "make -C src check-security", then make install, and fail
+            # when a check fails, before make install and the tests.
             local steps
             for mode in build build-low-difficulty; do
                 make_unit_stub "$stub" "$tag" 0
                 docker run --rm -v "$stub:/src" "$tag" "$mode" > "$work/out.txt" 2>&1 && status=0 || status=$?
-                steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
-                steps=${steps//$'\n'/ }
-                if [[ $status == 0 && "$steps" == "all check-symbols install" ]]; then
+                steps=$(stub_steps "$stub")
+                if [[ $status == 0 && "$steps" == "all check-symbols check-security install" ]]; then
                     pass "smoke: $image: $mode runs: $steps"
                 else
                     tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode (exit status $status) runs: $steps"
@@ -1789,11 +1800,17 @@ step_smoke() {
                 make_unit_stub "$stub" "$tag" 0 0 5
                 expect_status 2 "smoke: $image: $mode fails when the symbol check fails" \
                     docker run --rm -v "$stub:/src" "$tag" "$mode"
-                steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
-                steps=${steps//$'\n'/ }
+                steps=$(stub_steps "$stub")
                 [[ "$steps" == "all check-symbols" ]] ||
                     fail "smoke: $image: $mode with a failing symbol check runs: $steps"
                 [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests after a failing symbol check"
+                make_unit_stub "$stub" "$tag" 0 0 0 5
+                expect_status 2 "smoke: $image: $mode fails when the security check fails" \
+                    docker run --rm -v "$stub:/src" "$tag" "$mode"
+                steps=$(stub_steps "$stub")
+                [[ "$steps" == "all check-symbols check-security" ]] ||
+                    fail "smoke: $image: $mode with a failing security check runs: $steps"
+                [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests after a failing security check"
             done
             # build-low-difficulty runs every unit test suite of the test_bitcoin
             # it built in the tree, JOBS at a time, logs to its own directory,
@@ -2843,6 +2860,64 @@ make_warnings_stub() {
     chmod +x "$d/configure"
 }
 
+# stub_steps <dir>: the steps the stub tree in <dir> recorded, on one line.
+stub_steps() {
+    local steps
+    steps=$(cat "$1/steps" 2>/dev/null) || steps=""
+    echo "${steps//$'\n'/ }"
+}
+
+# security_tests_stub <dir>: contrib/devtools/test/test_security_check.py in
+# the stub tree <dir> appends "security-tests" to /src/steps, writes
+# SECURITY_CHECK_TESTS_REQUIRE and its arguments to /src/security-tests-args
+# and, when MACOS_SDK is set, "MACOS_SDK=<dir> usr/include=<yes|no>" to
+# /src/security-tests-sdk, and exits with STUB_TESTS_STATUS (default 0).
+security_tests_stub() {
+    mkdir -p "$1/contrib/devtools/test"
+    cat > "$1/contrib/devtools/test/test_security_check.py" <<'EOF'
+import os
+import sys
+with open("/src/steps", "a") as f:
+    f.write("security-tests\n")
+with open("/src/security-tests-args", "w") as f:
+    f.write(" ".join([os.environ.get("SECURITY_CHECK_TESTS_REQUIRE", "")] + sys.argv[1:]) + "\n")
+sdk = os.environ.get("MACOS_SDK")
+if sdk is not None:
+    with open("/src/security-tests-sdk", "w") as f:
+        f.write("MACOS_SDK=%s usr/include=%s\n" % (sdk, "yes" if os.path.isdir(os.path.join(sdk, "usr", "include")) else "no"))
+sys.exit(int(os.environ.get("STUB_TESTS_STATUS", "0")))
+EOF
+}
+
+# windows_mode_checks <tag>: the Windows image's build on a stub tree
+# (make_unit_stub) runs make, the PE cases of the security check's tests,
+# "make -C src check-security" and make install, in that order, and stops
+# when the tests or the check fail.
+windows_mode_checks() {
+    local tag="$1" stub="$work/windows-stub" status steps args
+    make_unit_stub "$stub" "$tag" 0
+    docker run --rm -v "$stub:/src" "$tag" > "$work/out.txt" 2>&1 && status=0 || status=$?
+    steps=$(stub_steps "$stub")
+    if [[ $status == 0 && "$steps" == "all security-tests check-security install" ]]; then
+        pass "smoke: windows: runs: $steps"
+    else
+        tail -n 5 "$work/out.txt"; fail "smoke: windows: (exit status $status) runs: $steps"
+    fi
+    args=$(cat "$stub/security-tests-args" 2>/dev/null) || args="the tests did not run"
+    if [[ "$args" == "PE -v PeTests" ]]; then pass "smoke: windows: runs the security check's tests: $args"
+    else fail "smoke: windows: runs the security check's tests: $args (want PE -v PeTests)"; fi
+    make_unit_stub "$stub" "$tag" 0
+    expect_status 7 "smoke: windows: fails when the security check's tests fail" \
+        docker run --rm -e STUB_TESTS_STATUS=7 -v "$stub:/src" "$tag"
+    steps=$(stub_steps "$stub")
+    [[ "$steps" == "all security-tests" ]] || fail "smoke: windows: with failing security check tests runs: $steps"
+    make_unit_stub "$stub" "$tag" 0 0 0 5
+    expect_status 2 "smoke: windows: fails when the security check fails" docker run --rm -v "$stub:/src" "$tag"
+    steps=$(stub_steps "$stub")
+    [[ "$steps" == "all security-tests check-security" ]] || fail "smoke: windows: with a failing security check runs: $steps"
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
+}
+
 # A stub source tree for the macOS modes: depends/Makefile records the HOST
 # and NO_QT it gets in /src/depends-args and writes a config.site naming the
 # host and the link flags given here into depends/<HOST>/share/; configure
@@ -2854,8 +2929,12 @@ make_warnings_stub() {
 # environment, the install then changes the byte at offset 8192 of
 # yacoin-cli, a zero padding byte of its __TEXT segment, and fails when
 # that byte is not zero or not below the offset of the signature
-# (LC_CODE_SIGNATURE's dataoff, which the code limit equals). The tree
-# gets the tree's contrib/devtools/adhoc-signature-check.py when it has one.
+# (LC_CODE_SIGNATURE's dataoff, which the code limit equals). make and make
+# install append "all" and "install" to /src/steps, "make -C src
+# check-security" appends "check-security OTOOL=<OTOOL>" and exits with
+# STUB_SECURITY_STATUS (default 0), and the security check's tests are the
+# stub of security_tests_stub. The tree gets the tree's
+# contrib/devtools/adhoc-signature-check.py when it has one.
 # make_macos_stub <dir> <tag> [<link flags>]
 make_macos_stub() {
     local d="$1" tag="$2" flags="${3:-}"
@@ -2864,6 +2943,7 @@ make_macos_stub() {
     mkdir -p "$d/depends" "$d/contrib/devtools"
     [[ ! -f "$ROOT/contrib/devtools/adhoc-signature-check.py" ]] ||
         cp "$ROOT/contrib/devtools/adhoc-signature-check.py" "$d/contrib/devtools/"
+    security_tests_stub "$d"
     # shellcheck disable=SC2016 # expanded by make
     printf '%s\n' 'all:' $'\t@echo "HOST=$(HOST) NO_QT=$(NO_QT)" > /src/depends-args' $'\t@mkdir -p $(HOST)/share' \
         $'\t@echo "stub_host=$(HOST)" > $(HOST)/share/config.site' \
@@ -2877,8 +2957,10 @@ echo "$CONFIG_SITE" > /src/configure-site
 bins="yacoind yacoin-cli test_bitcoin"
 case " $* " in *" --without-gui "*) ;; *) bins="$bins yacoin-qt" ;; esac
 sdk=$(echo /opt/macos-sdk/*/)
+mkdir -p src
+printf 'check-security:\n\t@echo "check-security OTOOL=$(OTOOL)" >> /src/steps\n\t@exit $${STUB_SECURITY_STATUS:-0}\n' > src/Makefile
 {
-    printf 'all:\n\ninstall:\n\tmkdir -p $(DESTDIR)/bin\n\techo "int main(void) { return 0; }" > stub.c\n'
+    printf 'all:\n\t@echo all >> /src/steps\n\ninstall:\n\t@echo install >> /src/steps\n\tmkdir -p $(DESTDIR)/bin\n\techo "int main(void) { return 0; }" > stub.c\n'
     for b in $bins; do
         printf '\tclang --target=%s -mmacosx-version-min=11.0 -isysroot%s -nostdlibinc -iwithsysroot/usr/include -mlinker-version=711 %s stub.c -o $(DESTDIR)/bin/%s\n' \
             "$stub_host" "$sdk" "$stub_ldflags" "$b"
@@ -3003,6 +3085,16 @@ macos_mode_checks() {
         [[ "$site" == "/src/depends/$host/share/config.site" ]] &&
             pass "smoke: macos: $what: configure reads the config.site of depends/$host" ||
             { echo "  $site"; fail "smoke: macos: $what: configure reads the config.site of depends/$host"; }
+        got=$(stub_steps "$d")
+        [[ "$got" == "all security-tests check-security OTOOL=llvm-otool install" ]] &&
+            pass "smoke: macos: $what: runs make, the security check's tests, check-security with OTOOL=llvm-otool, make install" ||
+            { echo "  $got"; fail "smoke: macos: $what: runs make, the security check's tests, check-security with OTOOL=llvm-otool, make install"; }
+        args=$(cat "$d/security-tests-args" 2>/dev/null) || args="the tests did not run"
+        got=$(cat "$d/security-tests-sdk" 2>/dev/null) || got="no MACOS_SDK"
+        got="$args $got"
+        [[ "$got" =~ ^"MACHO -v MachoTests MACOS_SDK=/opt/macos-sdk/"[^\ /]+" usr/include=yes"$ ]] &&
+            pass "smoke: macos: $what: runs the Mach-O cases of the security check's tests with the SDK" ||
+            { echo "  $got"; fail "smoke: macos: $what: runs the Mach-O cases of the security check's tests with the SDK"; }
         ok=1
         for b in "${bins[@]}"; do
             block=$(macos_block "$work/macos-$mode.log" "$b")
@@ -3076,6 +3168,24 @@ plant_macos_byte() {
         fail "smoke: one byte of yacoin-cli changed after the link fails: $want"
 }
 
+# plant_macos_failure <tag> <check> <steps> <docker option>...: with the
+# options (STUB_TESTS_STATUS or STUB_SECURITY_STATUS) the macOS modes must
+# fail <check>, the build mode's stub must have run exactly <steps>, and its
+# log must hold no line after them.
+plant_macos_failure() {
+    local tag="$1" want="$2" steps="$3" out got ok=1
+    local -a macos_env=("${@:4}")
+    out=$(macos_mode_checks "$tag") || true
+    grep -qxF "FAIL  $want" <<< "$out" || ok=0
+    got=$(stub_steps "$work/macos-stub")
+    [[ "$got" == "$steps" ]] || { echo "  steps: $got"; ok=0; }
+    if grep -qxF '== Architectures and version load commands ==' "$work/macos-build.log"; then
+        echo "  the build mode went on after the failure"; ok=0
+    fi
+    [[ $ok == 1 ]] && pass "smoke: macos: ${macos_env[*]} fails: $want, after: $steps" ||
+        fail "smoke: macos: ${macos_env[*]} fails: $want, after: $steps"
+}
+
 # macos_tools <tag> <tool>...: each tool is a command in the image.
 macos_tools() {
     # shellcheck disable=SC2016 # expanded inside the container
@@ -3121,6 +3231,15 @@ macos_plants() {
     plant_macos "$tag" "$a: prints $sig" '/adhoc-signature-check\.py/d'
     plant_macos "$tag" "smoke: macos: no mode: prints no ad-hoc signature section" '/^ *build)/s/signed=0/signed=1/'
     plant_macos "$tag" "smoke: macos: no mode: exits 0" '/^ *build)/s/signed=0/signed=1/'
+    local order="$a: runs make, the security check's tests, check-security with OTOOL=llvm-otool, make install"
+    plant_macos "$tag" "$order" '/make -C src check-security/d'
+    plant_macos "$tag" "$order" 's/ OTOOL=llvm-otool$//'
+    plant_macos "$tag" "$order" '/test_security_check\.py/d'
+    plant_macos "$tag" "$a: runs the Mach-O cases of the security check's tests with the SDK" 's/SECURITY_CHECK_TESTS_REQUIRE=MACHO/SECURITY_CHECK_TESTS_REQUIRE=/'
+    plant_macos "$tag" "$a: runs the Mach-O cases of the security check's tests with the SDK" 's/MACOS_SDK="[^"]*"/MACOS_SDK=/'
+    plant_macos_failure "$tag" "smoke: macos: no mode: exits 0" "all security-tests" -e STUB_TESTS_STATUS=7
+    plant_macos_failure "$tag" "smoke: macos: no mode: exits 0" "all security-tests check-security OTOOL=llvm-otool" \
+        -e STUB_SECURITY_STATUS=5
     plant_macos_darwin_mk "$tag" "$a: prints $sig" "$unsigned" "yacoind: no ad-hoc signature"
     plant_macos_darwin_mk "$tag" "$a: exits 0" "$unsigned" "yacoind: no ad-hoc signature"
     plant_macos_byte "$tag" "$a: prints $sig" "yacoin-cli: no ad-hoc signature" "yacoind: Signature=adhoc"
@@ -3297,23 +3416,28 @@ EOF
 }
 
 # A stub source tree for the release build modes (build,
-# build-low-difficulty): depends only records its arguments
-# (make_configure_stub), autogen.sh is a no-op, configure records
-# its arguments in /src/configure-args, make, "make -C src check-symbols" and
-# make install append "all", "check-symbols" and "install" to /src/steps (the
-# check then exits with <symbols status>, default 0), src/test/test_bitcoin
-# exists, contrib/devtools/run-unit-suites.sh records its arguments in
-# /src/suites-args and exits with <status>, and
+# build-low-difficulty) and the Windows image's build: depends only records
+# its arguments (make_configure_stub), autogen.sh is a no-op, configure
+# records its arguments in /src/configure-args, make, "make -C src
+# check-symbols", "make -C src check-security" and make install append "all",
+# "check-symbols", "check-security" and "install" to /src/steps (the checks
+# then exit with <symbols status> and <security status>, default 0), the
+# security check's tests are the stub of security_tests_stub,
+# src/test/test_bitcoin exists, contrib/devtools/run-unit-suites.sh records
+# its arguments in /src/suites-args and exits with <status>, and
 # test/functional/test_runner.py records its arguments in /src/runner-args
 # and exits with <runner status> (default 0).
-# make_unit_stub <dir> <tag> <status> [runner status] [symbols status]
+# make_unit_stub <dir> <tag> <status> [runner status] [symbols status] [security status]
 make_unit_stub() {
     local d="$1" tag="$2"
     make_configure_stub "$d" "$tag"
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' \
         'printf "all:\n\t@echo all >> /src/steps\ninstall:\n\t@echo install >> /src/steps\n" > Makefile' \
-        'printf "check-symbols:\n\t@echo check-symbols >> /src/steps\n\t@exit '"${5:-0}"'\n" > src/Makefile' > "$d/configure"
+        'printf "check-symbols:\n\t@echo check-symbols >> /src/steps\n\t@exit '"${5:-0}"'\n" > src/Makefile' \
+        'printf "check-security:\n\t@echo check-security >> /src/steps\n\t@exit '"${6:-0}"'\n" >> src/Makefile' \
+        > "$d/configure"
+    security_tests_stub "$d"
     mkdir -p "$d/src/test"
     printf '#!/bin/sh\nexit 1\n' > "$d/src/test/test_bitcoin"
     # shellcheck disable=SC2016 # expanded by the stub

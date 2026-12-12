@@ -79,6 +79,10 @@ Unreleased
 - The Linux binaries are built on Ubuntu 22.04 with gcc 11.4.
 - The Linux release build checks its programs with `contrib/devtools/symbol-check.py` (`make -C src check-symbols`): they
   need no glibc symbol version newer than 2.35 and only the allowed shared libraries.
+- The Linux, Windows and macOS release builds check their programs with `contrib/devtools/security-check.py`
+  (`make -C src check-security`; the macOS builds pass `OTOOL=llvm-otool`): ELF programs for PIE, NX, RELRO and Canary, PE
+  programs for DYNAMIC_BASE, HIGH_ENTROPY_VA, NX, RELOC_SECTION and Canary, Mach-O programs for PIE, NOUNDEFS, NX,
+  LAZY_BINDINGS, Canary and FIXUP_CHAINS. With `--disable-hardening`, `make -C src check-security` checks nothing.
 - `configure` no longer has the `--enable-glibc-back-compat` option and ignores it when it is given (it warns about it
   only with `--enable-option-checking`); `src/compat/glibc_compat.cpp`, which only that option compiled, is deleted.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.

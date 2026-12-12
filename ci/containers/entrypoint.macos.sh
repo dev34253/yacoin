@@ -7,7 +7,12 @@
 # Modes:
 #   build         release build for x86_64 (x86_64-apple-darwin15; default) of
 #                 yacoind, yacoin-cli, yacoin-qt and test_bitcoin: depends,
-#                 configure, make, make install into /src/release-root
+#                 configure, make, the Mach-O cases of the security check's
+#                 tests (contrib/devtools/test/test_security_check.py
+#                 MachoTests, which fail without their tools or the SDK),
+#                 the security check of the programs (make -C src
+#                 check-security OTOOL=llvm-otool), make install into
+#                 /src/release-root; a failing test or check stops the mode
 #   build-arm64   the same for arm64 (aarch64-apple-darwin) without the GUI
 #                 (depends with NO_QT=1, configure --without-gui): yacoind,
 #                 yacoin-cli and test_bitcoin
@@ -139,6 +144,9 @@ echo "== Building yacoin for macOS =="
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
 ./configure --prefix=/ ${configure_mode[@]+"${configure_mode[@]}"}
 make -j"$JOBS"
+echo "== Testing the security check (Mach-O) =="
+MACOS_SDK="$SDK_PATH/$SDK_NAME" SECURITY_CHECK_TESTS_REQUIRE=MACHO python3 -I -B contrib/devtools/test/test_security_check.py -v MachoTests
+make -C src check-security OTOOL=llvm-otool
 make install DESTDIR="$SRC/release-root"
 
 # Of each program: its file type without the flags, its architectures, and

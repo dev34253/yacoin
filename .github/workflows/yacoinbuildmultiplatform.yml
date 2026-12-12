@@ -478,7 +478,7 @@ jobs:
           retention-days: 14
   build-low-difficulty:
     # The release build of build-ubuntu-2204 (depends, static libstdc++, the
-    # symbol check) with --enable-low-difficulty-for-development, which
+    # symbol and security checks) with --enable-low-difficulty-for-development, which
     # relaxes the mainnet proof-of-work limits for miner end-to-end tests:
     # the build-low-difficulty mode of the image, which then runs all unit
     # test suites of that build, so a test that only passes with the mainnet
@@ -1492,8 +1492,10 @@ jobs:
     # shards (lcov 2.6 of the Debian 13 image,
     # with configure's LCOV_OPTS and the Makefile's GENHTML_OPTS), writes the
     # combined HTML report, and checks the files of
-    # contrib/devtools/coverage-targets.json with coverage-check.py (after its
-    # own tests). The table goes to the job summary; the job fails when the
+    # contrib/devtools/coverage-targets.json with coverage-check.py (after the
+    # tests of contrib/devtools/test/, in which the ELF cases of the security
+    # check's tests fail without their tools: SECURITY_CHECK_TESTS_REQUIRE=ELF).
+    # The table goes to the job summary; the job fails when the
     # check fails. Downloads the artifacts named in the coverage jobs'
     # outputs, which after a rerun are those of the attempt each job last ran
     # in, per job: a rerun of one shard is merged with the other shard's
@@ -1549,7 +1551,7 @@ jobs:
           status=0
           docker run --rm --init --name coverage-report -v "$GITHUB_WORKSPACE":/src -w /src --entrypoint bash "$IMAGE_TAG" -c '
             set -euo pipefail
-            python3 -I -B -m unittest discover -s contrib/devtools/test
+            SECURITY_CHECK_TESTS_REQUIRE=ELF python3 -I -B -m unittest discover -s contrib/devtools/test
             # LCOV_OPTS of configure.ac and GENHTML_OPTS of Makefile.am; keep them in step.
             lcov_opts=(--config-file /src/contrib/devtools/coverage-lcovrc)
             lcov "${lcov_opts[@]}" -q -a coverage/unit/test_bitcoin_coverage.info \

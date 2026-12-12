@@ -46,6 +46,11 @@ Check the executables with `contrib/devtools/symbol-check.py`: every glibc symbo
 make -C src check-symbols
 ```
 
+Check the executables with `contrib/devtools/security-check.py`: PIE, NX (a non-executable stack and no writable and executable segment), RELRO (read-only relocations, bound at start-up) and Canary (the stack protector). The check prints a line `<file>: OK` for each executable that passes and fails otherwise; the release builds run it after the symbol check:
+```
+make -C src check-security
+```
+
 Install the executables
 ```
 make install DESTDIR=`pwd`/release-root
@@ -90,6 +95,17 @@ CONFIG_SITE=$PWD/depends/x86_64-w64-mingw32/share/config.site ./configure LDFLAG
 Build yacoind and yacoin-qt
 ```
 make -j 4
+```
+
+Check the executables with `contrib/devtools/security-check.py`: DYNAMIC_BASE, HIGH_ENTROPY_VA and NX (address-space
+randomisation and data execution prevention), RELOC_SECTION and Canary (the stack protector). The check prints a line
+`<file>: OK` for each executable that passes and fails otherwise; the release build runs it before the install:
+```
+make -C src check-security
+```
+
+Install the executables
+```
 make install DESTDIR=`pwd`/release-root
 ```
 
@@ -155,6 +171,18 @@ CONFIG_SITE=$PWD/depends/x86_64-apple-darwin15/share/config.site ./configure --p
 Build yacoind, yacoin-cli and yacoin-qt
 ```
 make -j 4
+```
+
+Check the executables with `contrib/devtools/security-check.py`: PIE, NOUNDEFS, NX (no executable stack), LAZY_BINDINGS,
+Canary (the stack protector) and FIXUP_CHAINS (chained fixups). It reads them with `otool`; with the LLVM tools pass
+`llvm-otool`. The check prints a line `<file>: OK` for each executable that passes and fails otherwise; the release builds
+run it before the install:
+```
+make -C src check-security OTOOL=llvm-otool
+```
+
+Install the executables
+```
 make install DESTDIR=`pwd`/release-root
 ```
 
@@ -167,6 +195,7 @@ make -C depends -j 4 HOST=aarch64-apple-darwin NO_QT=1
 ./autogen.sh
 CONFIG_SITE=$PWD/depends/aarch64-apple-darwin/share/config.site ./configure --prefix=/ --without-gui
 make -j 4
+make -C src check-security OTOOL=llvm-otool
 make install DESTDIR=`pwd`/release-root
 ```
 This makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 in release-root/bin, linked with an ad-hoc code signature,

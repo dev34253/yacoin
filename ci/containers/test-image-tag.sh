@@ -316,6 +316,8 @@ for k in 1 2; do
         grep -qx " *COVERAGE_ARTIFACT: coverage-functional-$k-\\\${{ github.run_attempt }}" <<< "$job"
 done
 job=$(job_text coverage-report)
+check "${wf#"$ROOT"/}: coverage-report runs the tests of contrib/devtools/test with the ELF cases of the security check required" \
+    grep -qx ' *SECURITY_CHECK_TESTS_REQUIRE=ELF python3 -I -B -m unittest discover -s contrib/devtools/test' <<< "$job"
 check "${wf#"$ROOT"/}: coverage-report needs the unit job and both shards" \
     grep -qx ' *needs: \[coverage-unit, coverage-functional-1, coverage-functional-2\]' <<< "$job"
 for k in 1 2; do
