@@ -34,7 +34,10 @@ These rules apply to every contributor, human or coding agent.
   `unit-tests-asan`, `FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan` (or `2/2`) one shard of
   `functional-tests-asan`, as CI does. `unit-tests-asan` and `./dev.sh asan` leave out the test cases listed in
   `test/sanitizer_suppressions/asan-excluded-cases`, and `functional-tests-asan` the scripts listed in
-  `test/sanitizer_suppressions/asan-excluded-scripts`.
+  `test/sanitizer_suppressions/asan-excluded-scripts`. Among others, CI also builds depends, `yacoind`, `yacoin-cli` and
+  `test_bitcoin` with gcc 15 (the `unit-tests-gcc15` job, with `yacoin-qt`) and with clang 19 (the `unit-tests-clang19` job) and
+  runs every unit test suite on both builds; `./dev.sh container unit-tests-gcc15` and `./dev.sh container unit-tests-clang19`
+  run these builds locally.
 
 ## Rules
 
