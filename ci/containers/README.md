@@ -94,7 +94,7 @@ optional mode as its argument:
 
 | Mode | What it does |
 |---|---|
-| `build` (default) | Release build: depends, configure (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/`), make, the symbol check (`make -C src check-symbols`: `contrib/devtools/symbol-check.py` on every program; a failure stops the mode), `make install` into `/src/release-root` |
+| `build` (default) | Release build: depends, configure (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/`), make, the symbol check (`make -C src check-symbols`: `contrib/devtools/symbol-check.py` on every program) and the security check (`make -C src check-security`: `contrib/devtools/security-check.py` on every program; a failure of either stops the mode), `make install` into `/src/release-root` |
 | `build-low-difficulty` | The release build with `--enable-low-difficulty-for-development` (mainnet proof-of-work limits relaxed, for miner tests), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-low-difficulty/unit-test-logs`), then the functional test scripts listed in `/src/test/functional/regtest-excluded-scripts` on that build, `FTEST_JOBS` (default 4) in parallel (`test_runner.py --include-file`; data and logs in `/src/build/docker-<image>/build-low-difficulty/test/tmp`); a listed name that is not a script of the runner fails the mode |
 | `unit-tests` | Builds `test_bitcoin` and `bench_yacoin` (`--enable-bench`, mainnet consensus), runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`), then prints the CPU model and runs every benchmark once in a short mode (`bench_yacoin -time=0.01`); a failed benchmark fails the mode. See `doc/benchmarking.md` |
 | `no-wallet` | `unit-tests` with `--disable-wallet`, also building `yacoind` and `yacoin-cli`; then prints the `-version` line and the option groups of `-help`, and runs `feature_help.py` and `rpc_help.py` on this build (`test_runner.py --chain=regtest`); a missing binary or a failed script fails the mode |
@@ -180,7 +180,14 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
 ## Windows and macOS images, cache
 
 The cross images (`Dockerfile.windows`, `Dockerfile.macos`) do the release
-build (depends, configure, make, `make install` into `/src/release-root`).
+build (depends, configure, make, the security check's tests for their format and
+the security check of the programs, `make install` into `/src/release-root`).
+After make, the Windows image runs the PE cases of
+`contrib/devtools/test/test_security_check.py` (`PeTests`) and the macOS
+image the Mach-O cases (`MachoTests`, against the unpacked SDK), with
+`SECURITY_CHECK_TESTS_REQUIRE` set so that a missing tool fails them, then
+`make -C src check-security` (the macOS modes pass `OTOOL=llvm-otool`); a
+failing test or check stops the build before `make install`.
 The Windows image takes no mode argument. The macOS image has two modes:
 `build` (the default, run without an argument) for x86_64
 (`x86_64-apple-darwin15`) with the GUI, and `build-arm64` for arm64

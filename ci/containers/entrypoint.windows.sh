@@ -4,7 +4,11 @@
 # Usage (the YaCoin source tree is mounted at /src):
 #   docker run -v <yacoin>:/src [-v <cache>:/cache] [-e JOBS=n] IMAGE
 #
-# Release build: depends, configure, make, make install into /src/release-root.
+# Release build: depends, configure, make, the PE cases of the security check's
+# tests (contrib/devtools/test/test_security_check.py PeTests, which fail
+# without their tools), the security check of the programs (make -C src
+# check-security), make install into /src/release-root. A failing test or
+# check stops the build.
 # If a cache dir is mounted at /cache, depends packages, depends sources and
 # ccache data are kept there between runs (only one container should use the
 # cache at a time).
@@ -89,6 +93,9 @@ echo "== Building yacoin =="
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
 ./configure LDFLAGS=-static-libstdc++ --prefix=/
 make -j"$JOBS"
+echo "== Testing the security check (PE) =="
+SECURITY_CHECK_TESTS_REQUIRE=PE python3 -I -B contrib/devtools/test/test_security_check.py -v PeTests
+make -C src check-security
 make install DESTDIR="$SRC/release-root"
 
 echo "== Done (Windows build) =="
