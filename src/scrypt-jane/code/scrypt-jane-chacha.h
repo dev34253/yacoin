@@ -131,8 +131,8 @@ scrypt_test_mix(void) {
 	};
 
 	int ret = 1;
-	// Commented out here because scrypt-jane-portable-x86.h isn't included when using Clang with osxcross, as they don't properly support inline assembly
-#if !defined(__clang__)
+	// detect_cpu() is defined only in scrypt-jane-portable-x86.h, which is included only without clang and defines it only for x86 CPUs
+#if !defined(__clang__) && (defined(CPU_X86) || defined(CPU_X86_64))
 	size_t cpuflags = detect_cpu();
 #endif
 
