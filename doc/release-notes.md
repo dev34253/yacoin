@@ -159,3 +159,7 @@ Unreleased
 - YACoin no longer needs the Boost.Program_options library: depends no longer builds it, and `configure` no longer
   looks for it, no longer has the `--with-boost-program-options` option and ignores it when it is given (it warns
   about it only with `--enable-option-checking`).
+- Building needs a C++17 compiler: `configure` adds `-std=c++17` (or the compiler's equivalent switch) to the C++
+  compiler and stops if none of them works. depends passes `-std=c++17` to the C++ compiles of the Boost libraries and
+  of Berkeley DB's C++ interface. The oldest compilers the CI builds use are gcc 10.3 (MinGW-w64, Windows) and
+  clang 18.1.3 (macOS).

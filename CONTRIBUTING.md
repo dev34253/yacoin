@@ -60,6 +60,8 @@ These rules apply to every contributor, human or coding agent.
   against the upstream signature or published hash, or, where upstream publishes neither, against an independent source. Each `depends/`
   recipe pins the SHA-256 hash of its source, which every download is checked against; [`ci/depends-sources.sh`](ci/depends-sources.sh)
   checks that every source can still be downloaded over https and that the mirror's copy matches that hash.
+- The required language level is C++17 without GNU extensions; `configure` stops without a C++17 compiler
+  ([`configure.ac`](configure.ac)).
 - Files in this repository describe only the current state: no task ids, no planned work, no history of where files came from. That
   belongs in commit messages.
 - This repository is public: do not describe security findings in commits, pull requests or code comments. Report a vulnerability
