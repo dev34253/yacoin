@@ -106,6 +106,15 @@
 #                     with NO_QT=1, configure with --without-gui, no
 #                     yacoin-qt); stops unless each compiler is clang 19.
 #                     Debian 13 image only
+#   compdb            configure as unit-tests does, then build the default
+#                     targets under bear, which records each compile command
+#                     of that make (not those of depends or configure) in
+#                     <builddir>/compile_commands.json; after make succeeded
+#                     that file replaces /src/compile_commands.json, and the
+#                     number of its entries is printed. A failed make fails
+#                     the mode and a make that compiled nothing stops it;
+#                     either leaves /src/compile_commands.json as it was.
+#                     Debian 13 image only
 #
 # The test modes build out of tree in /src/build/docker-<image>/<mode>, which
 # is recreated on every run. If a cache dir is mounted at /cache, depends
@@ -188,8 +197,8 @@ available_cpus() {
 JOBS="${JOBS:-$(available_cpus)}"
 
 case "$MODE" in
-    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19) ;;
-    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19)" >&2; exit 2 ;;
+    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb) ;;
+    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19, compdb)" >&2; exit 2 ;;
 esac
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer"
 [[ "${FTEST_JOBS:-4}" =~ ^[1-9][0-9]*$ ]] || die "FTEST_JOBS must be a positive integer"
@@ -360,6 +369,13 @@ if [[ "$MODE" == warnings ]]; then
         die "$warning_values is not a valid file of recorded warning counts"
 fi
 
+# compdb records the compile commands of its make with bear.
+if [[ "$MODE" == compdb ]]; then
+    [[ "$IMAGE" == debian.13 ]] || die "compdb runs only in the Debian 13 image (this is $IMAGE)"
+    [[ -f autogen.sh ]] || die "this YaCoin tree has no autogen.sh"
+    command -v bear > /dev/null || die "this image has no bear"
+fi
+
 # For genbuild.sh, which runs git on the mounted tree. The list is captured
 # first, as grep -q at the end of a pipe under pipefail can read as no match.
 safe_dirs=$(git config --global --get-all safe.directory 2>/dev/null) || safe_dirs=""
@@ -481,7 +497,7 @@ else
     rm -rf "$builddir"; mkdir -p "$builddir"
     flags=(--without-gui --disable-man --enable-ccache)
     case "$MODE" in
-        unit-tests) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
+        unit-tests|compdb) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         no-wallet) flags+=(--disable-wallet --enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         unit-tests-asan|functional-tests-asan)
             # The sanitizer flags of dev.sh's asan variant. secp256k1's
@@ -663,6 +679,18 @@ else
             make -C "$builddir" -j"$JOBS" COV_JOBS="$JOBS" FTEST_JOBS="${FTEST_JOBS:-4}" FTEST_SHARD="${FTEST_SHARD:-}" \
                 cov-functional
             echo "== Coverage report: $builddir/functional_test.coverage/index.html =="
+            ;;
+        compdb)
+            # bear records the compile commands of this make only. Its file
+            # replaces /src/compile_commands.json in one rename, and only
+            # after make succeeded with at least one entry.
+            echo "== Building the default targets under bear =="
+            bear --output "$builddir/compile_commands.json" -- make -C "$builddir" -j"$JOBS"
+            entries=$(python3 -I -B -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' \
+                "$builddir/compile_commands.json") || die "bear wrote no readable $builddir/compile_commands.json"
+            (( entries > 0 )) || die "the build compiled nothing; $SRC/compile_commands.json is not replaced"
+            mv -f "$builddir/compile_commands.json" "$SRC/compile_commands.json"
+            echo "== Wrote $SRC/compile_commands.json (entries: $entries) =="
             ;;
         warnings)
             compiler=$(g++ --version 2>&1) || compiler="(g++ --version failed)"

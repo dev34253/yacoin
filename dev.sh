@@ -110,7 +110,8 @@ Usage: ./dev.sh <command> [args]
                           and the other modes in debian.13;
                           options, e.g. --cpus N: ci/containers/run.sh --help;
                           "container macos build-arm64": the arm64 macOS
-                          daemon build)
+                          daemon build; "container compdb":
+                          compile_commands.json for clangd)
 
 Variants: dev (mainnet consensus, no GUI, -O1 -g),
           release (default optimisation),
@@ -466,7 +467,7 @@ cmd_container() {
         esac
     done
     case "${1:-}" in
-        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19) ;;
+        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb) ;;
         *) image="$1"; shift ;;
     esac
     if [[ -z "$image" ]]; then

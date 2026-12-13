@@ -18,7 +18,7 @@ Usage: ci/containers/run.sh [options] <image> [mode]
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
   mode    debian.13: unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan,
           fuzz-corpus, functional-tests, functional-tests-asan, cov-unit,
-          cov-functional, unit-tests-clang19
+          cov-functional, unit-tests-clang19, compdb
           ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
           no-wallet, functional-tests, cov-unit, cov-functional, warnings
           ubuntu.26.04: unit-tests-gcc15 (the only mode)

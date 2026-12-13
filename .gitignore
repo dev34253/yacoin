@@ -76,6 +76,8 @@ src/univalue/gen
 /.devbuild/
 # make install of the build-image release builds (ci/containers, CI)
 /release-root/
+# The compile commands of ./dev.sh container compdb
+/compile_commands.json
 
 # autoreconf backup files
 *~
