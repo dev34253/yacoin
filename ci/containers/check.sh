@@ -107,7 +107,8 @@
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
 #   smoke   tools present (ccache as /usr/bin/ccache with the system config
-#           /etc/ccache.conf; file and llvm-lipo in the macOS image, each
+#           /etc/ccache.conf; bear, clangd-19 and clang-format-19 in the
+#           Debian 13 image and file and llvm-lipo in the macOS image, each
 #           checked on its own, first with a name that is no tool),
 #           unknown modes and arguments rejected, the macOS image's modes on
 #           a stub tree (it downloads the SDK file, so this step needs the
@@ -2174,16 +2175,28 @@ step_smoke() {
             CCACHE_DIR=/tmp/ccache ccache -sv > /tmp/ccache-sv
             grep -E "^ *(Secondary config|System config file): +/etc/ccache.conf\$" /tmp/ccache-sv
             bash -n "$(ls /entrypoint*.sh)"
-            case "$YACOIN_BUILD_IMAGE" in ubuntu.22.04|debian.13) lcov --version ;; esac'
+            case "$YACOIN_BUILD_IMAGE" in ubuntu.22.04|debian.13) lcov --version ;; esac
+            if [ "$YACOIN_BUILD_IMAGE" = debian.13 ]; then
+                bear --version; clangd-19 --version | head -n 1; clang-format-19 --version
+            fi'
+        if [[ "$image" == "$TEST_IMAGE" ]]; then
+            # The tools of the compdb mode, clangd.sh and the format step,
+            # each on its own (first with a name that is no tool).
+            status=0; image_tools "$tag" bear nosuchtool > "$work/out.txt" 2>&1 || status=$?
+            [[ $status != 0 ]] && pass "smoke: $image: the tools check fails for a missing tool (nosuchtool)" ||
+                fail "smoke: $image: the tools check fails for a missing tool (nosuchtool)"
+            expect_status 0 "smoke: $image: bear, clangd-19 and clang-format-19 present" \
+                image_tools "$tag" bear clangd-19 clang-format-19
+        fi
         [[ "$image" != windows && "$image" != macos && "$image" != "$TEST_IMAGE" && "$image" != "$GCC15_IMAGE" ]] ||
             check_snapshot_sources "$image" "$tag"
         if [[ "$image" == macos ]]; then
             # The tools the entrypoint prints each program's lines with, each
             # on its own (first with a name that is no tool).
-            status=0; macos_tools "$tag" file nosuchtool > "$work/out.txt" 2>&1 || status=$?
+            status=0; image_tools "$tag" file nosuchtool > "$work/out.txt" 2>&1 || status=$?
             [[ $status != 0 ]] && pass "smoke: macos: the tools check fails for a missing tool (nosuchtool)" ||
                 fail "smoke: macos: the tools check fails for a missing tool (nosuchtool)"
-            expect_status 0 "smoke: macos: file and llvm-lipo present" macos_tools "$tag" file llvm-lipo
+            expect_status 0 "smoke: macos: file and llvm-lipo present" image_tools "$tag" file llvm-lipo
             macos_depends_copy "$work/macos-depends"
             macos_mode_checks "$tag"
             macos_plants "$tag"
@@ -3550,8 +3563,8 @@ plant_macos_byte() {
         fail "smoke: one byte of yacoin-cli changed after the link fails: $want"
 }
 
-# macos_tools <tag> <tool>...: each tool is a command in the image.
-macos_tools() {
+# image_tools <tag> <tool>...: each tool is a command in the image.
+image_tools() {
     # shellcheck disable=SC2016 # expanded inside the container
     docker run --rm --entrypoint bash "$1" -c 'set -e; for t in "$@"; do command -v "$t"; done' tools "${@:2}"
 }

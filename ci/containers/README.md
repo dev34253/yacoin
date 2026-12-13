@@ -49,8 +49,9 @@ the files it wrote back to the caller afterwards.
 
 ### Linux Builds
 - `Dockerfile.debian.13` - Debian 13 test environment: the test, sanitizer, coverage and fuzz modes and `unit-tests-clang19`, which CI runs here, with gcc
-  and g++ 14.2 and gcc-multilib, clang 19.1.7 with libFuzzer, the sanitizer runtimes and LLVM 19 (`llvm-symbolizer`), Python 3.13 and
-  ccache 4.11, all from the Debian snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name
+  and g++ 14.2 and gcc-multilib, clang 19.1.7 with libFuzzer, the sanitizer runtimes and LLVM 19 (`llvm-symbolizer`), Python 3.13,
+  ccache 4.11, bear 3.1.6 (the `compdb` mode), clangd 19.1.7 (`clangd-19`, for `clangd.sh`) and clang-format 19.1.7 (`clang-format-19`,
+  for the format step), all from the Debian snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name
   only that snapshot), and lcov 2.6 for the coverage modes (from the release tarball of
   [linux-test-project/lcov](https://github.com/linux-test-project/lcov/releases), checked against its SHA-256; Debian 13 ships
   2.3.1). It has no release build mode: the release programs keep the glibc 2.35 floor of the Ubuntu 22.04 image
