@@ -78,6 +78,8 @@ src/univalue/gen
 /release-root/
 # The compile commands of ./dev.sh container compdb
 /compile_commands.json
+# The index of clangd (ci/containers/clangd.sh)
+/.cache/clangd/
 
 # autoreconf backup files
 *~

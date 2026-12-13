@@ -111,7 +111,9 @@ Usage: ./dev.sh <command> [args]
                           options, e.g. --cpus N: ci/containers/run.sh --help;
                           "container macos build-arm64": the arm64 macOS
                           daemon build; "container compdb":
-                          compile_commands.json for clangd)
+                          compile_commands.json for clangd, which
+                          ci/containers/clangd.sh runs in the debian.13
+                          image)
 
 Variants: dev (mainnet consensus, no GUI, -O1 -g),
           release (default optimisation),

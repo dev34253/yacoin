@@ -105,7 +105,19 @@
 #           the cache lock (depends phases one after the other; released at
 #           the image's line after its depends build, which each entrypoint
 #           prints once, or held to the end without it), and docker run's
-#           output and exit status passed on
+#           output and exit status passed on; ci/containers/clangd.sh on a
+#           copy (stub docker): the image build's output on stderr and the
+#           container's alone on stdout, its docker run (stdin attached
+#           without a TTY, removed, named, no network, the caller's user, the
+#           tree read-only at /src with .cache/clangd writable, clangd-19
+#           with the path mapping and the database directory, then the
+#           caller's arguments), its lines about a missing database or one
+#           naming paths outside /src, --no-image-build, and the host path
+#           of the mapping: the path the script was called by (an absolute
+#           one as spelled, a relative one against the working directory,
+#           whatever PWD and the working directory are otherwise),
+#           --host-path (normalised; refused for another directory), and
+#           one holding "," or "=" refused
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
 #   smoke   tools present (ccache as /usr/bin/ccache with the system config
@@ -230,7 +242,10 @@
 #           depends or configure, to /src/compile_commands.json and prints
 #           their number, takes the compile from ccache when run again on
 #           its cache, fails with make's status when make fails and stops
-#           when make compiled nothing, leaving the earlier file as it was
+#           when make compiled nothing, leaving the earlier file as it was;
+#           ci/containers/clangd.sh with the Debian 13 image prints clangd
+#           19's version and ends at the end of its input, leaving no
+#           container
 #   ccache  the entrypoint creates the ccache config before anything runs
 #           ccache, with an empty /cache and with none (the Debian 13 image in
 #           its unit-tests mode, the Ubuntu 26.04 image in unit-tests-gcc15,
@@ -311,8 +326,9 @@ LINT_TREE=(python3 -I -B "$ROOT/contrib/devtools/lint-tree.py")
 LINT_RUFF=(ruff check --no-cache --config contrib/devtools/lint-ruff.toml --output-format concise -q)
 # The scripts the lint step checks, relative to the repository root.
 LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci/containers/entrypoint.macos.sh
-              ci/containers/run.sh ci/containers/parity.sh ci/containers/check.sh ci/containers/image-tag.sh
-              ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh ci/containers/macos-arm64-tests.sh
+              ci/containers/run.sh ci/containers/clangd.sh ci/containers/parity.sh ci/containers/check.sh
+              ci/containers/image-tag.sh ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh
+              ci/containers/macos-arm64-tests.sh
               dev.sh contrib/devtools/run-unit-suites.sh
               .github/actions/yacoin-build-image/registry-state.sh ci/depends-sources.sh
               contrib/devtools/coverage-capture.sh)
@@ -1236,17 +1252,21 @@ dev_cache() {
 depends_prefix() { dev_cache "$1" DEV_CACHE="$2" | sed -n 's/^DEPENDS_PREFIX=//p'; }
 
 # The stub docker of the devsh cases: records "build" and "run" in
-# $STUB_DOCKER, fails "image inspect" when STUB_NO_IMAGE is set, and runs
+# $STUB_DOCKER, prints STUB_BUILD_OUTPUT for "build" and STUB_RUN_OUTPUT for
+# "run" (when set), fails "image inspect" when STUB_NO_IMAGE is set, and runs
 # $STUB_RUN as the container of a run with a container id file (not of the
 # chown after it).
 write_stub_docker() {
     cat > "$1" <<'EOF'
 #!/bin/bash
 case "${1:-}" in
-    build) echo "$*" >> "${STUB_DOCKER:-/dev/null}" ;;
+    build)
+        echo "$*" >> "${STUB_DOCKER:-/dev/null}"
+        [[ -z "${STUB_BUILD_OUTPUT:-}" ]] || echo "$STUB_BUILD_OUTPUT" ;;
     image) [[ -z "${STUB_NO_IMAGE:-}" ]] || exit 1 ;;
     run)
         echo "$*" >> "${STUB_DOCKER:-/dev/null}"
+        [[ -z "${STUB_RUN_OUTPUT:-}" ]] || echo "$STUB_RUN_OUTPUT"
         if [[ -n "${STUB_RUN:-}" && " $* " == *" --cidfile "* ]]; then exec "$STUB_RUN"; fi ;;
 esac
 EOF
@@ -2082,6 +2102,133 @@ step_devsh() {
         fail "devsh: asan with the caller's options runs the suites with: $got"
     devsh_stamp "$bin"
     devsh_container "$bin"
+    devsh_clangd
+}
+
+# clangd_run <dir> <PWD> <script> [arg...]: starts the script as an editor
+# starts a server (execve with the path as given), with its working
+# directory <dir>, PWD=<PWD> in its environment (a shell that finds it does
+# not match the working directory takes the physical path) and the stub
+# docker of devsh_clangd; stdout to $cw/out, stderr to $cw/err; prints the
+# exit status.
+clangd_run() {
+    local dir="$1" pwd="$2" status=0
+    shift 2
+    rm -f "$cw/docker.log"
+    (cd "$dir" && unset LOCAL_REPO && export PWD="$pwd" PATH="$cw/bin:$PATH" STUB_DOCKER="$cw/docker.log" \
+        STUB_BUILD_OUTPUT="the image build" STUB_RUN_OUTPUT="the server" &&
+        exec python3 -I -B -c 'import os, sys; os.execv(sys.argv[1], sys.argv[1:])' "$@") > "$cw/out" 2> "$cw/err" || status=$?
+    echo "$status"
+}
+
+# clangd_mapping: the --path-mappings argument of the last run.
+clangd_mapping() {
+    local line word
+    line=$(grep '^run ' "$cw/docker.log" 2>/dev/null) || { echo "no docker run"; return; }
+    for word in $line; do [[ "$word" != --path-mappings=* ]] || { echo "${word#*=}"; return; }; done
+    echo "no --path-mappings"
+}
+
+# ci/containers/clangd.sh with a stub docker, on a copy of run.sh and
+# clangd.sh: the image build's output goes to stderr and stdout carries only
+# the container's; the docker run line (stdin attached without a TTY, the
+# container removed and named, no network, the caller's user, the tree
+# read-only at /src with .cache/clangd writable, clangd-19 with the path
+# mapping and the database directory, then the caller's arguments); the
+# lines on stderr about the database; --no-image-build; the host path of
+# the mapping: the path the script was called by (an absolute path keeps
+# its spelling; a relative one resolves against the working directory, which
+# a shell whose PWD does not match it takes physically; the working
+# directory itself and PWD change nothing else), --host-path (normalised,
+# refused when not this tree), and a path holding "," or "=" refused.
+devsh_clangd() {
+    local cw="$work/devsh/clangd" t link tag want got st phys
+    rm -rf "$cw"; mkdir -p "$cw/bin" "$cw/tree/ci/containers" "$cw/elsewhere"
+    t="$cw/tree" link="$cw/link"
+    cp "$HERE/run.sh" "$HERE/clangd.sh" "$t/ci/containers/" 2>/dev/null ||
+        { fail "devsh: clangd: no ci/containers/clangd.sh"; return; }
+    : > "$t/ci/containers/Dockerfile.debian.13"
+    ln -s "$t" "$link"; ln -s "$t" "$cw/a,b"; ln -s "$t" "$cw/a=b"
+    write_stub_docker "$cw/bin/docker"
+    tag=$(env -u LOCAL_REPO "$t/ci/containers/run.sh" --print-tag debian.13)
+    phys="$t/ci/containers/clangd.sh"
+    st=$(clangd_run "$t" "$t" "$phys" --log=error)
+    got=$(grep '^run ' "$cw/docker.log" 2>/dev/null) || got="no docker run"
+    want="run --rm -i --init --name yacoin-clangd-[0-9]*-[0-9]* --network none --user $(id -u):$(id -g) -e HOME=/tmp"
+    want+=" -v $t:/src:ro -v $t/.cache/clangd:/src/.cache/clangd -w /src --entrypoint /usr/bin/clangd-19 $tag"
+    want+=" --path-mappings=$t=/src --compile-commands-dir=/src --log=error"
+    # shellcheck disable=SC2053 # want is a pattern
+    [[ $st == 0 && "$got" == $want ]] && pass "devsh: clangd.sh runs: $got" ||
+        fail "devsh: clangd.sh (exit status $st) runs: $got (want $want)"
+    [[ "$(cat "$cw/out")" == "the server" ]] && grep -qx "the image build" "$cw/err" &&
+        grep -q "^build .* -t $tag " "$cw/docker.log" &&
+        pass "devsh: clangd.sh builds the image with its output on stderr; stdout is the container's" ||
+        fail "devsh: clangd.sh stdout: '$(head -c 200 "$cw/out")', stderr: '$(head -c 300 "$cw/err")'"
+    [[ -d "$t/.cache/clangd" ]] && pass "devsh: clangd.sh creates .cache/clangd" ||
+        fail "devsh: clangd.sh does not create .cache/clangd"
+    grep -qx "clangd.sh: container yacoin-clangd-[0-9]*-[0-9]*" "$cw/err" &&
+        pass "devsh: clangd.sh prints the container name on stderr" ||
+        fail "devsh: clangd.sh prints no container name: $(cat "$cw/err")"
+    # The lines about the database.
+    want="clangd.sh: $t/compile_commands.json is missing; ./dev.sh container compdb writes it. clangd runs without it."
+    grep -qxF "$want" "$cw/err" && pass "devsh: clangd.sh without a database: $want" ||
+        fail "devsh: clangd.sh without a database prints: $(cat "$cw/err")"
+    echo '[{"directory": "/src/build/b", "file": "/src/a.cpp", "arguments": ["g++", "-c", "a.cpp"]}]' > "$t/compile_commands.json"
+    st=$(clangd_run "$t" "$t" "$phys")
+    got=$(grep -c compile_commands "$cw/err") || true
+    [[ $st == 0 && $got == 0 ]] && pass "devsh: clangd.sh with a database under /src prints nothing about it" ||
+        fail "devsh: clangd.sh with a database under /src (exit status $st) prints: $(cat "$cw/err")"
+    echo '[{"directory": "/home/x/b", "file": "/home/x/a.cpp", "arguments": ["g++", "-c", "a.cpp"]}]' > "$t/compile_commands.json"
+    st=$(clangd_run "$t" "$t" "$phys")
+    want="clangd.sh: $t/compile_commands.json names paths outside /src; clangd.sh needs the one ./dev.sh container compdb writes."
+    [[ $st == 0 ]] && grep -qxF "$want" "$cw/err" && pass "devsh: clangd.sh with a database outside /src: $want" ||
+        fail "devsh: clangd.sh with a database outside /src (exit status $st) prints: $(cat "$cw/err")"
+    echo '[]' > "$t/compile_commands.json"
+    st=$(clangd_run "$t" "$t" "$phys")
+    got=$(grep -c compile_commands "$cw/err") || true
+    [[ $st == 0 && $got == 0 ]] && pass "devsh: clangd.sh with a database without a directory prints nothing about it" ||
+        fail "devsh: clangd.sh with a database without a directory (exit status $st) prints: $(cat "$cw/err")"
+    # --no-image-build: no build; without the image, run.sh's refusal.
+    st=$(clangd_run "$t" "$t" "$phys" --no-image-build --log=error)
+    got=$(grep -c '^build ' "$cw/docker.log") || true
+    [[ $st == 0 && $got == 0 && "$(clangd_mapping)" == "$t=/src" ]] && grep -q -- ' --log=error$' "$cw/docker.log" &&
+        pass "devsh: clangd.sh --no-image-build builds no image" ||
+        fail "devsh: clangd.sh --no-image-build (exit status $st): $(cat "$cw/docker.log")"
+    st=$(export STUB_NO_IMAGE=1; clangd_run "$t" "$t" "$phys" --no-image-build)
+    [[ $st == 1 ]] && grep -qxF "There is no local image $tag; run without --no-image-build to build it." "$cw/err" &&
+        ! grep -qs '^run ' "$cw/docker.log" &&
+        pass "devsh: clangd.sh --no-image-build without the image is refused" ||
+        fail "devsh: clangd.sh --no-image-build without the image (exit status $st): $(cat "$cw/err")"
+    # The host path of the mapping, case by case: <name>|<dir>|<PWD>|<script>|<argument>|<mapping>.
+    local case name dir pwd script arg
+    mkdir -p "$t/src"
+    for case in "absolute call, working directory in the tree|$t|$t|$phys||$t" \
+                "absolute call through a symlink, the working directory there with a PWD that does not match|$link/src|/nowhere|$link/ci/containers/clangd.sh||$link" \
+                "absolute physical call, the working directory through a symlink with a PWD that does not match|$link|/nowhere|$phys||$t" \
+                "absolute call through a symlink from outside the tree|$cw/elsewhere|$cw/elsewhere|$link/ci/containers/clangd.sh||$link" \
+                "relative call through a symlink with a matching PWD|$link|$link|ci/containers/clangd.sh||$link" \
+                "relative call through a symlink with a PWD that does not match|$link|/nowhere|ci/containers/clangd.sh||$t" \
+                "call through a symlink to the script|$cw/elsewhere|$cw/elsewhere|$cw/bin/clangd||$t" \
+                "--host-path through a symlink|$t|$t|$phys|--host-path=$link|$link" \
+                "--host-path with a trailing slash|$t|$t|$phys|--host-path=$link/|$link"; do
+        IFS='|' read -r name dir pwd script arg want <<< "$case"
+        [[ "$script" != "$cw/bin/clangd" ]] || ln -sf "$phys" "$cw/bin/clangd"
+        st=$(clangd_run "$dir" "$pwd" "$script" ${arg:+"$arg"} --log=error)
+        got=$(clangd_mapping)
+        [[ $st == 0 && "$got" == "$want=/src" ]] && pass "devsh: clangd.sh maps $got ($name)" ||
+            fail "devsh: clangd.sh ($name, exit status $st) maps $got (want $want=/src): $(cat "$cw/err")"
+    done
+    # Refused before any docker command: <name>|<script>|<argument>|<line on stderr>.
+    for case in "--host-path of another directory|$phys|--host-path=$cw/elsewhere|clangd.sh: --host-path $cw/elsewhere is not this tree ($t)" \
+                "--host-path holding a comma|$phys|--host-path=$cw/a,b|clangd.sh: the host path $cw/a,b holds ',' or '=', which --path-mappings cannot name" \
+                "--host-path holding an equals sign|$phys|--host-path=$cw/a=b|clangd.sh: the host path $cw/a=b holds ',' or '=', which --path-mappings cannot name" \
+                "a call path holding a comma|$cw/a,b/ci/containers/clangd.sh||clangd.sh: the host path $cw/a,b holds ',' or '=', which --path-mappings cannot name" \
+                "a call path holding an equals sign|$cw/a=b/ci/containers/clangd.sh||clangd.sh: the host path $cw/a=b holds ',' or '=', which --path-mappings cannot name"; do
+        IFS='|' read -r name script arg want <<< "$case"
+        st=$(clangd_run "$cw/elsewhere" "$cw/elsewhere" "$script" ${arg:+"$arg"})
+        [[ $st == 2 && ! -s "$cw/docker.log" ]] && grep -qxF -- "$want" "$cw/err" && pass "devsh: clangd.sh refuses $name: $want" ||
+            fail "devsh: clangd.sh with $name (exit status $st): $(cat "$cw/err")"
+    done
 }
 
 step_build() {
@@ -2497,6 +2644,7 @@ step_smoke() {
             fi
             smoke_fuzz_corpus "$image" "$tag" "$stub"
             smoke_compdb "$image" "$tag" "$stub"
+            smoke_clangd "$image"
         fi
         # The out-of-tree unit test modes run every suite of the test_bitcoin
         # they built, JOBS at a time, logs in their build directory, and fail
@@ -3027,6 +3175,26 @@ for e in entries:
     [[ "$(cat "$stub/compile_commands.json")" == earlier ]] ||
         fail "smoke: $image: compdb replaced /src/compile_commands.json when make compiled nothing"
     docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
+}
+
+# ci/containers/clangd.sh on this tree with this clone's Debian 13 image
+# (--no-image-build): --version prints clangd 19's version on stdout, and
+# with its input at end of file clangd ends and no container of the name the
+# script printed is left.
+# smoke_clangd <image>
+smoke_clangd() {
+    local image="$1" st name out
+    [[ -x "$HERE/clangd.sh" ]] || { fail "smoke: $image: no ci/containers/clangd.sh"; return; }
+    st=0; out=$(LOCAL_REPO="$LOCAL_REPO" timeout 120 "$HERE/clangd.sh" --no-image-build --version 2> "$work/out.txt") || st=$?
+    [[ $st == 0 && "${out%%$'\n'*}" == *"clangd version 19.1.7"* && "$out" != *clangd.sh:* ]] &&
+        pass "smoke: $image: clangd.sh --version prints: ${out%%$'\n'*}" ||
+        { cat "$work/out.txt"; fail "smoke: $image: clangd.sh --version (exit status $st) prints: ${out//$'\n'/ | }"; }
+    st=0; LOCAL_REPO="$LOCAL_REPO" timeout 120 "$HERE/clangd.sh" --no-image-build < /dev/null > /dev/null 2> "$work/out.txt" || st=$?
+    name=$(sed -n 's/^clangd.sh: container //p' "$work/out.txt")
+    out=$(docker ps -aq --filter "name=^${name:-no-name}\$") || out="docker ps fails"
+    [[ -n "$name" && $st != 124 && -z "$out" ]] &&
+        pass "smoke: $image: clangd.sh ends at the end of its input (exit status $st) and leaves no container $name" ||
+        { cat "$work/out.txt"; fail "smoke: $image: clangd.sh at the end of its input: exit status $st, container '${name:-none}': ${out:-gone}"; }
 }
 
 # The warnings mode (22.04 image; the others refuse it): configures out of

@@ -81,7 +81,7 @@ SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
 ./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
 ./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
-./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd
+./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd (see Code intelligence below)
 ./dev.sh container warnings                  # ubuntu.22.04 image: build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json
 ./dev.sh container build-low-difficulty      # ubuntu.22.04 image: low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
 ./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
@@ -168,6 +168,28 @@ are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the D
   `ci/containers/Dockerfile.debian.13`. The test image has no clang-format; the step unpacks Debian's `clang-format-19` package in it. It
   needs Docker, curl, git and Python 3.10 or newer. In CI it runs in the `debian.13` test image of the `unit-tests` job. What it checks and
   prints is in `ci/containers/README.md` (Format).
+
+### Code intelligence
+
+clangd gives editors and other LSP clients go to definition, find references and diagnostics. To get them with the compiler flags,
+system headers and depends headers of the Debian 13 image (on an x86_64 host with Docker):
+
+```sh
+./dev.sh container compdb               # compile_commands.json at the root of the tree (ignored by git); again after build changes
+ci/containers/clangd.sh --version       # clangd 19 of the image; the editor starts this script as its clangd
+```
+
+- `./dev.sh container compdb` configures as `unit-tests` does and builds under `bear`, which writes the compile commands of that
+  build, with the paths inside the container (`/src/...`); a `compile_commands.json` written by a tool on the host does not work with
+  `clangd.sh`. A failed run leaves the earlier file as it was, but from the start of a run until one succeeds the headers generated in
+  its build directory are missing for clangd. Like every container mode it runs `autogen.sh` in the tree: run no host build of the same
+  tree at the same time. Its ccache entries are its own (with `-g`, ccache keys an entry on the working directory).
+- `ci/containers/clangd.sh` builds this clone's `debian.13` image as `./dev.sh container` does (`--no-image-build` skips that) and
+  runs clangd in it on stdin and stdout, with the tree read-only at `/src` and its index in `.cache/clangd/` (ignored by git); other
+  arguments go to clangd. Set the editor's clangd command to the script's absolute path in the editor's own spelling of the tree, or add
+  `--host-path=<the tree as the editor names it>`: clangd answers with the editor's paths only when they match. The user's clangd
+  configuration (`~/.config/clangd/`) is not read; a `.clangd` file in the tree is. The first start indexes the tree in the background
+  for some minutes. Details: `ci/containers/README.md` (Code intelligence).
 
 ## Build variants
 
