@@ -330,17 +330,14 @@ unchanged counts as existing code, and existing code is not reformatted.
   `... no added or modified C++ lines` when the change adds or modifies none. The note leaves out files whose name holds a space, because
   `clang-format-diff-19` reads a file name only up to the first space; the check of the added and modified lines covers them. Nothing is
   rewritten.
-- Tool: clang-format 19.1.7 from Debian's `clang-format-19` package, version 1:19.1.7-3+b1, the version of the clang 19 packages
-  (`clang-19`, `llvm-19`) that the test image's Dockerfile installs from the same snapshot (`20261201T000000Z`). The test image has no
-  clang-format; the step unpacks Debian's `clang-format-19` package in it. The package comes from snapshot.debian.org, is kept in
-  `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`) and is checked against the SHA-256 in `check.sh` before use; that hash is the package's
-  entry in the snapshot's package index, verified against Debian's archive signing keys. The step also checks that the image's `libllvm19`
-  is the version the package needs.
+- Tool: clang-format 19.1.7, the `clang-format-19` and `clang-format-diff-19` of the test image (Debian's `clang-format-19` package, which
+  its Dockerfile installs from the image's snapshot). The step uses the image's clang-format-19 and downloads nothing; it stops when the
+  image has no clang-format-19 (`FORMAT_TOOL`, a test hook, names another program).
 - Where it runs: locally in the `debian.13` image built from `ci/containers/Dockerfile.debian.13` (`FORMAT_IMAGE` names another existing
-  image), without network and with the tree read-only; in CI in the `debian.13` test image of the `unit-tests` job. It needs Docker, curl,
-  git and Python 3.10 or newer; the first run downloads the package.
+  image), without network and with the tree read-only; in CI in the `debian.13` test image of the `unit-tests` job. It needs Docker, git
+  and Python 3.10 or newer.
 - Before the tree, the step runs the tests of `format-changed-lines.py` (`contrib/devtools/test/test_format_changed_lines.py`) and checks
-  planted cases, each with its expected result: a package with another SHA-256, a download that fails, an image with another `libllvm19`, a
+  planted cases, each with its expected result: a clang-format that is missing or prints no 19.1.7 version (the step stops), a
   `.clang-format` with an unknown key, extra style files, and throw-away repositories whose changes it must pass or fail, with the range,
   the required lines and the note, and with `git ls-files -s` and `git status --porcelain` unchanged.
 

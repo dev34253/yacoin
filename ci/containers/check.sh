@@ -22,15 +22,16 @@
 #           ruff on the Python files of test/functional/ and contrib/ (first
 #           on planted files), less contrib/devtools/lint-allow.txt
 #   format  the C and C++ lines a change adds or modifies, against
-#           .clang-format, with clang-format 19.1.7 of Debian's clang-format-19
-#           package in the debian.13 image built from
-#           ci/containers/Dockerfile.debian.13 (FORMAT_IMAGE names another
-#           existing image); the change is the diff from the merge base of
-#           HEAD and origin/master (FORMAT_BASE names another commit) to the
-#           work tree, untracked files included; fails when clang-format
-#           would change an added or modified line, or the indentation or
-#           empty lines in front of it, and prints the rest as a note
-#           (ci/containers/README.md, "Format"); first the tests of
+#           .clang-format, with the clang-format-19 (19.1.7) of the debian.13
+#           image built from ci/containers/Dockerfile.debian.13 (FORMAT_IMAGE
+#           names another existing image; it stops when the image has no
+#           clang-format-19, first planted with FORMAT_TOOL, a test hook that
+#           names another program); the change is the diff from the merge
+#           base of HEAD and origin/master (FORMAT_BASE names another commit)
+#           to the work tree, untracked files included; fails when
+#           clang-format would change an added or modified line, or the
+#           indentation or empty lines in front of it, and prints the rest as
+#           a note (ci/containers/README.md, "Format"); first the tests of
 #           contrib/devtools/format-changed-lines.py and planted cases, each
 #           with its expected result
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
@@ -753,17 +754,9 @@ lint_uses() {
     fi
 }
 
-# The format step's tool: Debian's clang-format-19 package, checked against
-# this SHA-256 before use. The test image has no clang-format; the step
-# unpacks the package in it. 1:19.1.7-3+b1 is the version of the clang 19
-# packages (clang-19, llvm-19) that the test image's Dockerfile installs from
-# the same snapshot (20261201T000000Z); the package needs the image's
-# libllvm19 of exactly that version.
-FORMAT_DEB=clang-format-19_19.1.7-3+b1_amd64.deb
-FORMAT_DEB_SHA256=25c849491d8cddc1d65e6f5f67d188a4406c5cdb8c78c490bef08c9477a4e150
-FORMAT_DEB_URLS=(https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/l/llvm-toolchain-19/clang-format-19_19.1.7-3%2Bb1_amd64.deb
-                 https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/clang-format-19_19.1.7-3%2Bb1_amd64.deb)
-FORMAT_LLVM_VERSION=1:19.1.7-3+b1
+# The format step's tool: the test image's clang-format-19 (FORMAT_TOOL, a
+# test hook, names another program), with its clang-format-diff-19.
+FORMAT_TOOL="${FORMAT_TOOL:-clang-format-19}"
 # The files the format step checks: C and C++ files outside the vendored code.
 FORMAT_PATHSPEC=('*.h' '*.hpp' '*.c' '*.cc' '*.cpp' ':(exclude)src/leveldb/' ':(exclude)src/secp256k1/'
                  ':(exclude)src/univalue/' ':(exclude)src/crypto/ctaes/' ':(exclude)src/scrypt-jane/' ':(exclude)src/tinyformat.h')
@@ -773,35 +766,6 @@ FORMAT_PATHSPEC=('*.h' '*.hpp' '*.c' '*.cc' '*.cpp' ':(exclude)src/leveldb/' ':(
 FORMAT_DIFF=(-c core.quotePath=false --no-optional-locks diff -U0 --inter-hunk-context=0 -M --diff-algorithm=myers
              --indent-heuristic --no-textconv --no-color --no-ext-diff --no-relative --src-prefix=a/ --dst-prefix=b/)
 FORMAT_HELPER=contrib/devtools/format-changed-lines.py
-
-# format_fetch <dir> <cache> <url>...: copies the package from <cache> into
-# <dir>, downloaded into <cache> first from the first URL that gives it with
-# its pinned SHA-256 (two tries of at most 40 s each per URL; a download with
-# another hash is removed). Prints a line for each URL that fails, and fails
-# when <cache> then has no such file.
-format_fetch() {
-    local dir="$1" cache="$2" url tmp out
-    shift 2
-    mkdir -p "$dir" "$cache"
-    if ! archive_ok "$cache/$FORMAT_DEB" "$FORMAT_DEB_SHA256" > /dev/null; then
-        for url in "$@"; do
-            tmp=$(mktemp "$cache/.$FORMAT_DEB.XXXXXX")
-            if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 40 --retry 1 \
-                    -o "$tmp" "$url" 2> /dev/null; then
-                rm -f "$tmp"; echo "cannot download $url"; continue
-            fi
-            if ! out=$(archive_ok "$tmp" "$FORMAT_DEB_SHA256"); then
-                rm -f "$tmp"; echo "$url: ${out#"$tmp: "}; not kept"; continue
-            fi
-            mv -f "$tmp" "$cache/$FORMAT_DEB"; break
-        done
-    fi
-    if ! archive_ok "$cache/$FORMAT_DEB" "$FORMAT_DEB_SHA256" > /dev/null; then
-        echo "no $FORMAT_DEB with its pinned SHA-256 in $cache (put it there, or let the step download it)"
-        return 1
-    fi
-    cp "$cache/$FORMAT_DEB" "$dir/$FORMAT_DEB"
-}
 
 # format_image: the image the format step runs in: FORMAT_IMAGE, which must
 # exist (it is not pulled or built), or else the debian.13 image built from
@@ -820,27 +784,18 @@ format_image() {
 }
 
 
-# format_tools <package dir> <tree> <input dir> <command> [arg...]: runs the
-# command in the step's image (format_img) without network, with the
-# package's programs (clang-format-19, clang-format-diff-19) on PATH,
-# contrib/devtools/ at /tools, <tree> as the working directory /w and
-# <input dir> at /in, all read-only; the command reads /in/diff on stdin
-# when it exists. The package is checked against its pinned SHA-256 first
-# and the image's libllvm19 against the version the package needs; when
-# either differs, nothing runs and it returns 2.
+# format_tools <tree> <input dir> <command> [arg...]: runs the command in
+# the step's image (format_img) without network, with contrib/devtools/ at
+# /tools, <tree> as the working directory /w and <input dir> at /in, all
+# read-only; the command reads /in/diff on stdin when it exists.
 format_tools() {
-    local debs="$1" tree="$2" input="$3"
-    shift 3
-    archive_ok "$debs/$FORMAT_DEB" "$FORMAT_DEB_SHA256" || return 2
+    local tree="$1" input="$2"
+    shift 2
     # shellcheck disable=SC2016 # expanded inside the container
-    docker run --rm --network none --platform linux/amd64 -v "$debs:/pkg:ro" -v "$ROOT/contrib/devtools:/tools:ro" \
+    docker run --rm --network none --platform linux/amd64 -v "$ROOT/contrib/devtools:/tools:ro" \
         -v "$input:/in:ro" -v "$tree:/w:ro" -w /w --entrypoint bash "${format_img:-}" \
-        -c 'v=$(dpkg-query -W -f "\${Version}" libllvm19 2> /dev/null) || v=none
-            [ "$v" = "$2" ] || { echo "the image has libllvm19 $v, the package needs $2" >&2; exit 2; }
-            mkdir /tmp/cf && dpkg-deb -x "/pkg/$1" /tmp/cf && PATH="/tmp/cf/usr/bin:$PATH" && shift 2 || exit 2
-            if [ -f /in/diff ]; then exec "$@" < /in/diff; fi
-            exec "$@"' \
-        _ "$FORMAT_DEB" "$FORMAT_LLVM_VERSION" "$@"
+        -c 'if [ -f /in/diff ]; then exec "$@" < /in/diff; fi
+            exec "$@"' _ "$@"
 }
 
 # format_diff <tree> <base> <out>: the diff of the checked files from <base>
@@ -858,13 +813,13 @@ format_diff() {
     done < "$out.untracked"
 }
 
-# format_check <package dir> <tree> [base]: the format check of the lines the
+# format_check <tree> [base]: the format check of the lines the
 # work tree of <tree> adds or modifies from <base> (default: the merge base
 # of HEAD and origin/master). Prints the range, what it found and a last
 # line "PASS  format: ..." or "FAIL  format: ..."; returns 0 (pass), 1 (a
 # line to format) or 2 (an error).
 format_check() {
-    local debs="$1" tree="$2" base="${3:-}" dir="$work/format-run" range head files out note st n
+    local tree="$1" base="${2:-}" dir="$work/format-run" range head files out note st n
     rm -rf "$dir"; mkdir -p "$dir"
     if [[ -z "$base" ]]; then
         if ! base=$(git -C "$tree" merge-base HEAD refs/remotes/origin/master 2> /dev/null); then
@@ -894,7 +849,7 @@ format_check() {
         echo "PASS  format: $range: no added or modified C++ lines"
         return 0
     fi
-    out=$(format_tools "$debs" "$tree" "$dir" python3 -I -B "/tools/${FORMAT_HELPER##*/}" -binary clang-format-19 \
+    out=$(format_tools "$tree" "$dir" python3 -I -B "/tools/${FORMAT_HELPER##*/}" -binary "$FORMAT_TOOL" \
             -style-file /w/.clang-format -note-heading "NOTE  format: $range: not required:" 2>&1) && st=0 || st=$?
     if (( st == 1 )); then
         # The "<file>:<line>: <text>" lines (the diffs' lines start with
@@ -906,7 +861,8 @@ format_check() {
         echo "$out"; echo "FAIL  format: $range: ${FORMAT_HELPER##*/} exits with status $st"
         return 2
     fi
-    note=$(format_tools "$debs" "$tree" "$dir" clang-format-diff-19 -p1 -style file:/w/.clang-format 2>&1) && st=0 || st=$?
+    note=$(format_tools "$tree" "$dir" clang-format-diff-19 -binary "$FORMAT_TOOL" -p1 -style file:/w/.clang-format 2>&1) &&
+        st=0 || st=$?
     if (( st == 1 )) && [[ "$note" == "--- "* ]]; then
         echo "NOTE  format: $range: not required: the expected formatting of other lines clang-format formats with them," \
             "and the expected order of #include lines and using declarations:"
@@ -918,14 +874,15 @@ format_check() {
     echo "PASS  format: $range: the added or modified C++ lines of $(wc -l <<< "$files") file(s) are formatted"
 }
 
-# format_style_check <package dir> <tree>: the version of clang-format and
-# whether it reads <tree>'s .clang-format; prints a line and fails on an
-# error. format_style_files <tree>: prints each tracked .clang-format other
-# than the root one and each .clang-format-ignore.
+# format_style_check <tree>: the version of clang-format and whether it
+# reads <tree>'s .clang-format; prints a line and fails on an error.
+# format_style_files <tree>: prints each tracked .clang-format other than the
+# root one and each .clang-format-ignore.
 format_style_check() {
     local out
-    out=$(format_tools "$1" "$2" "$work/format-empty" bash -c \
-        'clang-format-19 --version && clang-format-19 -style=file:/w/.clang-format --dump-config > /dev/null' 2>&1) || {
+    # shellcheck disable=SC2016 # expanded inside the container
+    out=$(format_tools "$1" "$work/format-empty" bash -c \
+        '"$0" --version && "$0" -style=file:/w/.clang-format --dump-config > /dev/null' "$FORMAT_TOOL" 2>&1) || {
         echo "$out"; return 1; }
     [[ "$out" == *"clang-format version 19.1.7 "* ]] || { echo "$out (want 19.1.7)"; return 1; }
     echo "${out%%$'\n'*}"
@@ -983,7 +940,7 @@ format_case() {
     shift 4
     [[ -z "${plant_base:-}" ]] || base=$(git -C "$r" rev-parse "$plant_base")
     before=$(git -C "$r" ls-files -s; git -C "$r" status --porcelain)
-    out=$(format_check "$work/format-deb" "$r" "$base" 2>&1) && st=0 || st=$?
+    out=$(format_check "$r" "$base" 2>&1) && st=0 || st=$?
     after=$(git -C "$r" ls-files -s; git -C "$r" status --porcelain)
     if [[ "$st" != "$want" ]]; then
         why="status $st, want $want"
@@ -1002,45 +959,6 @@ format_case() {
     fi
 }
 
-# format_archive_plant: a package of that name with another SHA-256 is
-# refused with a message naming it, before any docker command (a stub docker
-# logs each call).
-format_archive_plant() {
-    local dir="$work/format-plant/archive" log="$work/format-plant/docker.log" out st
-    rm -rf "$dir"; mkdir -p "$dir/bin"; : > "$log"
-    echo "not the package" > "$dir/$FORMAT_DEB"
-    printf '#!/bin/sh\necho "$*" >> "%s"\n' "$log" > "$dir/bin/docker"; chmod +x "$dir/bin/docker"
-    out=$(PATH="$dir/bin:$PATH" format_tools "$dir" "$dir" "$dir" true 2>&1) && st=0 || st=$?
-    if [[ "$st" == 2 && "$out" == "$dir/$FORMAT_DEB: SHA-256 "*", want $FORMAT_DEB_SHA256" && ! -s "$log" ]]; then
-        pass "format: a planted $FORMAT_DEB with another SHA-256 is refused before any docker command: ${out#"$dir/"}"
-    else
-        fail "format: a planted $FORMAT_DEB gives status $st, '$out', docker calls: '$(cat "$log")'"
-    fi
-}
-
-# format_fetch_plant: without the package in the cache and with URLs that
-# fail at once (no network), the download fails naming each URL.
-format_fetch_plant() {
-    local dir="$work/format-plant/fetch" out st
-    rm -rf "$dir"
-    out=$(format_fetch "$dir/out" "$dir/cache" https://127.0.0.1:9/one.deb https://127.0.0.1:9/two.deb 2>&1) && st=0 || st=$?
-    if [[ "$st" == 1 && "$out" == "cannot download https://127.0.0.1:9/one.deb"$'\n'"cannot download https://127.0.0.1:9/two.deb"$'\n'"no $FORMAT_DEB "* ]]; then
-        pass "format: a package that cannot be downloaded fails naming each URL: ${out//$'\n'/ | }"
-    else
-        fail "format: the download plant gives status $st, '${out//$'\n'/ | }'"
-    fi
-}
-
-# format_prerequisite_plant: an image whose libllvm19 is not the version the
-# package needs is refused before the package runs.
-format_prerequisite_plant() {
-    local out st
-    out=$(FORMAT_LLVM_VERSION=1:0 format_tools "$work/format-deb" "$work/format-empty" "$work/format-empty" true 2>&1) && st=0 || st=$?
-    [[ "$st" == 2 && "$out" == "the image has libllvm19 $FORMAT_LLVM_VERSION, the package needs 1:0" ]] &&
-        pass "format: an image with another libllvm19 is refused: $out" ||
-        fail "format: the libllvm19 plant gives status $st, '$out'"
-}
-
 # format_style_plants: a .clang-format with an unknown key fails the style
 # check; a tracked .clang-format below the root and a .clang-format-ignore
 # are listed.
@@ -1048,7 +966,7 @@ format_style_plants() {
     local dir="$work/format-plant/style" out st
     rm -rf "$dir"; mkdir -p "$dir/src"
     printf 'Language: Cpp\nNoSuchKey: 1\n' > "$dir/.clang-format"
-    out=$(format_style_check "$work/format-deb" "$dir" 2>&1) && st=0 || st=$?
+    out=$(format_style_check "$dir" 2>&1) && st=0 || st=$?
     [[ "$st" == 1 && "$out" == *"unknown key 'NoSuchKey'"* ]] &&
         pass "format: a .clang-format with an unknown key fails: $(grep -m 1 'unknown key' <<< "$out")" ||
         fail "format: a .clang-format with an unknown key gives status $st, '${out//$'\n'/ | }'"
@@ -1061,9 +979,6 @@ format_style_plants() {
 }
 
 format_plants() {
-    format_archive_plant
-    format_fetch_plant
-    format_prerequisite_plant
     format_style_plants
     local inc="put i.cpp '#include <b.h>' '#include <c.h>' '' 'int e = 1;'"
     local body2="put f.cpp 'int f()' '{' '  int a = 1;' '  return a;' '}'"
@@ -1175,8 +1090,27 @@ format_plants() {
         '*set FORMAT_BASE'
 }
 
+# format_stop_plants: the step stops after its image line when the image's
+# clang-format cannot run (FORMAT_TOOL=nosuchtool) or prints no 19.1.7
+# version line (FORMAT_TOOL=true): the step, run in a subshell with a work
+# directory of its own, prints the image line and one FAIL line naming the
+# program, and nothing else.
+format_stop_plants() {
+    local tool out
+    for tool in nosuchtool true; do
+        out=$(work="$work/format-stop-$tool"; rm -rf "$work"; mkdir -p "$work"; failures=()
+              FORMAT_TOOL="$tool" FORMAT_STOP_PLANT=1 step_format 2>&1) || true
+        if [[ "$out" == "PASS  format: image "*$'\n'"FAIL  format: stops: $tool "* && "${out#*$'\n'}" != *$'\n'* ]]; then
+            pass "format: the step stops when the image's $tool is not clang-format 19.1.7: ${out#*$'\n'}"
+        else
+            out=$(head -n 3 <<< "$out")
+            fail "format: the step with FORMAT_TOOL=$tool prints (first lines): ${out//$'\n'/ | }"
+        fi
+    done
+}
+
 step_format() {
-    local debs="$work/format-deb" out st f before after
+    local out st f before after
     rm -rf "$work/format-plant" "$work/format-empty"; mkdir -p "$work/format-plant" "$work/format-empty"
     if ! docker info > /dev/null 2>&1; then
         fail "format: docker info fails; clang-format runs in a container"
@@ -1187,11 +1121,13 @@ step_format() {
         return
     fi
     pass "format: image $format_img"
-    if ! out=$(format_fetch "$debs" "$(lint_cache_dir)" "${FORMAT_DEB_URLS[@]}"); then
-        while IFS= read -r f; do fail "format: $f"; done <<< "$out"
+    [[ -n "${FORMAT_STOP_PLANT:-}" ]] || format_stop_plants
+    # Without the image's clang-format 19.1.7 every later check would fail.
+    if ! out=$(format_style_check "$ROOT" 2>&1); then
+        fail "format: stops: $FORMAT_TOOL in the image is not clang-format 19.1.7 or cannot read .clang-format: ${out//$'\n'/ | }"
         return
     fi
-    pass "format: $FORMAT_DEB has its pinned SHA-256"
+    pass "format: $out reads .clang-format"
     st=0
     out=$(cd "$ROOT" && python3 -I -B -m unittest discover -s contrib/devtools/test -p test_format_changed_lines.py 2>&1) || st=$?
     [[ "$st" == 0 ]] && pass "format: the tests of ${FORMAT_HELPER##*/}: $(grep '^Ran ' <<< "$out")" ||
@@ -1203,10 +1139,8 @@ step_format() {
     else
         while IFS= read -r f; do fail "format: $f: only the root .clang-format applies"; done <<< "$out"
     fi
-    out=$(format_style_check "$debs" "$ROOT" 2>&1) && pass "format: $out reads .clang-format" ||
-        { echo "$out"; fail "format: clang-format cannot read .clang-format"; }
     before=$(git -C "$ROOT" ls-files -s; git -C "$ROOT" status --porcelain)
-    out=$(format_check "$debs" "$ROOT" "${FORMAT_BASE:-}" 2>&1) && st=0 || st=$?
+    out=$(format_check "$ROOT" "${FORMAT_BASE:-}" 2>&1) && st=0 || st=$?
     after=$(git -C "$ROOT" ls-files -s; git -C "$ROOT" status --porcelain)
     [[ "$out" != *$'\n'* ]] || printf '%s\n' "${out%$'\n'*}"
     f=${out##*$'\n'}
