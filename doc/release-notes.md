@@ -159,3 +159,5 @@ Unreleased
 - YACoin no longer needs the Boost.Program_options library: depends no longer builds it, and `configure` no longer
   looks for it, no longer has the `--with-boost-program-options` option and ignores it when it is given (it warns
   about it only with `--enable-option-checking`).
+- A gcc build for 64-bit ARM Linux (`aarch64-linux-gnu`, without the GUI) links `yacoind` and `test_bitcoin`; it failed
+  on the call to `detect_cpu`.
