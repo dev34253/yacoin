@@ -1699,6 +1699,63 @@ jobs:
             coverage/total/
           if-no-files-found: ignore
           retention-days: 14
+  static-analysis:
+    # Advisory static analysis; counts per check in CI, full reports locally:
+    # the static-analysis mode of the yacoin-build image runs clang-tidy (the
+    # checks of .clang-tidy) and cppcheck over the compilation database of
+    # its build and prints one count line per check and a total, and nothing
+    # else of the tools' reports (ci/containers/README.md, "Static
+    # analysis"). Its step cannot fail: whatever the tools find or do, and
+    # also when the mode stops, it ends with a line that gives the mode's
+    # exit status. It runs on
+    # pushes to master and to scratch/ branches only; all-jobs-passed.sh
+    # passes it as skipped otherwise. Cache as in fuzz-corpus: the
+    # functional-tests job's depends entry, restored only; ccache is off.
+    # Uploads nothing.
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/scratch/')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      IMAGE: debian.13
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - name: image
+        id: image
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: ${{ env.IMAGE }}
+      - name: cache dir and key
+        # The functional-tests job's depends entry, restored only.
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          image_key=${IMAGE_TAG##*:}
+          echo "ANALYSIS_CACHE=$RUNNER_TEMP/yacoin-cache" >> "$GITHUB_ENV"
+          echo "KEY_DEPENDS=functional-tests-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: depends
+        with:
+          path: |
+            ${{ env.ANALYSIS_CACHE }}/${{ env.IMAGE }}/depends-built-tests
+            ${{ env.ANALYSIS_CACHE }}/depends-sources
+          key: ${{ env.KEY_DEPENDS }}
+      - name: static analysis, counts per check
+        # Above the mode's bounds (its build 30 min, its two tools 40 min)
+        # and the depends build and configure before them.
+        timeout-minutes: 80
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          set +e
+          mkdir -p "$ANALYSIS_CACHE"
+          docker run --rm --init --name static-analysis -v "$GITHUB_WORKSPACE":/src -v "$ANALYSIS_CACHE":/cache \
+            -e CCACHE_DISABLE=1 "$IMAGE_TAG" static-analysis
+          echo "== static-analysis: exit status $? (advisory) =="
+      - name: stop the container
+        if: always()
+        run: |
+          # A step timeout may kill docker run without stopping the container.
+          docker rm -f static-analysis 2>/dev/null || true
   prune-caches:
     # After the jobs that save caches, on a push to master: of the cache
     # entries <kind>-depends-<image>-<tag hash>-<depends hash> and
@@ -1735,7 +1792,8 @@ jobs:
   all-jobs-passed:
     # Passes only when every other job of this workflow passed: each job in
     # needs: ends in success, except that prune-caches may be skipped when the
-    # run is not a push to master (ci/containers/all-jobs-passed.sh prints
+    # run is not a push to master and static-analysis when it is not a push
+    # to master or to a scratch/ branch (ci/containers/all-jobs-passed.sh prints
     # each job's result). Runs whatever the needed jobs' results are
     # (always()); a needed job that failed, was cancelled, abandoned or
     # skipped makes it fail, except the one job, abandoned or cancelled, for
@@ -1764,6 +1822,7 @@ jobs:
       - coverage-functional-1
       - coverage-functional-2
       - coverage-report
+      - static-analysis
       - prune-caches
     if: ${{ always() }}
     runs-on: ubuntu-latest
@@ -1780,5 +1839,6 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           MASTER_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+          ANALYSIS_PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/scratch/')) }}
           GH_TOKEN: ${{ github.token }}
         run: ci/containers/all-jobs-passed.sh

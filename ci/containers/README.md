@@ -503,6 +503,17 @@ under AddressSanitizer, LeakSanitizer and UBSan. It replays the committed corpus
 fails (`fuzz-corpus-logs`, kept 14 days). `test-image-tag.sh` checks that it runs with ccache off, restores the `functional-tests`
 depends entry and saves none.
 
+The `static-analysis` job runs the mode of the same name of the Debian 13 image ([Static analysis](#static-analysis)): advisory static
+analysis; counts per check in CI, full reports locally. Its log shows the count lines (one per clang-tidy check, per cppcheck id with a
+line of its own, and for the other findings of each of the cppcheck classes style, performance and portability), the "failed" lines and
+the total, and nothing else of the tools' reports; it uploads nothing. It runs on pushes to `master` and to `scratch/` branches only, not
+on pull requests. Its analysis step cannot fail: its `run:` block turns off the shell's stop on errors and ends with a line that gives
+the mode's exit status, whatever the tools find or do. The step's timeout (80 minutes) is above the mode's bounds (30 minutes for the
+build, `STATIC_ANALYSIS_TIMEOUT`'s default of 40 minutes for the tools) and the job's (90 minutes) above the step's; an `always()` step
+removes the container. It restores the `functional-tests` depends entry, saves none and builds with ccache off. `test-image-tag.sh`
+checks the job's condition, its one docker run of the mode, its `run:` block as written, the timeouts against the bounds in
+`entrypoint.sh`, the clean-up step, that it uploads nothing and that no upload path names it; planted copies must fail.
+
 The `warnings` job runs the mode of the same name of the Ubuntu 22.04 image. Every CI build compiles with configure's warning flags, which
 `src/Makefile.am` adds to `AM_CXXFLAGS` whether or not `CXXFLAGS` is set (depends' `config.site` sets it): the C++ compiles of the node's
 sources and LevelDB get them; the UniValue and libsecp256k1 sub-builds keep their own flags; C files and the macOS Objective-C++ files get
@@ -533,7 +544,7 @@ request runs restore. On a tag push they start without a cache. The compiler job
 jobs with a cache step restore on every run. The coverage jobs (`coverage-unit`, `coverage-functional-1`, `coverage-functional-2`) and
 the sanitizer jobs (`unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`), every leg included, restore the
 `functional-tests-depends-…` entry (the same image, packages and prefix) and never save one; they build with ccache off, since their
-`-O0` or sanitizer objects never match the cached ones. `unit-tests` restores the newest ccache entry of its own kind on every run,
+`-O0` or sanitizer objects never match the cached ones; `static-analysis` restores that entry too, saves none and builds with ccache off. `unit-tests` restores the newest ccache entry of its own kind on every run,
 saves it only on a push to `master` when the key is missing, restores the `functional-tests` depends entry and saves none;
 `warnings` (Ubuntu 22.04 image) keeps a depends and a ccache entry of its own as the other saving jobs do, and uploads no artifact.
 `test-image-tag.sh` checks these keys, paths and conditions, that only the build and compiler jobs' restores set `lookup-only`,
@@ -547,12 +558,13 @@ tracefiles, and runs `contrib/devtools/coverage-check.py` with every function ex
 
 The last job, `all-jobs-passed`, needs every other job of the workflow and runs whatever their results are (`if: ${{ always() }}`).
 It passes only when every needed job's result is `success`; `prune-caches` may also be `skipped` when the run is not a push to `master`,
-and `unit-tests-macos-arm64` may be `abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled` when GitHub
+`static-analysis` when it is not a push to `master` or to a `scratch/` branch (`ANALYSIS_PUSH`, the expression of the job's `if:`,
+which `test-image-tag.sh` compares), and `unit-tests-macos-arm64` may be `abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled` when GitHub
 acquired no runner for it (in the jobs API the job is cancelled, has no runner and no steps, and its
 check run has GitHub's "not acquired" annotation; a job carried over from an earlier attempt is judged by its original), with a
 warning. Any other result (`failure`, `cancelled`, `abandoned`, `skipped` or any other value) fails it, so it is the one check that says whether
-the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`) and whether the run is a push to `master`
-through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
+the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`), whether the run is a push to `master`
+and whether it is a push to `master` or to a `scratch/` branch through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
 cancelled `unit-tests-macos-arm64` does it read the jobs of the run attempt and the job's annotations with `gh` (the job has `actions: read` and
 `checks: read`); a read that fails with a server error (HTTP 5xx), an i/o or TLS handshake timeout or a reset connection is tried
 again after 5, 15 and 30 seconds (4 tries in all), and any error that remains fails it; the error names the HTTP status or the kind

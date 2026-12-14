@@ -3,14 +3,18 @@
 # needs passed.
 #
 # Usage: NEEDS_JSON=<needs context as JSON> MASTER_PUSH=true|false \
-#            ci/containers/all-jobs-passed.sh
+#            ANALYSIS_PUSH=true|false ci/containers/all-jobs-passed.sh
 #
 #   NEEDS_JSON   the needs context, ${{ toJSON(needs) }}: one object with an
 #                entry {"result": ..., "outputs": {...}} per needed job
 #   MASTER_PUSH  true on a push to master, false otherwise
+#   ANALYSIS_PUSH
+#                true on a push to master or to a scratch/ branch, false
+#                otherwise
 #
 # A needed job passes when its result is success; prune-caches also passes
-# when it was skipped and MASTER_PUSH is false. Prints one line per needed
+# when it was skipped and MASTER_PUSH is false, and ANALYSIS_JOB when it was
+# skipped and ANALYSIS_PUSH is false. Prints one line per needed
 # job ("ok   <job>: <result>" or "FAIL <job>: <result>") and a summary.
 # Exit status 0 when every needed job passed; 1 when one did not, and when
 # an input is missing, empty or not as described (needs jq).
@@ -42,6 +46,8 @@
 set -euo pipefail
 
 NO_RUNNER_JOB=unit-tests-macos-arm64
+# The job that runs on pushes to master and to scratch/ branches only.
+ANALYSIS_JOB=static-analysis
 NOT_ACQUIRED="The job was not acquired by Runner of type hosted"
 # jq: no_runner is true for a job that was cancelled without a runner (none
 # or "") and without steps, started when it was created, with string
@@ -58,6 +64,8 @@ error() { echo "::error::$*"; exit 1; }
 [[ -n "${NEEDS_JSON:-}" ]] || error "NEEDS_JSON is empty or unset"
 [[ "${MASTER_PUSH:-}" == true || "${MASTER_PUSH:-}" == false ]] ||
     error "MASTER_PUSH is '${MASTER_PUSH:-}', not true or false"
+[[ "${ANALYSIS_PUSH:-}" == true || "${ANALYSIS_PUSH:-}" == false ]] ||
+    error "ANALYSIS_PUSH is '${ANALYSIS_PUSH:-}', not true or false"
 command -v jq > /dev/null || error "jq is not installed"
 
 # One line "<job><tab><result>" per needed job, in the order of the input.
@@ -165,6 +173,8 @@ while IFS=$'\t' read -r job result; do
         echo "ok   $job: $result"
     elif [[ "$job" == prune-caches && "$result" == skipped && "$MASTER_PUSH" == false ]]; then
         echo "ok   $job: $result (not a push to master)"
+    elif [[ "$job" == "$ANALYSIS_JOB" && "$result" == skipped && "$ANALYSIS_PUSH" == false ]]; then
+        echo "ok   $job: $result (not a push to master or to a scratch/ branch)"
     elif [[ "$job" == "$NO_RUNNER_JOB" && ( "$result" == cancelled || "$result" == abandoned ) ]] && not_acquired "$job"; then
         echo "::warning::$job: no runner acquired; its tests did not run in this run attempt"
         echo "ok   $job: $result (no runner acquired)"
