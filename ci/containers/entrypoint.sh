@@ -6,9 +6,10 @@
 #
 # Modes:
 #   build             release build (default): depends, configure, make, the
-#                     symbol check of the programs (make -C src check-symbols;
-#                     a failure stops the mode), make install into
-#                     /src/release-root. Ubuntu 22.04 image only
+#                     symbol and security checks of the programs (make -C src
+#                     check-symbols, make -C src check-security; a failure
+#                     stops the mode), make install into /src/release-root.
+#                     Ubuntu 22.04 image only
 #   build-low-difficulty
 #                     the release build with --enable-low-difficulty-for-development,
 #                     then all unit test suites of its test_bitcoin in parallel
@@ -20,6 +21,15 @@
 #                     data and logs in /src/build/docker-<image>/
 #                     build-low-difficulty/test/tmp, recreated on every run).
 #                     Ubuntu 22.04 image only
+#   build-arm64       the release build for arm64 (aarch64-linux-gnu) without
+#                     the GUI (depends with NO_QT=1, configure --without-gui),
+#                     then the file type of yacoind and yacoin-cli in
+#                     /src/release-root/bin (the mode stops unless both are
+#                     arm64 programs), then all unit test suites of its
+#                     test_bitcoin in parallel (logs in /src/build/docker-<image>/
+#                     build-arm64/unit-test-logs, recreated on every run).
+#                     Ubuntu 22.04 arm64 image only, on an arm64 machine; that
+#                     image runs no other mode
 #   unit-tests        build test_bitcoin and bench_yacoin (mainnet consensus,
 #                     --enable-bench), run all unit test suites in parallel,
 #                     then print the CPU model and run every benchmark once in
@@ -106,6 +116,19 @@
 #                     with NO_QT=1, configure with --without-gui, no
 #                     yacoin-qt); stops unless each compiler is clang 19.
 #                     Debian 13 image only
+#   compdb            configure as unit-tests does, then build the default
+#                     targets under bear, which records each compile command
+#                     of that make (not those of depends or configure) in
+#                     <builddir>/compile_commands.json; after make succeeded
+#                     that file replaces /src/compile_commands.json, and the
+#                     number of its entries is printed. A failed make fails
+#                     the mode and a make that compiled nothing stops it;
+#                     either leaves /src/compile_commands.json as it was.
+#                     Debian 13 image only
+#
+# The host is the machine's: an x86_64 machine builds for
+# x86_64-pc-linux-gnu, an aarch64 machine for aarch64-linux-gnu, and any other
+# machine is refused.
 #
 # The test modes build out of tree in /src/build/docker-<image>/<mode>, which
 # is recreated on every run. If a cache dir is mounted at /cache, depends
@@ -127,7 +150,6 @@ MODE="${1:-build}"
 SRC="${SRC_DIR:-/src}"
 CACHE="${CACHE_DIR:-/cache}"
 IMAGE="${YACOIN_BUILD_IMAGE:-unknown}"
-HOST_TRIPLET=x86_64-pc-linux-gnu
 # unit-tests: the time per benchmark of its short run, in seconds; runs
 # each benchmark once or a few times
 BENCH_TIME=0.01
@@ -188,8 +210,8 @@ available_cpus() {
 JOBS="${JOBS:-$(available_cpus)}"
 
 case "$MODE" in
-    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19) ;;
-    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19)" >&2; exit 2 ;;
+    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|build-arm64) ;;
+    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19, compdb, build-arm64)" >&2; exit 2 ;;
 esac
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer"
 [[ "${FTEST_JOBS:-4}" =~ ^[1-9][0-9]*$ ]] || die "FTEST_JOBS must be a positive integer"
@@ -197,6 +219,14 @@ if [[ -n "${FTEST_SHARD:-}" ]]; then
     [[ "$FTEST_SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] <= BASH_REMATCH[2] )) ||
         die "FTEST_SHARD must be K/N with 1 <= K <= N, not '$FTEST_SHARD'"
 fi
+# The host is the machine's; host_var is the start of depends' make variables
+# for it (<host_var>_prefix).
+machine=$(uname -m)
+case "$machine" in
+    x86_64) HOST_TRIPLET=x86_64-pc-linux-gnu host_var=x86_64_linux ;;
+    aarch64) HOST_TRIPLET=aarch64-linux-gnu host_var=aarch64_linux ;;
+    *) die "this machine ($machine) is neither x86_64 nor aarch64" ;;
+esac
 
 cd "$SRC"
 echo "== yacoin-build ($IMAGE): $MODE in $SRC with $JOBS jobs =="
@@ -204,14 +234,22 @@ echo "== yacoin-build ($IMAGE): $MODE in $SRC with $JOBS jobs =="
 # The release build modes configure in the source tree and install into
 # /src/release-root; the others build out of tree.
 release=0
-[[ "$MODE" != build && "$MODE" != build-low-difficulty ]] || release=1
+[[ "$MODE" != build && "$MODE" != build-low-difficulty && "$MODE" != build-arm64 ]] || release=1
 
 # Checks before the long depends build.
-# The release build modes run only in the Ubuntu 22.04 image.
-(( ! release )) || [[ "$IMAGE" == ubuntu.22.04 ]] ||
-    die "$MODE runs only in the Ubuntu 22.04 image (this is $IMAGE): the release programs keep its glibc 2.35 floor"
+# The release build modes run only in the Ubuntu 22.04 image, build-arm64
+# only in the Ubuntu 22.04 arm64 image on an arm64 machine.
+if [[ "$MODE" == build-arm64 ]]; then
+    [[ "$IMAGE" == ubuntu.22.04.arm64 ]] || die "build-arm64 runs only in the Ubuntu 22.04 arm64 image (this is $IMAGE)"
+    [[ "$HOST_TRIPLET" == aarch64-linux-gnu ]] || die "build-arm64 runs only on an arm64 machine (this is $machine)"
+elif (( release )); then
+    [[ "$IMAGE" == ubuntu.22.04 ]] ||
+        die "$MODE runs only in the Ubuntu 22.04 image (this is $IMAGE): the release programs keep its glibc 2.35 floor"
+fi
 [[ "$IMAGE" != ubuntu.26.04 || "$MODE" == unit-tests-gcc15 ]] ||
     die "the Ubuntu 26.04 image runs only unit-tests-gcc15 (not $MODE)"
+[[ "$IMAGE" != ubuntu.22.04.arm64 || "$MODE" == build-arm64 ]] ||
+    die "the Ubuntu 22.04 arm64 image runs only build-arm64 (not $MODE)"
 if (( ! release )); then
     # Out-of-tree configure refuses a source tree that was configured in place.
     [[ ! -f "$SRC/config.status" ]] ||
@@ -220,7 +258,7 @@ fi
 compiler_mode=0
 [[ "$MODE" != unit-tests-gcc15 && "$MODE" != unit-tests-clang19 ]] || compiler_mode=1
 if [[ "$MODE" == unit-tests || "$MODE" == no-wallet || "$MODE" == unit-tests-asan || "$MODE" == unit-tests-tsan || "$MODE" == build-low-difficulty ]] ||
-   (( compiler_mode )); then
+   [[ "$MODE" == build-arm64 ]] || (( compiler_mode )); then
     [[ -x contrib/devtools/run-unit-suites.sh ]] ||
         die "this YaCoin tree has no contrib/devtools/run-unit-suites.sh (needs master after PR #114)"
 fi
@@ -360,6 +398,13 @@ if [[ "$MODE" == warnings ]]; then
         die "$warning_values is not a valid file of recorded warning counts"
 fi
 
+# compdb records the compile commands of its make with bear.
+if [[ "$MODE" == compdb ]]; then
+    [[ "$IMAGE" == debian.13 ]] || die "compdb runs only in the Debian 13 image (this is $IMAGE)"
+    [[ -f autogen.sh ]] || die "this YaCoin tree has no autogen.sh"
+    command -v bear > /dev/null || die "this image has no bear"
+fi
+
 # For genbuild.sh, which runs git on the mounted tree. The list is captured
 # first, as grep -q at the end of a pipe under pipefail can read as no match.
 safe_dirs=$(git config --global --get-all safe.directory 2>/dev/null) || safe_dirs=""
@@ -369,15 +414,17 @@ grep -qx "$SRC" <<< "$safe_dirs" ||
 # The release builds install depends into the tree's usual prefix. The test
 # modes install a no-Qt depends into a prefix of their own, per image, so they
 # never replace the release builds' depends in the tree, and the compiler
-# modes into a prefix of their own per mode. (x86_64_linux_prefix is the
-# depends make variable for this host's install prefix, x86_64_linux_CC and
-# x86_64_linux_CXX those for its compilers.)
+# modes into a prefix of their own per mode. (<host_var>_prefix, for example
+# x86_64_linux_prefix, is the depends make variable for this host's install
+# prefix; x86_64_linux_CC and x86_64_linux_CXX are those for the compilers of
+# the compiler modes, which build for x86_64 only.)
 depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
 # depends keeps one cached tarball per package and deletes the others when it
 # caches a new one, so the release and test builds get separate cache dirs.
 if (( release )); then
     DEPENDS_PREFIX="$SRC/depends/$HOST_TRIPLET"
     cache_kind=depends-built
+    [[ "$MODE" != build-arm64 ]] || depends_args+=(NO_QT=1)
 elif (( compiler_mode )); then
     # A prefix, salt and cache dir of the mode's own, and the mode's
     # compilers; unit-tests-clang19 without Qt.
@@ -398,7 +445,7 @@ else
     # depends' package ids don't include it. A separate salt gives these
     # packages their own ids, and so their own cache entries and work dirs.
     salt="prefix:$DEPENDS_PREFIX"
-    depends_args+=(NO_QT=1 x86_64_linux_prefix="$DEPENDS_PREFIX"
+    depends_args+=(NO_QT=1 "${host_var}_prefix=$DEPENDS_PREFIX"
                    HOST_ID_SALT="$salt" BUILD_ID_SALT="$salt")
 fi
 
@@ -452,12 +499,28 @@ if (( release )); then
     echo "== Building yacoin =="
     flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/)
     [[ "$MODE" != build-low-difficulty ]] || flags+=(--enable-low-difficulty-for-development)
+    [[ "$MODE" != build-arm64 ]] || flags+=(--without-gui)
     ./configure "${flags[@]}"
     make -j"$JOBS"
-    # contrib/devtools/symbol-check.py on every program; it prints its own
-    # heading.
+    # contrib/devtools/symbol-check.py and security-check.py on every
+    # program; they print their own headings.
     make -C src check-symbols
+    make -C src check-security
     make install DESTDIR="$SRC/release-root"
+    if [[ "$MODE" == build-arm64 ]]; then
+        # The installed programs must be arm64 programs; then the unit tests,
+        # as in build-low-difficulty.
+        echo "== File types of the programs =="
+        for program in yacoind yacoin-cli; do
+            type=$(file -b "$SRC/release-root/bin/$program") || die "file cannot read release-root/bin/$program"
+            echo "$program: $type"
+            [[ "$type" == *"ARM aarch64"* ]] || die "release-root/bin/$program is not an arm64 program"
+        done
+        echo "== Running the unit tests =="
+        [[ -x src/test/test_bitcoin ]] || die "the build made no src/test/test_bitcoin (configured without tests?)"
+        contrib/devtools/run-unit-suites.sh "$SRC/src/test/test_bitcoin" \
+            "$SRC/build/docker-$IMAGE/$MODE/unit-test-logs" "$JOBS"
+    fi
     if [[ "$MODE" == build-low-difficulty ]]; then
         # The unit tests also have to pass with the low-difficulty
         # parameters; the release make builds test_bitcoin in the tree.
@@ -481,7 +544,7 @@ else
     rm -rf "$builddir"; mkdir -p "$builddir"
     flags=(--without-gui --disable-man --enable-ccache)
     case "$MODE" in
-        unit-tests) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
+        unit-tests|compdb) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         no-wallet) flags+=(--disable-wallet --enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         unit-tests-asan|functional-tests-asan)
             # The sanitizer flags of dev.sh's asan variant. secp256k1's
@@ -663,6 +726,18 @@ else
             make -C "$builddir" -j"$JOBS" COV_JOBS="$JOBS" FTEST_JOBS="${FTEST_JOBS:-4}" FTEST_SHARD="${FTEST_SHARD:-}" \
                 cov-functional
             echo "== Coverage report: $builddir/functional_test.coverage/index.html =="
+            ;;
+        compdb)
+            # bear records the compile commands of this make only. Its file
+            # replaces /src/compile_commands.json in one rename, and only
+            # after make succeeded with at least one entry.
+            echo "== Building the default targets under bear =="
+            bear --output "$builddir/compile_commands.json" -- make -C "$builddir" -j"$JOBS"
+            entries=$(python3 -I -B -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' \
+                "$builddir/compile_commands.json") || die "bear wrote no readable $builddir/compile_commands.json"
+            (( entries > 0 )) || die "the build compiled nothing; $SRC/compile_commands.json is not replaced"
+            mv -f "$builddir/compile_commands.json" "$SRC/compile_commands.json"
+            echo "== Wrote $SRC/compile_commands.json (entries: $entries) =="
             ;;
         warnings)
             compiler=$(g++ --version 2>&1) || compiler="(g++ --version failed)"

@@ -25,7 +25,7 @@ checkout, which all checkouts and worktrees of the repository share (see [Shared
 | `depends/<key>/x86_64-pc-linux-gnu/` | Built dependencies (the install prefix; shared by all variants) |
 | `depends/<key>/built/`, `depends/<key>/work/` | depends' package cache and work area |
 | `container/<key>/` | The cache of `./dev.sh container` (depends packages, depends sources and ccache, per image), one per set of depends inputs |
-| `lint/` | The release archives of shellcheck, actionlint and ruff that `ci/containers/check.sh --steps lint` uses, and the `clang-format-19` package that `--steps format` uses |
+| `lint/` | The release archives of shellcheck, actionlint and ruff that `ci/containers/check.sh --steps lint` uses |
 
 ## One-time setup
 
@@ -81,23 +81,27 @@ SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
 ./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
 ./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
+./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd (see Code intelligence below)
 ./dev.sh container warnings                  # ubuntu.22.04 image: build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json
 ./dev.sh container build-low-difficulty      # ubuntu.22.04 image: low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
 ./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
 ./dev.sh container windows                   # Windows release build; macos for macOS
 ./dev.sh container macos build-arm64         # yacoind and yacoin-cli for arm64 macOS, without the GUI
+./dev.sh container build-arm64               # ubuntu.22.04.arm64 image (an arm64 Docker only): yacoind and yacoin-cli for ARM64 Linux without the GUI, then all unit test suites, as the CI job build-ubuntu-2204-arm64
 ```
 
-Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
+Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
 `unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`,
-`cov-unit`, `cov-functional` and `unit-tests-clang19`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
+`cov-unit`, `cov-functional`, `unit-tests-clang19` and `compdb`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
 `build-low-difficulty`, `unit-tests`, `no-wallet`, `functional-tests`, `cov-unit`, `cov-functional` and `warnings`; of the Ubuntu
-26.04 image (gcc 15.2): `unit-tests-gcc15` only; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
+26.04 image (gcc 15.2): `unit-tests-gcc15` only; of the Ubuntu 22.04 arm64 image (gcc 11.4; it builds and runs only on an arm64
+Docker): `build-arm64` only, the release build of `yacoind` and `yacoin-cli` for ARM64 Linux without the GUI, then all unit test
+suites; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
 `build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI. Without an image, `build`,
-`build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, `unit-tests-gcc15` in `ubuntu.26.04`, every other
-mode in `debian.13`. The release programs
-are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the Debian 13 and Ubuntu 26.04 images refuse `build` and
-`build-low-difficulty`.
+`build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, `unit-tests-gcc15` in `ubuntu.26.04`, `build-arm64`
+in `ubuntu.22.04.arm64`, every other mode in `debian.13`. The release programs
+are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor), those for ARM64 Linux in the Ubuntu 22.04 arm64 image; the
+Debian 13, Ubuntu 26.04 and Ubuntu 22.04 arm64 images refuse `build` and `build-low-difficulty`.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
   in `build/docker-<image>/depends/`; `unit-tests-gcc15` and `unit-tests-clang19` against depends built with their compiler in
@@ -105,8 +109,9 @@ are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the D
   `build/docker-<image>/functional-tests/test/tmp/`. `warnings` writes the build's output to `build/docker-ubuntu.22.04/warnings/build.log`
   and prints the counts of `contrib/devtools/warning-count.py` (see `ci/containers/README.md`).
 - The `build` mode does what the CI release jobs do: depends with Qt into `depends/<host>/` in the checkout (not into the
-  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol check of the programs
-  (`make -C src check-symbols`, see `doc/cross-compilation-with-depends-system.md`), and `make install` into `release-root/`. `build-low-difficulty` does the same with
+  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol and security checks of the
+  programs (`make -C src check-symbols` and `make -C src check-security`, see `doc/cross-compilation-with-depends-system.md`), and
+  `make install` into `release-root/`. `build-low-difficulty` does the same with
   `--enable-low-difficulty-for-development` and then runs all unit test suites of that build's `src/test/test_bitcoin` and the
   functional test scripts listed in `test/functional/regtest-excluded-scripts`, as the CI job `build-low-difficulty` does;
   their logs are in `build/docker-<image>/build-low-difficulty/unit-test-logs/` and `.../build-low-difficulty/test/tmp/`. Because both
@@ -147,7 +152,7 @@ are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the D
   too. `./dev.sh cov` always runs every script.
 - Options of `ci/containers/run.sh` (`--help`) go before the image, for example `./dev.sh container --no-cache unit-tests`,
   `--cpus 4` (a CPU limit for the container, as on a CI runner; in the Linux images the default `JOBS` follows it) or `--src <dir>` for another tree.
-- CI runs these images, built from `ci/containers/`, under tags that name the files they were built from:
+- CI runs the images of its jobs, built from `ci/containers/`, under tags that name the files they were built from:
   `ci/containers/image-tag.sh <image>` prints the tag (`ghcr.io/dev34253/yacoin-build:<image>-<hash>`). Images built on `master` are
   published under it, so `docker pull "$(ci/containers/image-tag.sh debian.13)"` gets the image CI uses for this checkout once
   `master` has it; `./dev.sh container` builds it locally instead.
@@ -163,10 +168,31 @@ are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the D
   `ci/containers/README.md` (Lint), with the allow file and how to lower the recorded Boost value.
 - Format: `ci/containers/check.sh --steps format` checks only the C and C++ lines a change adds or modifies, with clang-format 19.1.7 and
   the style of `.clang-format` at the repository root, from the merge base of `HEAD` and `origin/master` to the work tree (uncommitted
-  changes and untracked files count; `FORMAT_BASE` names another base). It runs in the `debian.13` image built from
-  `ci/containers/Dockerfile.debian.13`. The test image has no clang-format; the step unpacks Debian's `clang-format-19` package in it. It
-  needs Docker, curl, git and Python 3.10 or newer. In CI it runs in the `debian.13` test image of the `unit-tests` job. What it checks and
-  prints is in `ci/containers/README.md` (Format).
+  changes and untracked files count; `FORMAT_BASE` names another base). It runs the `clang-format-19` of the `debian.13` image built from
+  `ci/containers/Dockerfile.debian.13` and downloads nothing. It needs Docker, git and Python 3.10 or newer. In CI it runs in the
+  `debian.13` test image of the `unit-tests` job. What it checks and prints is in `ci/containers/README.md` (Format).
+
+### Code intelligence
+
+clangd gives editors and other LSP clients go to definition, find references and diagnostics. To get them with the compiler flags,
+system headers and depends headers of the Debian 13 image (on an x86_64 host with Docker):
+
+```sh
+./dev.sh container compdb               # compile_commands.json at the root of the tree (ignored by git); again after build changes
+ci/containers/clangd.sh --version       # clangd 19 of the image; the editor starts this script as its clangd
+```
+
+- `./dev.sh container compdb` configures as `unit-tests` does and builds under `bear`, which writes the compile commands of that
+  build, with the paths inside the container (`/src/...`); a `compile_commands.json` written by a tool on the host does not work with
+  `clangd.sh`. A failed run leaves the earlier file as it was, but from the start of a run until one succeeds the headers generated in
+  its build directory are missing for clangd. Like every container mode it runs `autogen.sh` in the tree: run no host build of the same
+  tree at the same time. Its ccache entries are its own (with `-g`, ccache keys an entry on the working directory).
+- `ci/containers/clangd.sh` builds this clone's `debian.13` image as `./dev.sh container` does (`--no-image-build` skips that) and
+  runs clangd in it on stdin and stdout, with the tree read-only at `/src` and its index in `.cache/clangd/` (ignored by git); other
+  arguments go to clangd. Set the editor's clangd command to the script's absolute path in the editor's own spelling of the tree, or add
+  `--host-path=<the tree as the editor names it>`: clangd answers with the editor's paths only when they match. The user's clangd
+  configuration (`~/.config/clangd/`) is not read; a `.clangd` file in the tree is. The first start indexes the tree in the background
+  for some minutes. Details: `ci/containers/README.md` (Code intelligence).
 
 ## Build variants
 
@@ -280,8 +306,9 @@ the same paths. To clear the cache, remove the directory; the next
   again. The host builds of
   `dev.sh` do not use `depends/<host>/`, `depends/built/`, `depends/sources/`,
   `depends/work/` or `.devbuild/ccache/` in the checkout. The release modes of
-  `./dev.sh container` (`build`, `build-low-difficulty`, `windows`, `macos`,
-  `macos build-arm64`) install their dependencies into `depends/<host>/`,
+  `./dev.sh container` (`build`, `build-low-difficulty`, `build-arm64`,
+  `windows`, `macos`, `macos build-arm64`) install their dependencies into
+  `depends/<host>/`,
   and all container modes use `depends/work/`; with `--no-cache` they also
   use `depends/sources/`, and the release modes `depends/built/`. Remove
   these only when no container build needs them.
@@ -289,8 +316,7 @@ the same paths. To clear the cache, remove the directory; the next
   (see [Building in the CI containers](#building-in-the-ci-containers)); the
   host builds do not use them.
 - `ci/containers/check.sh --steps lint` keeps the archives of its lint tools
-  in `lint/` of this cache and downloads them again when missing or changed;
-  `--steps format` keeps its `clang-format-19` package there in the same way.
+  in `lint/` of this cache and downloads them again when missing or changed.
 
 ### TDD loop
 

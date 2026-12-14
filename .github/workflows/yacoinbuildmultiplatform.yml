@@ -493,7 +493,7 @@ jobs:
           retention-days: 14
   build-low-difficulty:
     # The release build of build-ubuntu-2204 (depends, static libstdc++, the
-    # symbol check) with --enable-low-difficulty-for-development, which
+    # symbol and security checks) with --enable-low-difficulty-for-development, which
     # relaxes the mainnet proof-of-work limits for miner end-to-end tests:
     # the build-low-difficulty mode of the image, which then runs all unit
     # test suites of that build, so a test that only passes with the mainnet
@@ -622,7 +622,8 @@ jobs:
         # release-ccache-<image tag>-<commit>. A push to master saves each
         # entry whose key is missing, and prune-caches deletes the superseded
         # ones. The build jobs (build-ubuntu-2204, build-low-difficulty,
-        # build-windows, build-macos, build-macos-arm64) and the compiler
+        # build-windows, build-macos, build-macos-arm64,
+        # build-ubuntu-2204-arm64) and the compiler
         # jobs (unit-tests-gcc15, unit-tests-clang19) start without a cache
         # on a push to master, where their restores only look up the keys
         # (lookup-only), and on a tag push, where the restores are skipped;
@@ -1013,6 +1014,110 @@ jobs:
           path: build/macos-arm64/unit-test-logs
           if-no-files-found: error
           retention-days: 14
+  build-ubuntu-2204-arm64:
+    # The release build of yacoind and yacoin-cli for ARM64 Linux, without
+    # the GUI, on a GitHub-hosted arm64 runner, then all unit test suites of
+    # its test_bitcoin (build-arm64 mode of the ubuntu.22.04.arm64 image).
+    # Uploads yacoind and yacoin-cli, and the unit test logs when it fails.
+    # Publishes the ubuntu.22.04.arm64 image on master.
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write  # logs in to ghcr.io; publishes the image on master
+    timeout-minutes: 100
+    env:
+      IMAGE: ubuntu.22.04.arm64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - name: image
+        id: image
+        # Below the job timeout: building the image may retry its package
+        # downloads for up to 30 minutes.
+        timeout-minutes: 35
+        uses: ./.github/actions/yacoin-build-image
+        with:
+          image: ${{ env.IMAGE }}
+          registry-login: 'true'
+          # Only master publishes; branches and pull requests build what
+          # the registry lacks and keep it local.
+          publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: cache dir and keys
+        # Cache entries as in build-ubuntu-2204, of the kind release, keyed
+        # by this image's tag.
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          image_key=${IMAGE_TAG##*:}
+          echo "REL_CACHE=$RUNNER_TEMP/yacoin-cache" >> "$GITHUB_ENV"
+          echo "KEY_DEPENDS=release-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE_PREFIX=release-ccache-$image_key-" >> "$GITHUB_ENV"
+          echo "KEY_CCACHE=release-ccache-$image_key-$GITHUB_SHA" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: depends
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: |
+            ${{ env.REL_CACHE }}/${{ env.IMAGE }}/depends-built
+            ${{ env.REL_CACHE }}/depends-sources
+          key: ${{ env.KEY_DEPENDS }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        id: ccache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          path: ${{ env.REL_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ env.KEY_CCACHE }}
+          restore-keys: ${{ env.KEY_CCACHE_PREFIX }}
+          lookup-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: build and run the unit tests
+        # Below the job timeout, so a hang fails this step and the logs are
+        # still uploaded. Builds with the depends packages and the ccache
+        # restored above (the entrypoint keeps both in
+        # /cache/ubuntu.22.04.arm64); on a push to master and on a tag push
+        # the cache starts empty.
+        timeout-minutes: 50
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          mkdir -p "$REL_CACHE"
+          docker run --rm --init --name linux-arm64-build -v "$GITHUB_WORKSPACE":/src -v "$REL_CACHE":/cache \
+            -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=250M \
+            -e BUILDVERSION="$GITHUB_RUN_NUMBER" "$IMAGE_TAG" build-arm64
+      - name: stop the container and make the cache readable for saving and the test logs for uploading
+        if: always()
+        run: |
+          # A step timeout may kill docker run without stopping the container.
+          docker rm -f linux-arm64-build 2>/dev/null || true
+          if [ -d "$REL_CACHE" ]; then sudo chown -R "$(id -u):$(id -g)" "$REL_CACHE"; fi
+          if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.depends.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ${{ env.REL_CACHE }}/${{ env.IMAGE }}/depends-built
+            ${{ env.REL_CACHE }}/depends-sources
+          key: ${{ steps.depends.outputs.cache-primary-key }}
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
+        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.ccache.outputs.cache-hit != 'true' }}
+        with:
+          path: ${{ env.REL_CACHE }}/${{ env.IMAGE }}/ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: failure()
+        with:
+          name: unit-test-logs-ubuntu-22.04-arm64-${{ github.run_attempt }}
+          path: build/docker-ubuntu.22.04.arm64/build-arm64/unit-test-logs/
+          retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: yacoind-ubuntu-22.04-arm64
+          path: ${{ github.workspace }}/release-root/bin/yacoind
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: yacoin-cli-ubuntu-22.04-arm64
+          path: ${{ github.workspace }}/release-root/bin/yacoin-cli
+          if-no-files-found: error
   warnings:
     # Builds the default targets with -O1 -g and configure's warning flags
     # and counts the warnings per class against
@@ -1507,8 +1612,10 @@ jobs:
     # shards (lcov 2.6 of the Debian 13 image,
     # with configure's LCOV_OPTS and the Makefile's GENHTML_OPTS), writes the
     # combined HTML report, and checks the files of
-    # contrib/devtools/coverage-targets.json with coverage-check.py (after its
-    # own tests). The table goes to the job summary; the job fails when the
+    # contrib/devtools/coverage-targets.json with coverage-check.py (after the
+    # tests of contrib/devtools/test/, in which the ELF cases of the security
+    # check's tests fail without their tools: SECURITY_CHECK_TESTS_REQUIRE=ELF).
+    # The table goes to the job summary; the job fails when the
     # check fails. Downloads the artifacts named in the coverage jobs'
     # outputs, which after a rerun are those of the attempt each job last ran
     # in, per job: a rerun of one shard is merged with the other shard's
@@ -1564,7 +1671,7 @@ jobs:
           status=0
           docker run --rm --init --name coverage-report -v "$GITHUB_WORKSPACE":/src -w /src --entrypoint bash "$IMAGE_TAG" -c '
             set -euo pipefail
-            python3 -I -B -m unittest discover -s contrib/devtools/test
+            SECURITY_CHECK_TESTS_REQUIRE=ELF python3 -I -B -m unittest discover -s contrib/devtools/test
             # LCOV_OPTS of configure.ac and GENHTML_OPTS of Makefile.am; keep them in step.
             lcov_opts=(--config-file /src/contrib/devtools/coverage-lcovrc)
             lcov "${lcov_opts[@]}" -q -a coverage/unit/test_bitcoin_coverage.info \
@@ -1599,7 +1706,7 @@ jobs:
     # newest (the highest cache id) per kind, image, type (depends or ccache)
     # and cache version and deletes the others. A group with more than one
     # cache version gets a warning. Builds nothing.
-    needs: [functional-tests, unit-tests, build-low-difficulty, build-ubuntu-2204, build-windows, build-macos, build-macos-arm64, warnings, unit-tests-gcc15, unit-tests-clang19]
+    needs: [functional-tests, unit-tests, build-low-difficulty, build-ubuntu-2204, build-windows, build-macos, build-macos-arm64, build-ubuntu-2204-arm64, warnings, unit-tests-gcc15, unit-tests-clang19]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     permissions:
@@ -1649,6 +1756,7 @@ jobs:
       - build-macos
       - build-macos-arm64
       - unit-tests-macos-arm64
+      - build-ubuntu-2204-arm64
       - warnings
       - unit-tests-gcc15
       - unit-tests-clang19

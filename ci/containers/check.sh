@@ -4,7 +4,9 @@
 # Usage: ci/containers/check.sh [--steps LIST] [image...]
 #
 # Steps (default: lint,format,tag,static,depends,openssl,devsh,build,smoke,ccache;
-# all images by default):
+# all images by default; elsewhere than on an arm64 Docker, build, smoke,
+# ccache and cache leave an image named *.arm64 out with a SKIP line, and
+# ccache and cache leave the arm64 image out on an arm64 Docker too):
 #   lint    bash -n and shellcheck --severity=warning on the scripts of
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
 #           and coverage-capture.sh, ci/depends-sources.sh, the image
@@ -22,22 +24,25 @@
 #           ruff on the Python files of test/functional/ and contrib/ (first
 #           on planted files), less contrib/devtools/lint-allow.txt
 #   format  the C and C++ lines a change adds or modifies, against
-#           .clang-format, with clang-format 19.1.7 of Debian's clang-format-19
-#           package in the debian.13 image built from
-#           ci/containers/Dockerfile.debian.13 (FORMAT_IMAGE names another
-#           existing image); the change is the diff from the merge base of
-#           HEAD and origin/master (FORMAT_BASE names another commit) to the
-#           work tree, untracked files included; fails when clang-format
-#           would change an added or modified line, or the indentation or
-#           empty lines in front of it, and prints the rest as a note
-#           (ci/containers/README.md, "Format"); first the tests of
+#           .clang-format, with the clang-format-19 (19.1.7) of the debian.13
+#           image built from ci/containers/Dockerfile.debian.13 (FORMAT_IMAGE
+#           names another existing image; it stops when the image has no
+#           clang-format-19, first planted with FORMAT_TOOL, a test hook that
+#           names another program); the change is the diff from the merge
+#           base of HEAD and origin/master (FORMAT_BASE names another commit)
+#           to the work tree, untracked files included; fails when
+#           clang-format would change an added or modified line, or the
+#           indentation or empty lines in front of it, and prints the rest as
+#           a note (ci/containers/README.md, "Format"); first the tests of
 #           contrib/devtools/format-changed-lines.py and planted cases, each
 #           with its expected result
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
 #           workflow's use of them, its jobs and caches, all-jobs-passed.sh
 #           (needs jq) and macos-arm64-tests.sh (on fake programs)
 #   static  every Dockerfile pins its base image by digest and sets
-#           YACOIN_BUILD_IMAGE to its own name
+#           YACOIN_BUILD_IMAGE to its own name; each of SNAPSHOT_IMAGES has a
+#           Dockerfile naming one snapshot (first on a planted copy of the
+#           arm64 image's Dockerfile with a line naming a second date)
 #   depends depends' prefix stamp, with the host's make, curl, tar and
 #           sha256sum (no Docker), on a copy of depends/ that builds only two
 #           small test recipes (their sources from file:// URLs): the first
@@ -66,8 +71,15 @@
 #           container passing the mode to run.sh with the image of the mode
 #           (ubuntu.22.04 for build, build-low-difficulty, warnings and no
 #           mode, ubuntu.26.04 for unit-tests-gcc15, debian.13 for the
-#           others; options before the mode change nothing, an image given
-#           wins), and run.sh adding the
+#           others, compdb among them; ubuntu.22.04.arm64 for build-arm64, its
+#           default and only mode, run on an arm64 Docker and refused before
+#           any docker build or run on another, as by build_image and by
+#           parity.sh, also for a list with another image first; check.sh with
+#           that image alone skipping it without docker build or run);
+#           options before the mode change
+#           nothing, an image given wins, a first argument that is neither a
+#           mode nor an image refused before any docker command), and run.sh
+#           adding the
 #           seccomp option for unit-tests-tsan only and CCACHE_DISABLE=1 for
 #           the sanitizer modes (unit-tests-asan, unit-tests-tsan,
 #           fuzz-corpus, functional-tests-asan) only and passing SANITIZE
@@ -103,13 +115,31 @@
 #           the cache lock (depends phases one after the other; released at
 #           the image's line after its depends build, which each entrypoint
 #           prints once, or held to the end without it), and docker run's
-#           output and exit status passed on
+#           output and exit status passed on; ci/containers/clangd.sh on a
+#           copy (stub docker): the image build's output on stderr and the
+#           container's alone on stdout, its docker run (stdin attached
+#           without a TTY, removed, named, no network, the caller's user, the
+#           tree read-only at /src with .cache/clangd writable, clangd-19
+#           with the path mapping and the database directory, then the
+#           caller's arguments), its lines about a missing database or one
+#           naming paths outside /src, --no-image-build, and the host path
+#           of the mapping: the path the script was called by (an absolute
+#           one as spelled, a relative one against the working directory,
+#           whatever PWD and the working directory are otherwise),
+#           --host-path (normalised; refused for another directory), and
+#           one holding "," or "=" refused
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
 #   smoke   tools present (ccache as /usr/bin/ccache with the system config
-#           /etc/ccache.conf; file and llvm-lipo in the macOS image, each
-#           checked on its own, first with a name that is no tool),
-#           unknown modes and arguments rejected, the macOS image's modes on
+#           /etc/ccache.conf; bear, clangd-19 and clang-format-19 in the
+#           Debian 13 image and file, llvm-lipo, llvm-otool, clang, ld64.lld
+#           and python3 in the macOS image, each checked on its own, first
+#           with a name that is no tool),
+#           unknown modes and arguments rejected, the Windows image's build
+#           on a stub tree running make, the PE cases of the security
+#           check's tests (SECURITY_CHECK_TESTS_REQUIRE=PE), "make -C src
+#           check-security" and make install in that order and stopping
+#           when the tests or the check fail, the macOS image's modes on
 #           a stub tree (it downloads the SDK file, so this step needs the
 #           network for the macOS image) whose programs are linked with the
 #           link flags the tree's depends/ gives each host: an unknown mode
@@ -119,7 +149,12 @@
 #           printing the file type, architectures and version load command
 #           of yacoind, yacoin-cli and test_bitcoin and nothing for
 #           yacoin-qt, and after them exactly "<program>: Signature=adhoc"
-#           for each of the three, the build mode (no argument) the same for
+#           for each of the three, running make, the Mach-O cases of the
+#           security check's tests (SECURITY_CHECK_TESTS_REQUIRE=MACHO,
+#           MACOS_SDK the unpacked SDK), "make -C src check-security
+#           OTOOL=llvm-otool" and make install in that order and stopping
+#           when the tests or the check fail, the build mode (no argument)
+#           the same for
 #           x86_64-apple-darwin15 with yacoin-qt and without NO_QT and
 #           --without-gui, and no ad-hoc signature section (then an
 #           unchanged copy of entrypoint.macos.sh run in the image in place
@@ -127,15 +162,18 @@
 #           every check, and planted copies of the entrypoint and of
 #           darwin.mk and one byte of yacoin-cli changed after the link,
 #           each failing its named check), the Windows, macOS
-#           Debian 13 and Ubuntu 26.04 images' apt sources (at least one deb or deb-src
+#           Debian 13, Ubuntu 26.04 and Ubuntu 22.04 arm64 images' apt sources (at least one deb or deb-src
 #           line, each naming the Ubuntu or Debian snapshot of its
-#           Dockerfile, no other line and no .sources file), the modes
-#           that run tests stop early on a tree without the scripts,
-#           targets and files they need, the Linux release build modes
+#           Dockerfile, no other line and no .sources file; first on an
+#           image built from it with a line naming another date), the arm64
+#           image's own set (file present, every mode but build-arm64
+#           refused, build-arm64 stopping without run-unit-suites.sh), the modes
+#           that run tests and compdb stop early on a tree without the
+#           scripts, targets and files they need, the Linux release build modes
 #           (build, build-low-difficulty; 22.04 image, refused by the Debian
-#           13 image; they run "make -C src check-symbols"
-#           after make and before make install and fail
-#           when it fails), the sanitizer modes
+#           13 image; they run "make -C src check-symbols" and "make -C
+#           src check-security" after make and before make install and fail
+#           when one fails), the sanitizer modes
 #           (unit-tests-asan, unit-tests-tsan, functional-tests-asan) and the
 #           coverage modes (cov-unit, cov-functional; the Debian 13 and Ubuntu
 #           22.04 images) configure
@@ -203,12 +241,23 @@
 #           no yacoind, yacoin-cli or test_bitcoin or printed no warning, and
 #           stops before the build on a malformed values file; depends gets
 #           exactly its arguments (make's -j and every command-line
-#           variable) in unit-tests (Debian 13 image; with /cache and
-#           without) and build (22.04 image; with /cache); the compiler
-#           modes, unit-tests-gcc15 (the only mode of the Ubuntu 26.04 image,
+#           variable) in unit-tests and compdb (Debian 13 image; with
+#           /cache and without) and build (22.04 image; with /cache); with a
+#           uname that names the machine, unit-tests' depends HOST and prefix
+#           variable are x86_64's on x86_64 and aarch64's on aarch64, and it
+#           stops on another machine; build-arm64 (in the 22.04 image as the
+#           arm64 image, on aarch64) configures with the release options and
+#           --without-gui, gives depends HOST=aarch64-linux-gnu and NO_QT=1,
+#           runs make, the checks and make install, prints the file type of
+#           yacoind and yacoin-cli (ELF headers) and stops unless both are
+#           arm64 programs, then runs every suite with JOBS, and fails when a
+#           check or suite fails or test_bitcoin is missing; it is refused in
+#           another image or on another machine; the
+#           compiler modes, unit-tests-gcc15 (the only mode of the Ubuntu 26.04 image,
 #           which refuses every other mode; refused by the other images)
 #           and unit-tests-clang19 (Debian 13 image, refused by the others;
-#           it stops for a host other than x86_64-pc-linux-gnu), exit 0,
+#           it stops for a host other than x86_64-pc-linux-gnu, on an aarch64
+#           machine), exit 0,
 #           configure with the release build's options and the tests, give
 #           depends exactly their arguments (their prefix, salts, cache
 #           dir, compilers; NO_QT=1 for unit-tests-clang19 only; with /cache
@@ -221,7 +270,16 @@
 #           without run-unit-suites.sh; for both of them and for the
 #           depends arguments, an unchanged copy of entrypoint.sh run in
 #           place of the image's passes every check and planted copies, one
-#           change each, fail their named check
+#           change each, fail their named check; compdb (Debian 13 image,
+#           refused by the others) configures with the flags of unit-tests,
+#           writes the compile commands of its make, and not those of
+#           depends or configure, to /src/compile_commands.json and prints
+#           their number, takes the compile from ccache when run again on
+#           its cache, fails with make's status when make fails and stops
+#           when make compiled nothing, leaving the earlier file as it was;
+#           ci/containers/clangd.sh with the Debian 13 image prints clangd
+#           19's version and ends at the end of its input, leaving no
+#           container
 #   ccache  the entrypoint creates the ccache config before anything runs
 #           ccache, with an empty /cache and with none (the Debian 13 image in
 #           its unit-tests mode, the Ubuntu 26.04 image in unit-tests-gcc15,
@@ -276,6 +334,22 @@ is_cross() { [[ "$1" == windows || "$1" == macos ]]; }
 # the release build modes and warnings, ubuntu.26.04 unit-tests-gcc15 only).
 TEST_IMAGE=debian.13
 GCC15_IMAGE=ubuntu.26.04
+# The image of build-arm64, its only mode; it builds and runs only on an arm64
+# Docker.
+ARM64_IMAGE=ubuntu.22.04.arm64
+# The images whose apt packages come from a snapshot.
+SNAPSHOT_IMAGES=(windows macos debian.13 "$GCC15_IMAGE" "$ARM64_IMAGE")
+
+# runs_here <step> <image>: true unless the image's name ends in .arm64 and
+# this Docker's server is not arm64; then prints a SKIP line for the step.
+runs_here() {
+    local arch
+    [[ "$2" == *.arm64 ]] || return 0
+    arch=$(docker version -f '{{.Server.Arch}}' 2>/dev/null) || arch=""
+    [[ "$arch" != arm64 ]] || return 0
+    echo "SKIP  $1: $2: it builds and runs only on an arm64 Docker (this one is ${arch:-unknown})"
+    return 1
+}
 
 work="${CHECK_WORKDIR:-$(mktemp -d "${TMPDIR:-/tmp}/yacoin-check.XXXXXX")}"
 mkdir -p "$work"; work="$(cd "$work" && pwd -P)"
@@ -302,8 +376,9 @@ LINT_TREE=(python3 -I -B "$ROOT/contrib/devtools/lint-tree.py")
 LINT_RUFF=(ruff check --no-cache --config contrib/devtools/lint-ruff.toml --output-format concise -q)
 # The scripts the lint step checks, relative to the repository root.
 LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci/containers/entrypoint.macos.sh
-              ci/containers/run.sh ci/containers/parity.sh ci/containers/check.sh ci/containers/image-tag.sh
-              ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh ci/containers/macos-arm64-tests.sh
+              ci/containers/run.sh ci/containers/clangd.sh ci/containers/parity.sh ci/containers/check.sh
+              ci/containers/image-tag.sh ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh
+              ci/containers/macos-arm64-tests.sh
               dev.sh contrib/devtools/run-unit-suites.sh
               .github/actions/yacoin-build-image/registry-state.sh ci/depends-sources.sh
               contrib/devtools/coverage-capture.sh)
@@ -728,17 +803,9 @@ lint_uses() {
     fi
 }
 
-# The format step's tool: Debian's clang-format-19 package, checked against
-# this SHA-256 before use. The test image has no clang-format; the step
-# unpacks the package in it. 1:19.1.7-3+b1 is the version of the clang 19
-# packages (clang-19, llvm-19) that the test image's Dockerfile installs from
-# the same snapshot (20261201T000000Z); the package needs the image's
-# libllvm19 of exactly that version.
-FORMAT_DEB=clang-format-19_19.1.7-3+b1_amd64.deb
-FORMAT_DEB_SHA256=25c849491d8cddc1d65e6f5f67d188a4406c5cdb8c78c490bef08c9477a4e150
-FORMAT_DEB_URLS=(https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/l/llvm-toolchain-19/clang-format-19_19.1.7-3%2Bb1_amd64.deb
-                 https://deb.debian.org/debian/pool/main/l/llvm-toolchain-19/clang-format-19_19.1.7-3%2Bb1_amd64.deb)
-FORMAT_LLVM_VERSION=1:19.1.7-3+b1
+# The format step's tool: the test image's clang-format-19 (FORMAT_TOOL, a
+# test hook, names another program), with its clang-format-diff-19.
+FORMAT_TOOL="${FORMAT_TOOL:-clang-format-19}"
 # The files the format step checks: C and C++ files outside the vendored code.
 FORMAT_PATHSPEC=('*.h' '*.hpp' '*.c' '*.cc' '*.cpp' ':(exclude)src/leveldb/' ':(exclude)src/secp256k1/'
                  ':(exclude)src/univalue/' ':(exclude)src/crypto/ctaes/' ':(exclude)src/scrypt-jane/' ':(exclude)src/tinyformat.h')
@@ -748,35 +815,6 @@ FORMAT_PATHSPEC=('*.h' '*.hpp' '*.c' '*.cc' '*.cpp' ':(exclude)src/leveldb/' ':(
 FORMAT_DIFF=(-c core.quotePath=false --no-optional-locks diff -U0 --inter-hunk-context=0 -M --diff-algorithm=myers
              --indent-heuristic --no-textconv --no-color --no-ext-diff --no-relative --src-prefix=a/ --dst-prefix=b/)
 FORMAT_HELPER=contrib/devtools/format-changed-lines.py
-
-# format_fetch <dir> <cache> <url>...: copies the package from <cache> into
-# <dir>, downloaded into <cache> first from the first URL that gives it with
-# its pinned SHA-256 (two tries of at most 40 s each per URL; a download with
-# another hash is removed). Prints a line for each URL that fails, and fails
-# when <cache> then has no such file.
-format_fetch() {
-    local dir="$1" cache="$2" url tmp out
-    shift 2
-    mkdir -p "$dir" "$cache"
-    if ! archive_ok "$cache/$FORMAT_DEB" "$FORMAT_DEB_SHA256" > /dev/null; then
-        for url in "$@"; do
-            tmp=$(mktemp "$cache/.$FORMAT_DEB.XXXXXX")
-            if ! curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 40 --retry 1 \
-                    -o "$tmp" "$url" 2> /dev/null; then
-                rm -f "$tmp"; echo "cannot download $url"; continue
-            fi
-            if ! out=$(archive_ok "$tmp" "$FORMAT_DEB_SHA256"); then
-                rm -f "$tmp"; echo "$url: ${out#"$tmp: "}; not kept"; continue
-            fi
-            mv -f "$tmp" "$cache/$FORMAT_DEB"; break
-        done
-    fi
-    if ! archive_ok "$cache/$FORMAT_DEB" "$FORMAT_DEB_SHA256" > /dev/null; then
-        echo "no $FORMAT_DEB with its pinned SHA-256 in $cache (put it there, or let the step download it)"
-        return 1
-    fi
-    cp "$cache/$FORMAT_DEB" "$dir/$FORMAT_DEB"
-}
 
 # format_image: the image the format step runs in: FORMAT_IMAGE, which must
 # exist (it is not pulled or built), or else the debian.13 image built from
@@ -795,27 +833,18 @@ format_image() {
 }
 
 
-# format_tools <package dir> <tree> <input dir> <command> [arg...]: runs the
-# command in the step's image (format_img) without network, with the
-# package's programs (clang-format-19, clang-format-diff-19) on PATH,
-# contrib/devtools/ at /tools, <tree> as the working directory /w and
-# <input dir> at /in, all read-only; the command reads /in/diff on stdin
-# when it exists. The package is checked against its pinned SHA-256 first
-# and the image's libllvm19 against the version the package needs; when
-# either differs, nothing runs and it returns 2.
+# format_tools <tree> <input dir> <command> [arg...]: runs the command in
+# the step's image (format_img) without network, with contrib/devtools/ at
+# /tools, <tree> as the working directory /w and <input dir> at /in, all
+# read-only; the command reads /in/diff on stdin when it exists.
 format_tools() {
-    local debs="$1" tree="$2" input="$3"
-    shift 3
-    archive_ok "$debs/$FORMAT_DEB" "$FORMAT_DEB_SHA256" || return 2
+    local tree="$1" input="$2"
+    shift 2
     # shellcheck disable=SC2016 # expanded inside the container
-    docker run --rm --network none --platform linux/amd64 -v "$debs:/pkg:ro" -v "$ROOT/contrib/devtools:/tools:ro" \
+    docker run --rm --network none --platform linux/amd64 -v "$ROOT/contrib/devtools:/tools:ro" \
         -v "$input:/in:ro" -v "$tree:/w:ro" -w /w --entrypoint bash "${format_img:-}" \
-        -c 'v=$(dpkg-query -W -f "\${Version}" libllvm19 2> /dev/null) || v=none
-            [ "$v" = "$2" ] || { echo "the image has libllvm19 $v, the package needs $2" >&2; exit 2; }
-            mkdir /tmp/cf && dpkg-deb -x "/pkg/$1" /tmp/cf && PATH="/tmp/cf/usr/bin:$PATH" && shift 2 || exit 2
-            if [ -f /in/diff ]; then exec "$@" < /in/diff; fi
-            exec "$@"' \
-        _ "$FORMAT_DEB" "$FORMAT_LLVM_VERSION" "$@"
+        -c 'if [ -f /in/diff ]; then exec "$@" < /in/diff; fi
+            exec "$@"' _ "$@"
 }
 
 # format_diff <tree> <base> <out>: the diff of the checked files from <base>
@@ -833,13 +862,13 @@ format_diff() {
     done < "$out.untracked"
 }
 
-# format_check <package dir> <tree> [base]: the format check of the lines the
+# format_check <tree> [base]: the format check of the lines the
 # work tree of <tree> adds or modifies from <base> (default: the merge base
 # of HEAD and origin/master). Prints the range, what it found and a last
 # line "PASS  format: ..." or "FAIL  format: ..."; returns 0 (pass), 1 (a
 # line to format) or 2 (an error).
 format_check() {
-    local debs="$1" tree="$2" base="${3:-}" dir="$work/format-run" range head files out note st n
+    local tree="$1" base="${2:-}" dir="$work/format-run" range head files out note st n
     rm -rf "$dir"; mkdir -p "$dir"
     if [[ -z "$base" ]]; then
         if ! base=$(git -C "$tree" merge-base HEAD refs/remotes/origin/master 2> /dev/null); then
@@ -869,7 +898,7 @@ format_check() {
         echo "PASS  format: $range: no added or modified C++ lines"
         return 0
     fi
-    out=$(format_tools "$debs" "$tree" "$dir" python3 -I -B "/tools/${FORMAT_HELPER##*/}" -binary clang-format-19 \
+    out=$(format_tools "$tree" "$dir" python3 -I -B "/tools/${FORMAT_HELPER##*/}" -binary "$FORMAT_TOOL" \
             -style-file /w/.clang-format -note-heading "NOTE  format: $range: not required:" 2>&1) && st=0 || st=$?
     if (( st == 1 )); then
         # The "<file>:<line>: <text>" lines (the diffs' lines start with
@@ -881,7 +910,8 @@ format_check() {
         echo "$out"; echo "FAIL  format: $range: ${FORMAT_HELPER##*/} exits with status $st"
         return 2
     fi
-    note=$(format_tools "$debs" "$tree" "$dir" clang-format-diff-19 -p1 -style file:/w/.clang-format 2>&1) && st=0 || st=$?
+    note=$(format_tools "$tree" "$dir" clang-format-diff-19 -binary "$FORMAT_TOOL" -p1 -style file:/w/.clang-format 2>&1) &&
+        st=0 || st=$?
     if (( st == 1 )) && [[ "$note" == "--- "* ]]; then
         echo "NOTE  format: $range: not required: the expected formatting of other lines clang-format formats with them," \
             "and the expected order of #include lines and using declarations:"
@@ -893,14 +923,15 @@ format_check() {
     echo "PASS  format: $range: the added or modified C++ lines of $(wc -l <<< "$files") file(s) are formatted"
 }
 
-# format_style_check <package dir> <tree>: the version of clang-format and
-# whether it reads <tree>'s .clang-format; prints a line and fails on an
-# error. format_style_files <tree>: prints each tracked .clang-format other
-# than the root one and each .clang-format-ignore.
+# format_style_check <tree>: the version of clang-format and whether it
+# reads <tree>'s .clang-format; prints a line and fails on an error.
+# format_style_files <tree>: prints each tracked .clang-format other than the
+# root one and each .clang-format-ignore.
 format_style_check() {
     local out
-    out=$(format_tools "$1" "$2" "$work/format-empty" bash -c \
-        'clang-format-19 --version && clang-format-19 -style=file:/w/.clang-format --dump-config > /dev/null' 2>&1) || {
+    # shellcheck disable=SC2016 # expanded inside the container
+    out=$(format_tools "$1" "$work/format-empty" bash -c \
+        '"$0" --version && "$0" -style=file:/w/.clang-format --dump-config > /dev/null' "$FORMAT_TOOL" 2>&1) || {
         echo "$out"; return 1; }
     [[ "$out" == *"clang-format version 19.1.7 "* ]] || { echo "$out (want 19.1.7)"; return 1; }
     echo "${out%%$'\n'*}"
@@ -958,7 +989,7 @@ format_case() {
     shift 4
     [[ -z "${plant_base:-}" ]] || base=$(git -C "$r" rev-parse "$plant_base")
     before=$(git -C "$r" ls-files -s; git -C "$r" status --porcelain)
-    out=$(format_check "$work/format-deb" "$r" "$base" 2>&1) && st=0 || st=$?
+    out=$(format_check "$r" "$base" 2>&1) && st=0 || st=$?
     after=$(git -C "$r" ls-files -s; git -C "$r" status --porcelain)
     if [[ "$st" != "$want" ]]; then
         why="status $st, want $want"
@@ -977,45 +1008,6 @@ format_case() {
     fi
 }
 
-# format_archive_plant: a package of that name with another SHA-256 is
-# refused with a message naming it, before any docker command (a stub docker
-# logs each call).
-format_archive_plant() {
-    local dir="$work/format-plant/archive" log="$work/format-plant/docker.log" out st
-    rm -rf "$dir"; mkdir -p "$dir/bin"; : > "$log"
-    echo "not the package" > "$dir/$FORMAT_DEB"
-    printf '#!/bin/sh\necho "$*" >> "%s"\n' "$log" > "$dir/bin/docker"; chmod +x "$dir/bin/docker"
-    out=$(PATH="$dir/bin:$PATH" format_tools "$dir" "$dir" "$dir" true 2>&1) && st=0 || st=$?
-    if [[ "$st" == 2 && "$out" == "$dir/$FORMAT_DEB: SHA-256 "*", want $FORMAT_DEB_SHA256" && ! -s "$log" ]]; then
-        pass "format: a planted $FORMAT_DEB with another SHA-256 is refused before any docker command: ${out#"$dir/"}"
-    else
-        fail "format: a planted $FORMAT_DEB gives status $st, '$out', docker calls: '$(cat "$log")'"
-    fi
-}
-
-# format_fetch_plant: without the package in the cache and with URLs that
-# fail at once (no network), the download fails naming each URL.
-format_fetch_plant() {
-    local dir="$work/format-plant/fetch" out st
-    rm -rf "$dir"
-    out=$(format_fetch "$dir/out" "$dir/cache" https://127.0.0.1:9/one.deb https://127.0.0.1:9/two.deb 2>&1) && st=0 || st=$?
-    if [[ "$st" == 1 && "$out" == "cannot download https://127.0.0.1:9/one.deb"$'\n'"cannot download https://127.0.0.1:9/two.deb"$'\n'"no $FORMAT_DEB "* ]]; then
-        pass "format: a package that cannot be downloaded fails naming each URL: ${out//$'\n'/ | }"
-    else
-        fail "format: the download plant gives status $st, '${out//$'\n'/ | }'"
-    fi
-}
-
-# format_prerequisite_plant: an image whose libllvm19 is not the version the
-# package needs is refused before the package runs.
-format_prerequisite_plant() {
-    local out st
-    out=$(FORMAT_LLVM_VERSION=1:0 format_tools "$work/format-deb" "$work/format-empty" "$work/format-empty" true 2>&1) && st=0 || st=$?
-    [[ "$st" == 2 && "$out" == "the image has libllvm19 $FORMAT_LLVM_VERSION, the package needs 1:0" ]] &&
-        pass "format: an image with another libllvm19 is refused: $out" ||
-        fail "format: the libllvm19 plant gives status $st, '$out'"
-}
-
 # format_style_plants: a .clang-format with an unknown key fails the style
 # check; a tracked .clang-format below the root and a .clang-format-ignore
 # are listed.
@@ -1023,7 +1015,7 @@ format_style_plants() {
     local dir="$work/format-plant/style" out st
     rm -rf "$dir"; mkdir -p "$dir/src"
     printf 'Language: Cpp\nNoSuchKey: 1\n' > "$dir/.clang-format"
-    out=$(format_style_check "$work/format-deb" "$dir" 2>&1) && st=0 || st=$?
+    out=$(format_style_check "$dir" 2>&1) && st=0 || st=$?
     [[ "$st" == 1 && "$out" == *"unknown key 'NoSuchKey'"* ]] &&
         pass "format: a .clang-format with an unknown key fails: $(grep -m 1 'unknown key' <<< "$out")" ||
         fail "format: a .clang-format with an unknown key gives status $st, '${out//$'\n'/ | }'"
@@ -1036,9 +1028,6 @@ format_style_plants() {
 }
 
 format_plants() {
-    format_archive_plant
-    format_fetch_plant
-    format_prerequisite_plant
     format_style_plants
     local inc="put i.cpp '#include <b.h>' '#include <c.h>' '' 'int e = 1;'"
     local body2="put f.cpp 'int f()' '{' '  int a = 1;' '  return a;' '}'"
@@ -1150,8 +1139,27 @@ format_plants() {
         '*set FORMAT_BASE'
 }
 
+# format_stop_plants: the step stops after its image line when the image's
+# clang-format cannot run (FORMAT_TOOL=nosuchtool) or prints no 19.1.7
+# version line (FORMAT_TOOL=true): the step, run in a subshell with a work
+# directory of its own, prints the image line and one FAIL line naming the
+# program, and nothing else.
+format_stop_plants() {
+    local tool out
+    for tool in nosuchtool true; do
+        out=$(work="$work/format-stop-$tool"; rm -rf "$work"; mkdir -p "$work"; failures=()
+              FORMAT_TOOL="$tool" FORMAT_STOP_PLANT=1 step_format 2>&1) || true
+        if [[ "$out" == "PASS  format: image "*$'\n'"FAIL  format: stops: $tool "* && "${out#*$'\n'}" != *$'\n'* ]]; then
+            pass "format: the step stops when the image's $tool is not clang-format 19.1.7: ${out#*$'\n'}"
+        else
+            out=$(head -n 3 <<< "$out")
+            fail "format: the step with FORMAT_TOOL=$tool prints (first lines): ${out//$'\n'/ | }"
+        fi
+    done
+}
+
 step_format() {
-    local debs="$work/format-deb" out st f before after
+    local out st f before after
     rm -rf "$work/format-plant" "$work/format-empty"; mkdir -p "$work/format-plant" "$work/format-empty"
     if ! docker info > /dev/null 2>&1; then
         fail "format: docker info fails; clang-format runs in a container"
@@ -1162,11 +1170,13 @@ step_format() {
         return
     fi
     pass "format: image $format_img"
-    if ! out=$(format_fetch "$debs" "$(lint_cache_dir)" "${FORMAT_DEB_URLS[@]}"); then
-        while IFS= read -r f; do fail "format: $f"; done <<< "$out"
+    [[ -n "${FORMAT_STOP_PLANT:-}" ]] || format_stop_plants
+    # Without the image's clang-format 19.1.7 every later check would fail.
+    if ! out=$(format_style_check "$ROOT" 2>&1); then
+        fail "format: stops: $FORMAT_TOOL in the image is not clang-format 19.1.7 or cannot read .clang-format: ${out//$'\n'/ | }"
         return
     fi
-    pass "format: $FORMAT_DEB has its pinned SHA-256"
+    pass "format: $out reads .clang-format"
     st=0
     out=$(cd "$ROOT" && python3 -I -B -m unittest discover -s contrib/devtools/test -p test_format_changed_lines.py 2>&1) || st=$?
     [[ "$st" == 0 ]] && pass "format: the tests of ${FORMAT_HELPER##*/}: $(grep '^Ran ' <<< "$out")" ||
@@ -1178,10 +1188,8 @@ step_format() {
     else
         while IFS= read -r f; do fail "format: $f: only the root .clang-format applies"; done <<< "$out"
     fi
-    out=$(format_style_check "$debs" "$ROOT" 2>&1) && pass "format: $out reads .clang-format" ||
-        { echo "$out"; fail "format: clang-format cannot read .clang-format"; }
     before=$(git -C "$ROOT" ls-files -s; git -C "$ROOT" status --porcelain)
-    out=$(format_check "$debs" "$ROOT" "${FORMAT_BASE:-}" 2>&1) && st=0 || st=$?
+    out=$(format_check "$ROOT" "${FORMAT_BASE:-}" 2>&1) && st=0 || st=$?
     after=$(git -C "$ROOT" ls-files -s; git -C "$ROOT" status --porcelain)
     [[ "$out" != *$'\n'* ]] || printf '%s\n' "${out%$'\n'*}"
     f=${out##*$'\n'}
@@ -1209,6 +1217,41 @@ step_static() {
         [[ "$env" == "$image" ]] && pass "static: $image: YACOIN_BUILD_IMAGE=$env" ||
             fail "static: $image: YACOIN_BUILD_IMAGE is '$env'"
     done
+    # The images whose apt packages come from a snapshot: each has a
+    # Dockerfile, and it names one snapshot (first on a planted copy of the
+    # arm64 image's Dockerfile with a line naming a second date).
+    local copy="$work/static-plant/Dockerfile.$ARM64_IMAGE" out
+    mkdir -p "${copy%/*}"
+    { cat "$HERE/Dockerfile.$ARM64_IMAGE" 2>/dev/null || true
+      echo 'RUN echo "deb https://snapshot.ubuntu.com/ubuntu/20260101T000000Z jammy main" >> /etc/apt/sources.list'; } > "$copy"
+    out=$(snapshot_case "$ARM64_IMAGE" "$copy") || true
+    grep -q "^FAIL  static: $ARM64_IMAGE: Dockerfile.$ARM64_IMAGE names more than one Ubuntu snapshot: " <<< "$out" &&
+        pass "static: a planted Dockerfile.$ARM64_IMAGE naming a second snapshot date fails" ||
+        fail "static: a planted Dockerfile.$ARM64_IMAGE naming a second snapshot date fails"
+    for image in "${SNAPSHOT_IMAGES[@]}"; do
+        if [[ ! -f "$HERE/Dockerfile.$image" ]]; then fail "static: $image: there is no Dockerfile.$image"; continue; fi
+        [[ " ${images[*]} " == *" $image "* ]] || continue
+        snapshot_case "$image" "$HERE/Dockerfile.$image"
+    done
+}
+
+# snapshot_case <image> <Dockerfile>: the Dockerfile names exactly one
+# snapshot: one Ubuntu snapshot URI, or one Debian snapshot date.
+snapshot_case() {
+    local image="$1" df="$2" kind=Ubuntu found
+    if grep -q 'snapshot\.debian\.org' "$df"; then
+        kind=Debian
+        found=$(grep -o '[0-9]\{8\}T[0-9]\{6\}Z' "$df" | sort -u) || found=""
+    else
+        found=$(grep -o 'https://snapshot\.ubuntu\.com/ubuntu/[0-9]\{8\}T[0-9]\{6\}Z' "$df" | sort -u) || found=""
+    fi
+    if [[ -z "$found" ]]; then
+        fail "static: $image: ${df##*/} names no $kind snapshot"
+    elif [[ "$found" == *$'\n'* ]]; then
+        fail "static: $image: ${df##*/} names more than one $kind snapshot: ${found//$'\n'/ }"
+    else
+        pass "static: $image: ${df##*/} names one $kind snapshot: $found"
+    fi
 }
 
 # A copy of dev.sh and the tracked files of depends/ in its own git index.
@@ -1227,17 +1270,23 @@ dev_cache() {
 depends_prefix() { dev_cache "$1" DEV_CACHE="$2" | sed -n 's/^DEPENDS_PREFIX=//p'; }
 
 # The stub docker of the devsh cases: records "build" and "run" in
-# $STUB_DOCKER, fails "image inspect" when STUB_NO_IMAGE is set, and runs
+# $STUB_DOCKER, prints STUB_BUILD_OUTPUT for "build" and STUB_RUN_OUTPUT for
+# "run" (when set), prints STUB_DOCKER_ARCH (default amd64) for "version"
+# (the server architecture), fails "image inspect" when STUB_NO_IMAGE is set, and runs
 # $STUB_RUN as the container of a run with a container id file (not of the
 # chown after it).
 write_stub_docker() {
     cat > "$1" <<'EOF'
 #!/bin/bash
 case "${1:-}" in
-    build) echo "$*" >> "${STUB_DOCKER:-/dev/null}" ;;
+    build)
+        echo "$*" >> "${STUB_DOCKER:-/dev/null}"
+        [[ -z "${STUB_BUILD_OUTPUT:-}" ]] || echo "$STUB_BUILD_OUTPUT" ;;
     image) [[ -z "${STUB_NO_IMAGE:-}" ]] || exit 1 ;;
+    version) echo "${STUB_DOCKER_ARCH:-amd64}" ;;
     run)
         echo "$*" >> "${STUB_DOCKER:-/dev/null}"
+        [[ -z "${STUB_RUN_OUTPUT:-}" ]] || echo "$STUB_RUN_OUTPUT"
         if [[ -n "${STUB_RUN:-}" && " $* " == *" --cidfile "* ]]; then exec "$STUB_RUN"; fi ;;
 esac
 EOF
@@ -1765,6 +1814,79 @@ devsh_macos_modes() {
         { echo "  exit status $st"; fail "devsh: container windows build-arm64 is refused"; }
 }
 
+# devsh_arm64_cases <copy> <bin> <cache> <docker log>: dev.sh container,
+# run.sh, build_image and parity.sh with the arm64 image (stub docker):
+# refused on a non-arm64 Docker; on an arm64 one build-arm64, also as the
+# default, and no other mode. This check.sh with the arm64 image only: build,
+# smoke, ccache and cache skip it on a non-arm64 Docker, ccache and cache on
+# an arm64 one, and nothing runs docker build or run.
+devsh_arm64_cases() {
+    local a="$1" bin="$2" c="$3" dlog="$4" tag case args arch want got st
+    tag=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag "$ARM64_IMAGE" 2>/dev/null) || tag="(no --print-tag)"
+    for case in "--no-cache build-arm64|amd64|refused" "--no-image-build --no-cache $ARM64_IMAGE build-arm64|amd64|refused" \
+                "--no-cache build-arm64|arm64|$tag build-arm64" "--no-image-build --no-cache build-arm64|arm64|$tag build-arm64" \
+                "--no-image-build --no-cache $ARM64_IMAGE|arm64|$tag build-arm64" \
+                "--no-image-build --no-cache $ARM64_IMAGE unit-tests|arm64|only build-arm64"; do
+        IFS='|' read -r args arch want <<< "$case"
+        rm -f "$dlog"; st=0
+        # shellcheck disable=SC2086 # the arguments are split on purpose
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH="$arch" DEV_CACHE="$c" env -u LOCAL_REPO "$a/dev.sh" \
+            container $args > "$work/devsh/a.log" 2>&1 || st=$?
+        got=$(grep -m1 -- '--cidfile' "$dlog" 2>/dev/null || echo "no docker run")
+        case "$want" in
+            refused)
+                [[ $st == 2 && ! -s "$dlog" ]] &&
+                    grep -qxF "the $ARM64_IMAGE image builds and runs only on an arm64 Docker (this one is $arch)" "$work/devsh/a.log" &&
+                    pass "devsh: container $args on an $arch Docker is refused before any docker build or run" ||
+                    { echo "  exit status $st, $got"; fail "devsh: container $args on an $arch Docker is refused before any docker build or run"; } ;;
+            "only build-arm64")
+                [[ $st == 2 && ! -s "$dlog" ]] && grep -qxF "the $ARM64_IMAGE image only has the build-arm64 mode" "$work/devsh/a.log" &&
+                    pass "devsh: container $args is refused" ||
+                    { echo "  exit status $st, $got"; fail "devsh: container $args is refused"; } ;;
+            *)
+                [[ "$got" == *" $want" ]] && pass "devsh: container $args on an $arch Docker runs $want" ||
+                    { echo "  exit status $st, $got"; fail "devsh: container $args on an $arch Docker runs $want"; } ;;
+        esac
+    done
+    local refusal="the $ARM64_IMAGE image builds and runs only on an arm64 Docker (this one is amd64)"
+    cp "$HERE/parity.sh" "$a/ci/containers/"
+    for args in "$ARM64_IMAGE" "debian.13 $ARM64_IMAGE"; do
+        rm -f "$dlog"; st=0
+        # shellcheck disable=SC2086 # the arguments are split on purpose
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH=amd64 env -u LOCAL_REPO "$a/ci/containers/parity.sh" \
+            --workdir "$work/devsh/parity" $args > "$work/devsh/a.log" 2>&1 || st=$?
+        [[ $st == 2 && ! -s "$dlog" && ! -e "$work/devsh/parity/debian.13" ]] && grep -qxF "$refusal" "$work/devsh/a.log" &&
+            pass "devsh: parity.sh $args on an amd64 Docker is refused before anything runs" ||
+            { echo "  exit status $st"; fail "devsh: parity.sh $args on an amd64 Docker is refused before anything runs"; }
+    done
+    for arch in amd64 arm64; do
+        rm -f "$dlog"; st=0
+        # shellcheck disable=SC2016 # expanded by the inner bash
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH="$arch" env -u LOCAL_REPO \
+            bash -c 'source "$1"; build_image "$2"' _ "$a/ci/containers/run.sh" "$ARM64_IMAGE" > "$work/devsh/a.log" 2>&1 || st=$?
+        if [[ $arch == amd64 ]]; then
+            [[ $st == 2 && ! -s "$dlog" ]] && grep -qxF "$refusal" "$work/devsh/a.log" &&
+                pass "devsh: build_image $ARM64_IMAGE on an amd64 Docker is refused before docker build" ||
+                { echo "  exit status $st"; fail "devsh: build_image $ARM64_IMAGE on an amd64 Docker is refused before docker build"; }
+        else
+            [[ $st == 0 ]] && grep -q "^build .* -t [^ ]*:$ARM64_IMAGE " "$dlog" 2>/dev/null &&
+                pass "devsh: build_image $ARM64_IMAGE on an arm64 Docker runs docker build" ||
+                { echo "  exit status $st"; fail "devsh: build_image $ARM64_IMAGE on an arm64 Docker runs docker build"; }
+        fi
+    done
+    for case in "amd64|build,smoke,ccache,cache|build smoke ccache cache" "arm64|ccache,cache|ccache cache"; do
+        IFS='|' read -r arch args want <<< "$case"
+        rm -f "$dlog"; st=0
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH="$arch" CHECK_WORKDIR="$work/devsh/nested" \
+            "$HERE/check.sh" --steps "$args" "$ARM64_IMAGE" > "$work/devsh/a.log" 2>&1 || st=$?
+        got=$(sed -n "s/^SKIP  \([a-z]*\): $ARM64_IMAGE: .*/\1/p" "$work/devsh/a.log" | tr '\n' ' ')
+        [[ $st == 0 && ! -s "$dlog" && "$got" == "$want " ]] && grep -qx '== 0 failure(s) ==' "$work/devsh/a.log" &&
+            pass "devsh: check.sh --steps $args $ARM64_IMAGE on an $arch Docker skips it in $want and runs no docker build or run" ||
+            { echo "  exit status $st, skipped in: $got"; sed 's/^/  | /' "$work/devsh/a.log" | tail -n 5
+              fail "devsh: check.sh --steps $args $ARM64_IMAGE on an $arch Docker skips it in $want and runs no docker build or run"; }
+    done
+}
+
 step_devsh() {
     local a="$work/devsh/a" b="$work/devsh/other/b" c="$work/devsh/cache" out want got pa pb
     make_devsh_copy "$a"; make_devsh_copy "$b"
@@ -1870,7 +1992,7 @@ step_devsh() {
     # Without an image, the release modes and warnings run the 22.04 image,
     # unit-tests-gcc15 the 26.04 image, the other modes the Debian 13 image.
     for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests no-wallet functional-tests build-low-difficulty warnings \
-                unit-tests-gcc15 unit-tests-clang19; do
+                unit-tests-gcc15 unit-tests-clang19 compdb; do
         tag=$tag13
         [[ $mode != build-low-difficulty && $mode != warnings ]] || tag=$tag22
         [[ $mode != unit-tests-gcc15 ]] || tag=$tag26
@@ -1900,7 +2022,9 @@ step_devsh() {
                 "--no-image-build --no-cache debian.13 warnings|$tag13 warnings" \
                 "--no-image-build --no-cache --cpus 2 unit-tests-gcc15|$tag26 unit-tests-gcc15" \
                 "--no-image-build --no-cache unit-tests-clang19|$tag13 unit-tests-clang19" \
-                "--no-image-build --no-cache debian.13 unit-tests-gcc15|$tag13 unit-tests-gcc15"; do
+                "--no-image-build --no-cache debian.13 unit-tests-gcc15|$tag13 unit-tests-gcc15" \
+                "--no-image-build --no-cache --cpus 2 compdb|$tag13 compdb" \
+                "--no-image-build --no-cache debian.13 compdb|$tag13 compdb"; do
         want=${args#*|} args=${args%%|*}
         rm -f "$dlog"
         # shellcheck disable=SC2086 # the options are split on purpose
@@ -1910,6 +2034,15 @@ step_devsh() {
         [[ "$got" == *" $want" ]] && pass "devsh: container $args runs ${want% *} (${want##* })" ||
             fail "devsh: container $args runs: $got (want ... $want)"
     done
+    # A first argument that is neither a mode nor an image is refused before
+    # any container runs.
+    rm -f "$dlog"
+    expect_status 2 "devsh: container no-such-mode exits 2" env -u LOCAL_REPO PATH="$bin:$PATH" \
+        STUB_DOCKER="$dlog" DEV_CACHE="$c" "$a/dev.sh" container --no-image-build --no-cache no-such-mode
+    grep -qxF "unknown image 'no-such-mode'" "$work/out.txt" ||
+        fail "devsh: container no-such-mode gave no line \"unknown image 'no-such-mode'\""
+    [[ ! -s "$dlog" ]] && pass "devsh: container no-such-mode runs no docker command" ||
+        fail "devsh: container no-such-mode ran docker: $(head -n 1 "$dlog")"
     # run.sh passes SANITIZE and FTEST_SHARD on to the container when set.
     local v
     for v in SANITIZE FTEST_SHARD; do
@@ -1940,6 +2073,8 @@ step_devsh() {
     done
     devsh_macos_modes "$a" "$bin" "$c" "$dlog"
     cp "$HERE/run.sh" "$a/ci/containers/"
+    : > "$a/ci/containers/Dockerfile.$ARM64_IMAGE"
+    devsh_arm64_cases "$a" "$bin" "$c" "$dlog"
     # cov runs both coverage targets in one build, and every functional test
     # script, also with an FTEST_SHARD in the environment (the stub make
     # records the arguments; a configured build directory, so cov only runs
@@ -2062,11 +2197,139 @@ step_devsh() {
         fail "devsh: asan with the caller's options runs the suites with: $got"
     devsh_stamp "$bin"
     devsh_container "$bin"
+    devsh_clangd
+}
+
+# clangd_run <dir> <PWD> <script> [arg...]: starts the script as an editor
+# starts a server (execve with the path as given), with its working
+# directory <dir>, PWD=<PWD> in its environment (a shell that finds it does
+# not match the working directory takes the physical path) and the stub
+# docker of devsh_clangd; stdout to $cw/out, stderr to $cw/err; prints the
+# exit status.
+clangd_run() {
+    local dir="$1" pwd="$2" status=0
+    shift 2
+    rm -f "$cw/docker.log"
+    (cd "$dir" && unset LOCAL_REPO && export PWD="$pwd" PATH="$cw/bin:$PATH" STUB_DOCKER="$cw/docker.log" \
+        STUB_BUILD_OUTPUT="the image build" STUB_RUN_OUTPUT="the server" &&
+        exec python3 -I -B -c 'import os, sys; os.execv(sys.argv[1], sys.argv[1:])' "$@") > "$cw/out" 2> "$cw/err" || status=$?
+    echo "$status"
+}
+
+# clangd_mapping: the --path-mappings argument of the last run.
+clangd_mapping() {
+    local line word
+    line=$(grep '^run ' "$cw/docker.log" 2>/dev/null) || { echo "no docker run"; return; }
+    for word in $line; do [[ "$word" != --path-mappings=* ]] || { echo "${word#*=}"; return; }; done
+    echo "no --path-mappings"
+}
+
+# ci/containers/clangd.sh with a stub docker, on a copy of run.sh and
+# clangd.sh: the image build's output goes to stderr and stdout carries only
+# the container's; the docker run line (stdin attached without a TTY, the
+# container removed and named, no network, the caller's user, the tree
+# read-only at /src with .cache/clangd writable, clangd-19 with the path
+# mapping and the database directory, then the caller's arguments); the
+# lines on stderr about the database; --no-image-build; the host path of
+# the mapping: the path the script was called by (an absolute path keeps
+# its spelling; a relative one resolves against the working directory, which
+# a shell whose PWD does not match it takes physically; the working
+# directory itself and PWD change nothing else), --host-path (normalised,
+# refused when not this tree), and a path holding "," or "=" refused.
+devsh_clangd() {
+    local cw="$work/devsh/clangd" t link tag want got st phys
+    rm -rf "$cw"; mkdir -p "$cw/bin" "$cw/tree/ci/containers" "$cw/elsewhere"
+    t="$cw/tree" link="$cw/link"
+    cp "$HERE/run.sh" "$HERE/clangd.sh" "$t/ci/containers/" 2>/dev/null ||
+        { fail "devsh: clangd: no ci/containers/clangd.sh"; return; }
+    : > "$t/ci/containers/Dockerfile.debian.13"
+    ln -s "$t" "$link"; ln -s "$t" "$cw/a,b"; ln -s "$t" "$cw/a=b"
+    write_stub_docker "$cw/bin/docker"
+    tag=$(env -u LOCAL_REPO "$t/ci/containers/run.sh" --print-tag debian.13)
+    phys="$t/ci/containers/clangd.sh"
+    st=$(clangd_run "$t" "$t" "$phys" --log=error)
+    got=$(grep '^run ' "$cw/docker.log" 2>/dev/null) || got="no docker run"
+    want="run --rm -i --init --name yacoin-clangd-[0-9]*-[0-9]* --network none --user $(id -u):$(id -g) -e HOME=/tmp"
+    want+=" -v $t:/src:ro -v $t/.cache/clangd:/src/.cache/clangd -w /src --entrypoint /usr/bin/clangd-19 $tag"
+    want+=" --path-mappings=$t=/src --compile-commands-dir=/src --log=error"
+    # shellcheck disable=SC2053 # want is a pattern
+    [[ $st == 0 && "$got" == $want ]] && pass "devsh: clangd.sh runs: $got" ||
+        fail "devsh: clangd.sh (exit status $st) runs: $got (want $want)"
+    [[ "$(cat "$cw/out")" == "the server" ]] && grep -qx "the image build" "$cw/err" &&
+        grep -q "^build .* -t $tag " "$cw/docker.log" &&
+        pass "devsh: clangd.sh builds the image with its output on stderr; stdout is the container's" ||
+        fail "devsh: clangd.sh stdout: '$(head -c 200 "$cw/out")', stderr: '$(head -c 300 "$cw/err")'"
+    [[ -d "$t/.cache/clangd" ]] && pass "devsh: clangd.sh creates .cache/clangd" ||
+        fail "devsh: clangd.sh does not create .cache/clangd"
+    grep -qx "clangd.sh: container yacoin-clangd-[0-9]*-[0-9]*" "$cw/err" &&
+        pass "devsh: clangd.sh prints the container name on stderr" ||
+        fail "devsh: clangd.sh prints no container name: $(cat "$cw/err")"
+    # The lines about the database.
+    want="clangd.sh: $t/compile_commands.json is missing; ./dev.sh container compdb writes it. clangd runs without it."
+    grep -qxF "$want" "$cw/err" && pass "devsh: clangd.sh without a database: $want" ||
+        fail "devsh: clangd.sh without a database prints: $(cat "$cw/err")"
+    echo '[{"directory": "/src/build/b", "file": "/src/a.cpp", "arguments": ["g++", "-c", "a.cpp"]}]' > "$t/compile_commands.json"
+    st=$(clangd_run "$t" "$t" "$phys")
+    got=$(grep -c compile_commands "$cw/err") || true
+    [[ $st == 0 && $got == 0 ]] && pass "devsh: clangd.sh with a database under /src prints nothing about it" ||
+        fail "devsh: clangd.sh with a database under /src (exit status $st) prints: $(cat "$cw/err")"
+    echo '[{"directory": "/home/x/b", "file": "/home/x/a.cpp", "arguments": ["g++", "-c", "a.cpp"]}]' > "$t/compile_commands.json"
+    st=$(clangd_run "$t" "$t" "$phys")
+    want="clangd.sh: $t/compile_commands.json names paths outside /src; clangd.sh needs the one ./dev.sh container compdb writes."
+    [[ $st == 0 ]] && grep -qxF "$want" "$cw/err" && pass "devsh: clangd.sh with a database outside /src: $want" ||
+        fail "devsh: clangd.sh with a database outside /src (exit status $st) prints: $(cat "$cw/err")"
+    echo '[]' > "$t/compile_commands.json"
+    st=$(clangd_run "$t" "$t" "$phys")
+    got=$(grep -c compile_commands "$cw/err") || true
+    [[ $st == 0 && $got == 0 ]] && pass "devsh: clangd.sh with a database without a directory prints nothing about it" ||
+        fail "devsh: clangd.sh with a database without a directory (exit status $st) prints: $(cat "$cw/err")"
+    # --no-image-build: no build; without the image, run.sh's refusal.
+    st=$(clangd_run "$t" "$t" "$phys" --no-image-build --log=error)
+    got=$(grep -c '^build ' "$cw/docker.log") || true
+    [[ $st == 0 && $got == 0 && "$(clangd_mapping)" == "$t=/src" ]] && grep -q -- ' --log=error$' "$cw/docker.log" &&
+        pass "devsh: clangd.sh --no-image-build builds no image" ||
+        fail "devsh: clangd.sh --no-image-build (exit status $st): $(cat "$cw/docker.log")"
+    st=$(export STUB_NO_IMAGE=1; clangd_run "$t" "$t" "$phys" --no-image-build)
+    [[ $st == 1 ]] && grep -qxF "There is no local image $tag; run without --no-image-build to build it." "$cw/err" &&
+        ! grep -qs '^run ' "$cw/docker.log" &&
+        pass "devsh: clangd.sh --no-image-build without the image is refused" ||
+        fail "devsh: clangd.sh --no-image-build without the image (exit status $st): $(cat "$cw/err")"
+    # The host path of the mapping, case by case: <name>|<dir>|<PWD>|<script>|<argument>|<mapping>.
+    local case name dir pwd script arg
+    mkdir -p "$t/src"
+    for case in "absolute call, working directory in the tree|$t|$t|$phys||$t" \
+                "absolute call through a symlink, the working directory there with a PWD that does not match|$link/src|/nowhere|$link/ci/containers/clangd.sh||$link" \
+                "absolute physical call, the working directory through a symlink with a PWD that does not match|$link|/nowhere|$phys||$t" \
+                "absolute call through a symlink from outside the tree|$cw/elsewhere|$cw/elsewhere|$link/ci/containers/clangd.sh||$link" \
+                "relative call through a symlink with a matching PWD|$link|$link|ci/containers/clangd.sh||$link" \
+                "relative call through a symlink with a PWD that does not match|$link|/nowhere|ci/containers/clangd.sh||$t" \
+                "call through a symlink to the script|$cw/elsewhere|$cw/elsewhere|$cw/bin/clangd||$t" \
+                "--host-path through a symlink|$t|$t|$phys|--host-path=$link|$link" \
+                "--host-path with a trailing slash|$t|$t|$phys|--host-path=$link/|$link"; do
+        IFS='|' read -r name dir pwd script arg want <<< "$case"
+        [[ "$script" != "$cw/bin/clangd" ]] || ln -sf "$phys" "$cw/bin/clangd"
+        st=$(clangd_run "$dir" "$pwd" "$script" ${arg:+"$arg"} --log=error)
+        got=$(clangd_mapping)
+        [[ $st == 0 && "$got" == "$want=/src" ]] && pass "devsh: clangd.sh maps $got ($name)" ||
+            fail "devsh: clangd.sh ($name, exit status $st) maps $got (want $want=/src): $(cat "$cw/err")"
+    done
+    # Refused before any docker command: <name>|<script>|<argument>|<line on stderr>.
+    for case in "--host-path of another directory|$phys|--host-path=$cw/elsewhere|clangd.sh: --host-path $cw/elsewhere is not this tree ($t)" \
+                "--host-path holding a comma|$phys|--host-path=$cw/a,b|clangd.sh: the host path $cw/a,b holds ',' or '=', which --path-mappings cannot name" \
+                "--host-path holding an equals sign|$phys|--host-path=$cw/a=b|clangd.sh: the host path $cw/a=b holds ',' or '=', which --path-mappings cannot name" \
+                "a call path holding a comma|$cw/a,b/ci/containers/clangd.sh||clangd.sh: the host path $cw/a,b holds ',' or '=', which --path-mappings cannot name" \
+                "a call path holding an equals sign|$cw/a=b/ci/containers/clangd.sh||clangd.sh: the host path $cw/a=b holds ',' or '=', which --path-mappings cannot name"; do
+        IFS='|' read -r name script arg want <<< "$case"
+        st=$(clangd_run "$cw/elsewhere" "$cw/elsewhere" "$script" ${arg:+"$arg"})
+        [[ $st == 2 && ! -s "$cw/docker.log" ]] && grep -qxF -- "$want" "$cw/err" && pass "devsh: clangd.sh refuses $name: $want" ||
+            fail "devsh: clangd.sh with $name (exit status $st): $(cat "$cw/err")"
+    done
 }
 
 step_build() {
     local image
     for image in "${images[@]}"; do
+        runs_here build "$image" || continue
         if build_image "$image" > "$work/build-$image.log" 2>&1; then
             pass "build: $image"
         else
@@ -2158,10 +2421,29 @@ check_snapshot_sources() {
     fi
 }
 
+# snapshot_sources_plant <image> <tag>: <tag> with an apt source line naming
+# another snapshot date must fail check_snapshot_sources.
+snapshot_sources_plant() {
+    local image="$1" tag="$2" planted="$LOCAL_REPO:$1-snapshot-plant" uri out
+    uri=https://snapshot.ubuntu.com/ubuntu/20260101T000000Z
+    ! grep -q 'snapshot\.debian\.org' "$HERE/Dockerfile.$image" || uri=http://snapshot.debian.org/archive/debian/20260101T000000Z
+    if ! printf 'FROM %s\nRUN echo "deb %s plant main" >> /etc/apt/sources.list\n' "$tag" "$uri" |
+            docker build -q -t "$planted" - > "$work/out.txt" 2>&1; then
+        tail -n 5 "$work/out.txt"; fail "smoke: $image: a planted image with another snapshot date fails the apt sources check"
+        return
+    fi
+    out=$(check_snapshot_sources "$image" "$planted") || true
+    grep -q "^FAIL  smoke: $image: apt sources other than the snapshot [0-9T]*Z: deb $uri plant main$" <<< "$out" &&
+        pass "smoke: $image: a planted image with another snapshot date fails the apt sources check" ||
+        { sed 's/^/  /' <<< "$out"; fail "smoke: $image: a planted image with another snapshot date fails the apt sources check"; }
+    docker rmi "$planted" > /dev/null 2>&1 || true
+}
+
 step_smoke() {
     local image tag mode status fake="$work/fake-src"
     rm -rf "$fake"; mkdir -p "$fake"; printf 'all:\n' > "$fake/Makefile.am"
     for image in "${images[@]}"; do
+        runs_here smoke "$image" || continue
         tag="$LOCAL_REPO:$image"
         # shellcheck disable=SC2016 # expanded inside the container
         expect_status 0 "smoke: $image: environment and tools" docker run --rm -e WANT="$image" --entrypoint bash "$tag" -c '
@@ -2174,16 +2456,31 @@ step_smoke() {
             CCACHE_DIR=/tmp/ccache ccache -sv > /tmp/ccache-sv
             grep -E "^ *(Secondary config|System config file): +/etc/ccache.conf\$" /tmp/ccache-sv
             bash -n "$(ls /entrypoint*.sh)"
-            case "$YACOIN_BUILD_IMAGE" in ubuntu.22.04|debian.13) lcov --version ;; esac'
-        [[ "$image" != windows && "$image" != macos && "$image" != "$TEST_IMAGE" && "$image" != "$GCC15_IMAGE" ]] ||
+            case "$YACOIN_BUILD_IMAGE" in ubuntu.22.04|debian.13) lcov --version ;; esac
+            if [ "$YACOIN_BUILD_IMAGE" = debian.13 ]; then
+                bear --version; clangd-19 --version | head -n 1; clang-format-19 --version
+            fi'
+        if [[ "$image" == "$TEST_IMAGE" ]]; then
+            # The tools of the compdb mode, clangd.sh and the format step,
+            # each on its own (first with a name that is no tool).
+            status=0; image_tools "$tag" bear nosuchtool > "$work/out.txt" 2>&1 || status=$?
+            [[ $status != 0 ]] && pass "smoke: $image: the tools check fails for a missing tool (nosuchtool)" ||
+                fail "smoke: $image: the tools check fails for a missing tool (nosuchtool)"
+            expect_status 0 "smoke: $image: bear, clangd-19 and clang-format-19 present" \
+                image_tools "$tag" bear clangd-19 clang-format-19
+        fi
+        if [[ " ${SNAPSHOT_IMAGES[*]} " == *" $image "* ]]; then
             check_snapshot_sources "$image" "$tag"
+            snapshot_sources_plant "$image" "$tag"
+        fi
         if [[ "$image" == macos ]]; then
             # The tools the entrypoint prints each program's lines with, each
             # on its own (first with a name that is no tool).
-            status=0; macos_tools "$tag" file nosuchtool > "$work/out.txt" 2>&1 || status=$?
+            status=0; image_tools "$tag" file nosuchtool > "$work/out.txt" 2>&1 || status=$?
             [[ $status != 0 ]] && pass "smoke: macos: the tools check fails for a missing tool (nosuchtool)" ||
                 fail "smoke: macos: the tools check fails for a missing tool (nosuchtool)"
-            expect_status 0 "smoke: macos: file and llvm-lipo present" macos_tools "$tag" file llvm-lipo
+            expect_status 0 "smoke: macos: file, llvm-lipo, llvm-otool, clang, ld64.lld and python3 present" \
+                image_tools "$tag" file llvm-lipo llvm-otool clang ld64.lld python3
             macos_depends_copy "$work/macos-depends"
             macos_mode_checks "$tag"
             macos_plants "$tag"
@@ -2191,6 +2488,7 @@ step_smoke() {
             continue
         elif is_cross "$image"; then
             expect_status 2 "smoke: $image: an argument is rejected" docker run --rm "$tag" build
+            [[ "$image" != windows ]] || windows_mode_checks "$tag"
             continue
         fi
         # An unknown mode must be rejected before anything is built, with
@@ -2204,14 +2502,20 @@ step_smoke() {
         grep -q 'no-wallet' "$work/out.txt" || fail "smoke: $image: the mode list does not name no-wallet"
         grep -q 'unit-tests-gcc15' "$work/out.txt" || fail "smoke: $image: the mode list does not name unit-tests-gcc15"
         grep -q 'unit-tests-clang19' "$work/out.txt" || fail "smoke: $image: the mode list does not name unit-tests-clang19"
+        grep -q 'compdb' "$work/out.txt" || fail "smoke: $image: the mode list does not name compdb"
+        grep -q 'build-arm64' "$work/out.txt" || fail "smoke: $image: the mode list does not name build-arm64"
+        if [[ "$image" == "$ARM64_IMAGE" ]]; then
+            smoke_arm64_image "$image" "$tag"
+            continue
+        fi
         if [[ "$image" == "$GCC15_IMAGE" ]]; then
             smoke_gcc15_image "$image" "$tag"
             continue
         fi
-        # The modes that run tests must stop early, with a clear message, on
-        # a tree without the scripts and targets they need.
+        # The modes that run tests and compdb must stop early, with a clear
+        # message, on a tree without the scripts and targets they need.
         for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty \
-                    cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19; do
+                    cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19 compdb; do
             expect_status 1 "smoke: $image: $mode stops on a tree without its scripts" \
                 docker run --rm -v "$fake:/src" "$tag" "$mode"
             grep -q 'error: ' "$work/out.txt" || fail "smoke: $image: $mode gave no 'error: ' message"
@@ -2247,15 +2551,14 @@ step_smoke() {
                 fi
             done
             # The release build modes run make, then "make -C src check-symbols",
-            # then make install, and fail when the check fails, before make
-            # install and the tests.
+            # then "make -C src check-security", then make install, and fail
+            # when a check fails, before make install and the tests.
             local steps
             for mode in build build-low-difficulty; do
                 make_unit_stub "$stub" "$tag" 0
                 docker run --rm -v "$stub:/src" "$tag" "$mode" > "$work/out.txt" 2>&1 && status=0 || status=$?
-                steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
-                steps=${steps//$'\n'/ }
-                if [[ $status == 0 && "$steps" == "all check-symbols install" ]]; then
+                steps=$(stub_steps "$stub")
+                if [[ $status == 0 && "$steps" == "all check-symbols check-security install" ]]; then
                     pass "smoke: $image: $mode runs: $steps"
                 else
                     tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode (exit status $status) runs: $steps"
@@ -2263,11 +2566,17 @@ step_smoke() {
                 make_unit_stub "$stub" "$tag" 0 0 5
                 expect_status 2 "smoke: $image: $mode fails when the symbol check fails" \
                     docker run --rm -v "$stub:/src" "$tag" "$mode"
-                steps=$(cat "$stub/steps" 2>/dev/null) || steps=""
-                steps=${steps//$'\n'/ }
+                steps=$(stub_steps "$stub")
                 [[ "$steps" == "all check-symbols" ]] ||
                     fail "smoke: $image: $mode with a failing symbol check runs: $steps"
                 [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests after a failing symbol check"
+                make_unit_stub "$stub" "$tag" 0 0 0 5
+                expect_status 2 "smoke: $image: $mode fails when the security check fails" \
+                    docker run --rm -v "$stub:/src" "$tag" "$mode"
+                steps=$(stub_steps "$stub")
+                [[ "$steps" == "all check-symbols check-security" ]] ||
+                    fail "smoke: $image: $mode with a failing security check runs: $steps"
+                [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests after a failing security check"
             done
             # build-low-difficulty runs every unit test suite of the test_bitcoin
             # it built in the tree, JOBS at a time, logs to its own directory,
@@ -2322,6 +2631,7 @@ step_smoke() {
             grep -q 'error: the build made no src/test/test_bitcoin' "$work/out.txt" ||
                 fail "smoke: $image: a build without test_bitcoin gave no 'error: ' message"
             [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: run-unit-suites.sh ran without test_bitcoin"
+            arm64_mode_checks "$image" "$tag"
         fi
         # functional-tests configures out of tree with -O1, without the
         # low-difficulty parameters.
@@ -2361,13 +2671,13 @@ step_smoke() {
                 [[ ! -f "$stub/make-goals" ]] || fail "smoke: $image: $func_mode built with a runner without $option"
             done
         done
-        # The sanitizer modes run in the Debian 13 image only; the others refuse
-        # them before the build.
+        # The sanitizer modes and compdb run in the Debian 13 image only; the
+        # others refuse them before the build.
         local unconfined=(--security-opt seccomp=unconfined) opts=()
         local unit_modes=(unit-tests no-wallet unit-tests-asan unit-tests-tsan)
         if [[ "$image" != "$TEST_IMAGE" ]]; then
             unit_modes=(unit-tests no-wallet)
-            for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan; do
+            for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan compdb; do
                 opts=()
                 [[ $mode != unit-tests-tsan ]] || opts=("${unconfined[@]}")
                 if [[ $mode == functional-tests-asan ]]; then make_runner_stub "$stub" "$tag" 0; else make_tests_stub "$stub" "$tag" 0; fi
@@ -2388,14 +2698,14 @@ step_smoke() {
         if [[ "$image" == "$TEST_IMAGE" ]]; then
             compiler_mode_checks "$image" "$tag" unit-tests-clang19
             compiler_mode_plants "$image" "$tag" unit-tests-clang19
-            # unit-tests-clang19 builds for x86_64-pc-linux-gnu only (a copy
-            # of entrypoint.sh for another host).
-            local host_dir="$work/entrypoint-plant"
-            plant_entrypoint "$host_dir" 's/^HOST_TRIPLET=x86_64-pc-linux-gnu$/HOST_TRIPLET=aarch64-linux-gnu/' ||
-                fail "planted (unit-tests-clang19 for another host): the copy is unchanged"
+            host_switch_checks "$image" "$tag"
+            # unit-tests-clang19 builds for x86_64-pc-linux-gnu only (an
+            # aarch64 machine, through a uname that says so).
+            local -a machine
+            machine_opts aarch64
             make_compiler_stub "$stub" "$tag" 0
             expect_status 1 "smoke: $image: unit-tests-clang19 stops for a host other than x86_64-pc-linux-gnu" \
-                docker run --rm --entrypoint /plant/entrypoint.sh -v "$host_dir:/plant:ro" -v "$stub:/src" "$tag" unit-tests-clang19
+                docker run --rm "${machine[@]}" -v "$stub:/src" "$tag" unit-tests-clang19
             grep -qxF "error: unit-tests-clang19 builds only for x86_64-pc-linux-gnu (not aarch64-linux-gnu)" "$work/out.txt" ||
                 fail "smoke: $image: unit-tests-clang19 for another host gave no 'error: ' message naming the host"
             [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: unit-tests-clang19 ran depends for another host"
@@ -2463,6 +2773,8 @@ step_smoke() {
                 tail -n 5 "$work/out.txt"; fail "smoke: $image: unit-tests-tsan configure arguments: $args"
             fi
             smoke_fuzz_corpus "$image" "$tag" "$stub"
+            smoke_compdb "$image" "$tag" "$stub"
+            smoke_clangd "$image"
         fi
         # The out-of-tree unit test modes run every suite of the test_bitcoin
         # they built, JOBS at a time, logs in their build directory, and fail
@@ -2936,6 +3248,85 @@ smoke_fuzz_corpus() {
     [[ ! -f "$stub/configure-args" ]] || fail "smoke: $image: fuzz-corpus configured without a corpus"
 }
 
+# The compdb mode (Debian 13 image), on a stub tree (make_compdb_stub) with
+# an earlier /src/compile_commands.json and a cache directory of its own,
+# empty at the first run: configures out of tree with the flags of
+# unit-tests, writes the compile commands of its make, and only those, to
+# /src/compile_commands.json and prints their number; the same run again
+# takes the compile from ccache. It fails with make's status when make
+# fails and stops when make compiled nothing, and the earlier file stays
+# as it was in both cases.
+# smoke_compdb <image> <tag> <stub dir>
+smoke_compdb() {
+    local image="$1" tag="$2" stub="$3" cache="$work/compdb-cache" run status args dir got want counter
+    local build="/src/build/docker-$1/compdb"
+    local flags="--without-gui --disable-man --enable-ccache --enable-bench CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
+    [[ ! -e "$cache" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
+    mkdir -p "$cache"
+    for run in 1 2; do
+        make_compdb_stub "$stub" "$tag" 0
+        echo earlier > "$stub/compile_commands.json"
+        docker run --rm -v "$stub:/src" -v "$cache:/cache" -e JOBS=3 "$tag" compdb > "$work/out.txt" 2>&1 && status=0 || status=$?
+        args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
+        dir=$(cat "$stub/configure-dir" 2>/dev/null || echo "configure did not run")
+        if [[ $run == 1 ]]; then
+            [[ "$args" == "$flags" && "$dir" == "$build" ]] &&
+                pass "smoke: $image: compdb configures in $dir with: $args" ||
+                fail "smoke: $image: compdb configures in $dir with: $args (want $build, $flags)"
+        fi
+        # shellcheck disable=SC2016 # a Python program
+        got=$(python3 -I -B -c 'import json, sys
+entries = json.load(open(sys.argv[1]))
+print(len(entries))
+for e in entries:
+    print(e["directory"], e["file"], e["arguments"][0])' "$stub/compile_commands.json" 2>&1) || true
+        want="1"$'\n'"$build /src/stub.cpp /usr/bin/g++"
+        counter=cache_miss
+        [[ $run == 1 ]] || counter=direct_cache_hit
+        if [[ $status == 0 && "$got" == "$want" ]] && grep -qxF '== Wrote /src/compile_commands.json (entries: 1) ==' "$work/out.txt" &&
+           grep -Eq "^${counter}[[:space:]]+1\$" "$work/out.txt"; then
+            pass "smoke: $image: compdb run $run writes the compile commands of its make: ${got//$'\n'/ | } ($counter 1)"
+        else
+            tail -n 8 "$work/out.txt"
+            fail "smoke: $image: compdb run $run (exit status $status) writes: ${got//$'\n'/ | } (want ${want//$'\n'/ | }, $counter 1)"
+        fi
+    done
+    make_compdb_stub "$stub" "$tag" 3
+    echo earlier > "$stub/compile_commands.json"
+    expect_status 2 "smoke: $image: compdb fails with make's status when make fails" docker run --rm -v "$stub:/src" "$tag" compdb
+    [[ -f "$stub/build/docker-$image/compdb/stub.o" ]] || fail "smoke: $image: compdb with a failing make did not run make"
+    [[ "$(cat "$stub/compile_commands.json")" == earlier ]] ||
+        fail "smoke: $image: compdb replaced /src/compile_commands.json after a failed make"
+    make_compdb_stub "$stub" "$tag" 0 nothing
+    echo earlier > "$stub/compile_commands.json"
+    expect_status 1 "smoke: $image: compdb stops when make compiled nothing" docker run --rm -v "$stub:/src" "$tag" compdb
+    grep -qxF 'error: the build compiled nothing; /src/compile_commands.json is not replaced' "$work/out.txt" ||
+        fail "smoke: $image: compdb with nothing compiled gave no 'error: ' message"
+    [[ "$(cat "$stub/compile_commands.json")" == earlier ]] ||
+        fail "smoke: $image: compdb replaced /src/compile_commands.json when make compiled nothing"
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
+}
+
+# ci/containers/clangd.sh on this tree with this clone's Debian 13 image
+# (--no-image-build): --version prints clangd 19's version on stdout, and
+# with its input at end of file clangd ends and no container of the name the
+# script printed is left.
+# smoke_clangd <image>
+smoke_clangd() {
+    local image="$1" st name out
+    [[ -x "$HERE/clangd.sh" ]] || { fail "smoke: $image: no ci/containers/clangd.sh"; return; }
+    st=0; out=$(LOCAL_REPO="$LOCAL_REPO" timeout 120 "$HERE/clangd.sh" --no-image-build --version 2> "$work/out.txt") || st=$?
+    [[ $st == 0 && "${out%%$'\n'*}" == *"clangd version 19.1.7"* && "$out" != *clangd.sh:* ]] &&
+        pass "smoke: $image: clangd.sh --version prints: ${out%%$'\n'*}" ||
+        { cat "$work/out.txt"; fail "smoke: $image: clangd.sh --version (exit status $st) prints: ${out//$'\n'/ | }"; }
+    st=0; LOCAL_REPO="$LOCAL_REPO" timeout 120 "$HERE/clangd.sh" --no-image-build < /dev/null > /dev/null 2> "$work/out.txt" || st=$?
+    name=$(sed -n 's/^clangd.sh: container //p' "$work/out.txt")
+    out=$(docker ps -aq --filter "name=^${name:-no-name}\$") || out="docker ps fails"
+    [[ -n "$name" && $st != 124 && -z "$out" ]] &&
+        pass "smoke: $image: clangd.sh ends at the end of its input (exit status $st) and leaves no container $name" ||
+        { cat "$work/out.txt"; fail "smoke: $image: clangd.sh at the end of its input: exit status $st, container '${name:-none}': ${out:-gone}"; }
+}
+
 # The warnings mode (22.04 image; the others refuse it): configures out of
 # tree with -O1 -g (configure adds its warning flags), builds with JOBS and
 # make's -Otarget into a log and runs the tree's counter on it with the
@@ -3027,7 +3418,7 @@ smoke_gcc15_image() {
         [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
     done
     for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan \
-                cov-unit cov-functional warnings unit-tests-clang19; do
+                cov-unit cov-functional warnings unit-tests-clang19 compdb; do
         make_configure_stub "$stub" "$tag"
         expect_status 1 "smoke: $image: $mode is refused (the image runs only unit-tests-gcc15)" \
             docker run --rm -v "$stub:/src" "$tag" "$mode"
@@ -3038,6 +3429,165 @@ smoke_gcc15_image() {
     compiler_mode_checks "$image" "$tag" unit-tests-gcc15
     compiler_mode_plants "$image" "$tag" unit-tests-gcc15
     docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
+}
+
+# The arm64 image (on an arm64 Docker) has file, refuses every mode but
+# build-arm64, which stops without run-unit-suites.sh. smoke_arm64_image <image> <tag>
+smoke_arm64_image() {
+    local image="$1" tag="$2" stub="$work/configure-stub" mode
+    expect_status 0 "smoke: $image: file present" image_tools "$tag" file
+    for mode in build build-low-difficulty; do
+        make_configure_stub "$stub" "$tag"
+        expect_status 1 "smoke: $image: $mode is refused (22.04 image only)" docker run --rm -v "$stub:/src" "$tag" "$mode"
+        grep -qF "error: $mode runs only in the Ubuntu 22.04 image (this is $image)" "$work/out.txt" ||
+            fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming the 22.04 image"
+        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
+    done
+    for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan \
+                cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19 compdb; do
+        make_configure_stub "$stub" "$tag"
+        expect_status 1 "smoke: $image: $mode is refused (the image runs only build-arm64)" \
+            docker run --rm -v "$stub:/src" "$tag" "$mode"
+        grep -qxF "error: the Ubuntu 22.04 arm64 image runs only build-arm64 (not $mode)" "$work/out.txt" ||
+            fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming build-arm64"
+        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
+    done
+    make_configure_stub "$stub" "$tag"
+    rm "$stub/contrib/devtools/run-unit-suites.sh"
+    expect_status 1 "smoke: $image: build-arm64 stops on a tree without contrib/devtools/run-unit-suites.sh" \
+        docker run --rm -v "$stub:/src" "$tag" build-arm64
+    grep -q '^error: .*contrib/devtools/run-unit-suites.sh' "$work/out.txt" ||
+        fail "smoke: $image: build-arm64 without run-unit-suites.sh gave no 'error: ' message naming it"
+    [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: build-arm64 ran depends without run-unit-suites.sh"
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
+}
+
+# fake_uname <dir>: a uname whose -m prints $FAKE_MACHINE. machine_opts
+# <machine> sets machine to the docker run options that use it.
+fake_uname() {
+    mkdir -p "$1"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' 'if [ "$1" = -m ]; then echo "$FAKE_MACHINE"; else exec /bin/uname "$@"; fi' > "$1/uname"
+    chmod +x "$1/uname"
+}
+machine_opts() {
+    fake_uname "$work/fake-uname"
+    machine=(-v "$work/fake-uname:/fake:ro" -e "PATH=/fake:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+             -e "FAKE_MACHINE=$1")
+}
+
+# elf_header <file> <e_machine, octal>: the 64-byte header of a little-endian
+# 64-bit ELF executable for that machine (267: AArch64, 076: x86-64).
+elf_header() {
+    { printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\002\000%b\000\001\000\000\000' "\\0$2"
+      head -c 40 /dev/zero; } > "$1"
+}
+
+# The host follows the machine: x86_64's or aarch64's HOST and prefix
+# variable for depends, a stop on another. host_switch_checks <image> <tag>
+host_switch_checks() {
+    local image="$1" tag="$2" d="$work/depends-stub" prefix="/src/build/docker-$1/depends" m host var got want
+    local -a machine
+    for m in x86_64 aarch64; do
+        host=x86_64-pc-linux-gnu var=x86_64_linux
+        [[ $m == x86_64 ]] || host=aarch64-linux-gnu var=aarch64_linux
+        machine_opts "$m"
+        make_configure_stub "$d" "$tag"
+        docker run --rm "${machine[@]}" -v "$d:/src" -e JOBS=3 "$tag" unit-tests > "$work/out.txt" 2>&1 || true
+        got=$(cat "$d/depends-args" 2>/dev/null) || got="depends did not run"
+        want=$(printf '%s\n' -j3 "BASE_CACHE=/src/build/docker-$image/depends-built" "BUILD_ID_SALT=prefix:$prefix" \
+            "HOST=$host" "HOST_ID_SALT=prefix:$prefix" NO_QT=1 "${var}_prefix=$prefix")
+        [[ "$got" == "$want" ]] && pass "smoke: $image: on $m, unit-tests gives depends HOST=$host and ${var}_prefix" ||
+            { echo "  got: ${got//$'\n'/ }"; echo "  want: ${want//$'\n'/ }"
+              fail "smoke: $image: on $m, unit-tests gives depends HOST=$host and ${var}_prefix"; }
+    done
+    machine_opts nosuchmachine
+    make_configure_stub "$d" "$tag"
+    expect_status 1 "smoke: $image: unit-tests stops on a machine other than x86_64 and aarch64" \
+        docker run --rm "${machine[@]}" -v "$d:/src" "$tag" unit-tests
+    grep -qxF "error: this machine (nosuchmachine) is neither x86_64 nor aarch64" "$work/out.txt" ||
+        fail "smoke: $image: the stop on another machine gave no 'error: ' message naming it"
+    [[ ! -f "$d/depends-args" ]] || fail "smoke: $image: unit-tests ran depends on another machine"
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}"
+}
+
+# build-arm64 on stub trees, run in this x86_64 image as the arm64 image on
+# an aarch64 machine; its refusals elsewhere. arm64_mode_checks <image> <tag>
+arm64_mode_checks() {
+    local image="$1" tag="$2" stub="$work/configure-stub" cache="$work/arm64-cache" args got want status steps mode m
+    local -a machine arm=(-e "YACOIN_BUILD_IMAGE=$ARM64_IMAGE")
+    machine_opts aarch64
+    make_configure_stub "$stub" "$tag"
+    [[ ! -e "$cache" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
+    mkdir -p "$cache"
+    docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" -v "$cache:/cache" -e JOBS=3 "$tag" build-arm64 \
+        > "$work/out.txt" 2>&1 || true
+    args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
+    [[ "$args" == "--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/ --without-gui" ]] &&
+        pass "smoke: $image: build-arm64 configures with: $args" ||
+        { tail -n 5 "$work/out.txt"; fail "smoke: $image: build-arm64 configure arguments: $args"; }
+    got=$(cat "$stub/depends-args" 2>/dev/null) || got="depends did not run"
+    want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$ARM64_IMAGE/depends-built" HOST=aarch64-linux-gnu NO_QT=1 \
+        SOURCES_PATH=/cache/depends-sources)
+    [[ "$got" == "$want" ]] && pass "smoke: $image: build-arm64 gives depends its arguments (with /cache)" ||
+        { echo "  got: ${got//$'\n'/ }"; echo "  want: ${want//$'\n'/ }"
+          fail "smoke: $image: build-arm64 gives depends its arguments (with /cache)"; }
+    arm64_stub() {
+        make_unit_stub "$stub" "$tag" "$@"
+        mkdir -p "$stub/release-root/bin"
+        elf_header "$stub/release-root/bin/yacoind" 267; elf_header "$stub/release-root/bin/yacoin-cli" 267
+    }
+    arm64_stub 0
+    docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" -e JOBS=3 "$tag" build-arm64 > "$work/out.txt" 2>&1 &&
+        status=0 || status=$?
+    steps=$(stub_steps "$stub")
+    args=$(cat "$stub/suites-args" 2>/dev/null || echo "run-unit-suites.sh did not run")
+    want="/src/src/test/test_bitcoin /src/build/docker-$ARM64_IMAGE/build-arm64/unit-test-logs 3"
+    if [[ $status == 0 && "$steps" == "all check-symbols check-security install" && "$args" == "$want" ]] &&
+       grep -qx "yacoind: ELF 64-bit LSB executable, ARM aarch64, .*" "$work/out.txt" &&
+       grep -qx "yacoin-cli: ELF 64-bit LSB executable, ARM aarch64, .*" "$work/out.txt"; then
+        pass "smoke: $image: build-arm64 runs: $steps, prints the file types, then run-unit-suites.sh $args"
+    else
+        tail -n 5 "$work/out.txt"; fail "smoke: $image: build-arm64 (exit status $status) runs: $steps, then run-unit-suites.sh $args"
+    fi
+    for got in yacoind yacoin-cli; do
+        arm64_stub 0
+        elf_header "$stub/release-root/bin/$got" 076
+        expect_status 1 "smoke: $image: build-arm64 stops when $got is not an arm64 program" \
+            docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+        grep -qxF "error: release-root/bin/$got is not an arm64 program" "$work/out.txt" ||
+            fail "smoke: $image: build-arm64 with an x86-64 $got gave no 'error: ' message naming it"
+        [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: build-arm64 ran the unit tests with an x86-64 $got"
+    done
+    arm64_stub 0 0 5
+    expect_status 2 "smoke: $image: build-arm64 fails when the symbol check fails" \
+        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+    [[ "$(stub_steps "$stub")" == "all check-symbols" && ! -f "$stub/suites-args" ]] ||
+        fail "smoke: $image: build-arm64 with a failing symbol check runs: $(stub_steps "$stub")"
+    arm64_stub 3
+    expect_status 3 "smoke: $image: build-arm64 fails when a unit test suite fails" \
+        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+    arm64_stub 0
+    rm "$stub/src/test/test_bitcoin"
+    expect_status 1 "smoke: $image: build-arm64 stops when the build made no test_bitcoin" \
+        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+    grep -q 'error: the build made no src/test/test_bitcoin' "$work/out.txt" ||
+        fail "smoke: $image: build-arm64 without test_bitcoin gave no 'error: ' message"
+    # The refusals, before depends.
+    local refusal
+    for refusal in "build-arm64|$image|aarch64|error: build-arm64 runs only in the Ubuntu 22.04 arm64 image (this is $image)" \
+                   "build-arm64|$ARM64_IMAGE|x86_64|error: build-arm64 runs only on an arm64 machine (this is x86_64)" \
+                   "build|$ARM64_IMAGE|aarch64|error: build runs only in the Ubuntu 22.04 image (this is $ARM64_IMAGE): the release programs keep its glibc 2.35 floor" \
+                   "unit-tests|$ARM64_IMAGE|aarch64|error: the Ubuntu 22.04 arm64 image runs only build-arm64 (not unit-tests)"; do
+        IFS='|' read -r mode got m want <<< "$refusal"
+        machine_opts "$m"
+        make_configure_stub "$stub" "$tag"
+        expect_status 1 "smoke: $image: $mode is refused in the $got image on $m" \
+            docker run --rm "${machine[@]}" -e "YACOIN_BUILD_IMAGE=$got" -v "$stub:/src" "$tag" "$mode"
+        grep -qxF "$want" "$work/out.txt" || fail "smoke: $image: the refusal of $mode in the $got image on $m gave no line: $want"
+        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in the $got image on $m"
+    done
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}" "/w/${cache##*/}"
 }
 
 # The compiler modes: unit-tests-gcc15 (Ubuntu 26.04 image) and
@@ -3191,8 +3741,8 @@ depends_args_checks() {
     local prefix="/src/build/docker-$1/depends"
     local -a opts=() mounts
     [[ -z "$plant" ]] || opts=(--entrypoint /plant/entrypoint.sh -v "$plant:/plant:ro")
-    for mode in unit-tests build; do
-        [[ $mode != unit-tests || $image == "$TEST_IMAGE" ]] || continue
+    for mode in unit-tests compdb build; do
+        [[ $mode == build || $image == "$TEST_IMAGE" ]] || continue
         [[ $mode != build || $image == ubuntu.22.04 ]] || continue
         for with in "with /cache" "without /cache"; do
             [[ $mode != build || $with == "with /cache" ]] || continue
@@ -3206,7 +3756,7 @@ depends_args_checks() {
                 "build:with /cache")
                     want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$image/depends-built" HOST=x86_64-pc-linux-gnu \
                         SOURCES_PATH=/cache/depends-sources) ;;
-                "unit-tests:with /cache")
+                "unit-tests:with /cache"|"compdb:with /cache")
                     want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$image/depends-built-tests" "BUILD_ID_SALT=prefix:$prefix" \
                         HOST=x86_64-pc-linux-gnu "HOST_ID_SALT=prefix:$prefix" NO_QT=1 SOURCES_PATH=/cache/depends-sources \
                         "x86_64_linux_prefix=$prefix") ;;
@@ -3238,7 +3788,7 @@ depends_args_plants() {
     if [[ $image == ubuntu.22.04 ]]; then
         plants=("build gives depends its arguments (with /cache)|s/^\( *cache_kind=depends-built\)$/\1-release/")
     else
-        plants=("unit-tests gives depends its arguments (with /cache)|s/^\( *depends_args+=(\)NO_QT=1 \(x86_64_linux_prefix=\)/\1\2/"
+        plants=("unit-tests gives depends its arguments (with /cache)|s/^\( *depends_args+=(\)NO_QT=1 \(\"\${host_var}_prefix=\)/\1\2/"
                 "unit-tests gives depends its arguments (without /cache)|s/^\( *\[\[ -d \"\$CACHE\" \]\] || depends_args+=(BASE_CACHE=\"\$SRC\/build\/docker-\$IMAGE\/depends-built\)\")$/\1-tests\")/")
     fi
     for plant in "${plants[@]}"; do
@@ -3317,6 +3867,64 @@ make_warnings_stub() {
     chmod +x "$d/configure"
 }
 
+# stub_steps <dir>: the steps the stub tree in <dir> recorded, on one line.
+stub_steps() {
+    local steps
+    steps=$(cat "$1/steps" 2>/dev/null) || steps=""
+    echo "${steps//$'\n'/ }"
+}
+
+# security_tests_stub <dir>: contrib/devtools/test/test_security_check.py in
+# the stub tree <dir> appends "security-tests" to /src/steps, writes
+# SECURITY_CHECK_TESTS_REQUIRE and its arguments to /src/security-tests-args
+# and, when MACOS_SDK is set, "MACOS_SDK=<dir> usr/include=<yes|no>" to
+# /src/security-tests-sdk, and exits with STUB_TESTS_STATUS (default 0).
+security_tests_stub() {
+    mkdir -p "$1/contrib/devtools/test"
+    cat > "$1/contrib/devtools/test/test_security_check.py" <<'EOF'
+import os
+import sys
+with open("/src/steps", "a") as f:
+    f.write("security-tests\n")
+with open("/src/security-tests-args", "w") as f:
+    f.write(" ".join([os.environ.get("SECURITY_CHECK_TESTS_REQUIRE", "")] + sys.argv[1:]) + "\n")
+sdk = os.environ.get("MACOS_SDK")
+if sdk is not None:
+    with open("/src/security-tests-sdk", "w") as f:
+        f.write("MACOS_SDK=%s usr/include=%s\n" % (sdk, "yes" if os.path.isdir(os.path.join(sdk, "usr", "include")) else "no"))
+sys.exit(int(os.environ.get("STUB_TESTS_STATUS", "0")))
+EOF
+}
+
+# windows_mode_checks <tag>: the Windows image's build on a stub tree
+# (make_unit_stub) runs make, the PE cases of the security check's tests,
+# "make -C src check-security" and make install, in that order, and stops
+# when the tests or the check fail.
+windows_mode_checks() {
+    local tag="$1" stub="$work/windows-stub" status steps args
+    make_unit_stub "$stub" "$tag" 0
+    docker run --rm -v "$stub:/src" "$tag" > "$work/out.txt" 2>&1 && status=0 || status=$?
+    steps=$(stub_steps "$stub")
+    if [[ $status == 0 && "$steps" == "all security-tests check-security install" ]]; then
+        pass "smoke: windows: runs: $steps"
+    else
+        tail -n 5 "$work/out.txt"; fail "smoke: windows: (exit status $status) runs: $steps"
+    fi
+    args=$(cat "$stub/security-tests-args" 2>/dev/null) || args="the tests did not run"
+    if [[ "$args" == "PE -v PeTests" ]]; then pass "smoke: windows: runs the security check's tests: $args"
+    else fail "smoke: windows: runs the security check's tests: $args (want PE -v PeTests)"; fi
+    make_unit_stub "$stub" "$tag" 0
+    expect_status 7 "smoke: windows: fails when the security check's tests fail" \
+        docker run --rm -e STUB_TESTS_STATUS=7 -v "$stub:/src" "$tag"
+    steps=$(stub_steps "$stub")
+    [[ "$steps" == "all security-tests" ]] || fail "smoke: windows: with failing security check tests runs: $steps"
+    make_unit_stub "$stub" "$tag" 0 0 0 5
+    expect_status 2 "smoke: windows: fails when the security check fails" docker run --rm -v "$stub:/src" "$tag"
+    steps=$(stub_steps "$stub")
+    [[ "$steps" == "all security-tests check-security" ]] || fail "smoke: windows: with a failing security check runs: $steps"
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
+}
+
 # A stub source tree for the macOS modes: depends/Makefile records the HOST
 # and NO_QT it gets in /src/depends-args and writes a config.site naming the
 # host and the link flags given here into depends/<HOST>/share/; configure
@@ -3328,8 +3936,12 @@ make_warnings_stub() {
 # environment, the install then changes the byte at offset 8192 of
 # yacoin-cli, a zero padding byte of its __TEXT segment, and fails when
 # that byte is not zero or not below the offset of the signature
-# (LC_CODE_SIGNATURE's dataoff, which the code limit equals). The tree
-# gets the tree's contrib/devtools/adhoc-signature-check.py when it has one.
+# (LC_CODE_SIGNATURE's dataoff, which the code limit equals). make and make
+# install append "all" and "install" to /src/steps, "make -C src
+# check-security" appends "check-security OTOOL=<OTOOL>" and exits with
+# STUB_SECURITY_STATUS (default 0), and the security check's tests are the
+# stub of security_tests_stub. The tree gets the tree's
+# contrib/devtools/adhoc-signature-check.py when it has one.
 # make_macos_stub <dir> <tag> [<link flags>]
 make_macos_stub() {
     local d="$1" tag="$2" flags="${3:-}"
@@ -3338,6 +3950,7 @@ make_macos_stub() {
     mkdir -p "$d/depends" "$d/contrib/devtools"
     [[ ! -f "$ROOT/contrib/devtools/adhoc-signature-check.py" ]] ||
         cp "$ROOT/contrib/devtools/adhoc-signature-check.py" "$d/contrib/devtools/"
+    security_tests_stub "$d"
     # shellcheck disable=SC2016 # expanded by make
     printf '%s\n' 'all:' $'\t@echo "HOST=$(HOST) NO_QT=$(NO_QT)" > /src/depends-args' $'\t@mkdir -p $(HOST)/share' \
         $'\t@echo "stub_host=$(HOST)" > $(HOST)/share/config.site' \
@@ -3351,8 +3964,10 @@ echo "$CONFIG_SITE" > /src/configure-site
 bins="yacoind yacoin-cli test_bitcoin"
 case " $* " in *" --without-gui "*) ;; *) bins="$bins yacoin-qt" ;; esac
 sdk=$(echo /opt/macos-sdk/*/)
+mkdir -p src
+printf 'check-security:\n\t@echo "check-security OTOOL=$(OTOOL)" >> /src/steps\n\t@exit $${STUB_SECURITY_STATUS:-0}\n' > src/Makefile
 {
-    printf 'all:\n\ninstall:\n\tmkdir -p $(DESTDIR)/bin\n\techo "int main(void) { return 0; }" > stub.c\n'
+    printf 'all:\n\t@echo all >> /src/steps\n\ninstall:\n\t@echo install >> /src/steps\n\tmkdir -p $(DESTDIR)/bin\n\techo "int main(void) { return 0; }" > stub.c\n'
     for b in $bins; do
         printf '\tclang --target=%s -mmacosx-version-min=11.0 -isysroot%s -nostdlibinc -iwithsysroot/usr/include -mlinker-version=711 %s stub.c -o $(DESTDIR)/bin/%s\n' \
             "$stub_host" "$sdk" "$stub_ldflags" "$b"
@@ -3477,6 +4092,16 @@ macos_mode_checks() {
         [[ "$site" == "/src/depends/$host/share/config.site" ]] &&
             pass "smoke: macos: $what: configure reads the config.site of depends/$host" ||
             { echo "  $site"; fail "smoke: macos: $what: configure reads the config.site of depends/$host"; }
+        got=$(stub_steps "$d")
+        [[ "$got" == "all security-tests check-security OTOOL=llvm-otool install" ]] &&
+            pass "smoke: macos: $what: runs make, the security check's tests, check-security with OTOOL=llvm-otool, make install" ||
+            { echo "  $got"; fail "smoke: macos: $what: runs make, the security check's tests, check-security with OTOOL=llvm-otool, make install"; }
+        args=$(cat "$d/security-tests-args" 2>/dev/null) || args="the tests did not run"
+        got=$(cat "$d/security-tests-sdk" 2>/dev/null) || got="no MACOS_SDK"
+        got="$args $got"
+        [[ "$got" =~ ^"MACHO -v MachoTests MACOS_SDK=/opt/macos-sdk/"[^\ /]+" usr/include=yes"$ ]] &&
+            pass "smoke: macos: $what: runs the Mach-O cases of the security check's tests with the SDK" ||
+            { echo "  $got"; fail "smoke: macos: $what: runs the Mach-O cases of the security check's tests with the SDK"; }
         ok=1
         for b in "${bins[@]}"; do
             block=$(macos_block "$work/macos-$mode.log" "$b")
@@ -3550,8 +4175,26 @@ plant_macos_byte() {
         fail "smoke: one byte of yacoin-cli changed after the link fails: $want"
 }
 
-# macos_tools <tag> <tool>...: each tool is a command in the image.
-macos_tools() {
+# plant_macos_failure <tag> <check> <steps> <docker option>...: with the
+# options (STUB_TESTS_STATUS or STUB_SECURITY_STATUS) the macOS modes must
+# fail <check>, the build mode's stub must have run exactly <steps>, and its
+# log must hold no line after them.
+plant_macos_failure() {
+    local tag="$1" want="$2" steps="$3" out got ok=1
+    local -a macos_env=("${@:4}")
+    out=$(macos_mode_checks "$tag") || true
+    grep -qxF "FAIL  $want" <<< "$out" || ok=0
+    got=$(stub_steps "$work/macos-stub")
+    [[ "$got" == "$steps" ]] || { echo "  steps: $got"; ok=0; }
+    if grep -qxF '== Architectures and version load commands ==' "$work/macos-build.log"; then
+        echo "  the build mode went on after the failure"; ok=0
+    fi
+    [[ $ok == 1 ]] && pass "smoke: macos: ${macos_env[*]} fails: $want, after: $steps" ||
+        fail "smoke: macos: ${macos_env[*]} fails: $want, after: $steps"
+}
+
+# image_tools <tag> <tool>...: each tool is a command in the image.
+image_tools() {
     # shellcheck disable=SC2016 # expanded inside the container
     docker run --rm --entrypoint bash "$1" -c 'set -e; for t in "$@"; do command -v "$t"; done' tools "${@:2}"
 }
@@ -3595,6 +4238,15 @@ macos_plants() {
     plant_macos "$tag" "$a: prints $sig" '/adhoc-signature-check\.py/d'
     plant_macos "$tag" "smoke: macos: no mode: prints no ad-hoc signature section" '/^ *build)/s/signed=0/signed=1/'
     plant_macos "$tag" "smoke: macos: no mode: exits 0" '/^ *build)/s/signed=0/signed=1/'
+    local order="$a: runs make, the security check's tests, check-security with OTOOL=llvm-otool, make install"
+    plant_macos "$tag" "$order" '/make -C src check-security/d'
+    plant_macos "$tag" "$order" 's/ OTOOL=llvm-otool$//'
+    plant_macos "$tag" "$order" '/test_security_check\.py/d'
+    plant_macos "$tag" "$a: runs the Mach-O cases of the security check's tests with the SDK" 's/SECURITY_CHECK_TESTS_REQUIRE=MACHO/SECURITY_CHECK_TESTS_REQUIRE=/'
+    plant_macos "$tag" "$a: runs the Mach-O cases of the security check's tests with the SDK" 's/MACOS_SDK="[^"]*"/MACOS_SDK=/'
+    plant_macos_failure "$tag" "smoke: macos: no mode: exits 0" "all security-tests" -e STUB_TESTS_STATUS=7
+    plant_macos_failure "$tag" "smoke: macos: no mode: exits 0" "all security-tests check-security OTOOL=llvm-otool" \
+        -e STUB_SECURITY_STATUS=5
     plant_macos_darwin_mk "$tag" "$a: prints $sig" "$unsigned" "yacoind: no ad-hoc signature"
     plant_macos_darwin_mk "$tag" "$a: exits 0" "$unsigned" "yacoind: no ad-hoc signature"
     plant_macos_byte "$tag" "$a: prints $sig" "yacoin-cli: no ad-hoc signature" "yacoind: Signature=adhoc"
@@ -3618,6 +4270,28 @@ macos_plants() {
 # name, to /src/depends-args.
 # shellcheck disable=SC2016 # expanded by make
 DEPENDS_RECORD=$'\t@printf \'%s\\n\' $(filter -j%,$(MAKEFLAGS)) $(foreach v,$(sort $(.VARIABLES)),$(if $(filter command line,$(origin $(v))),\'$(v)=$(value $(v))\')) > /src/depends-args'
+
+# A stub source tree for compdb: depends records its arguments
+# (DEPENDS_RECORD) and compiles /src/dep.cpp, autogen.sh is a no-op,
+# configure records its arguments in /src/configure-args and its directory
+# in /src/configure-dir, compiles /src/conftest.cpp and leaves a Makefile
+# whose default target compiles /src/stub.cpp with $(CXX), "ccache g++",
+# and then exits with <make status>; with "nothing" it compiles nothing.
+# make_compdb_stub <dir> <tag> <make status> [nothing]
+make_compdb_stub() {
+    local d="$1" tag="$2" recipe f
+    make_configure_stub "$d" "$tag"
+    for f in dep conftest stub; do printf 'int f() { return 1; }\n' > "$d/$f.cpp"; done
+    printf 'all:\n%s\n\t@g++ -c -o /tmp/dep.o /src/dep.cpp\n' "$DEPENDS_RECORD" > "$d/depends/Makefile"
+    # shellcheck disable=SC2016 # expanded by make
+    recipe=$'\t$(CXX) -c -o stub.o /src/stub.cpp\n\t@exit '"$3"
+    [[ "${4:-}" != nothing ]] || recipe=$'\t@true'
+    printf 'CXX = ccache g++\nall:\n%s\n' "$recipe" > "$d/stub.mk"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'pwd > /src/configure-dir' \
+        'g++ -c -o /tmp/conftest.o /src/conftest.cpp' 'cp /src/stub.mk Makefile' > "$d/configure"
+    chmod +x "$d/configure"
+}
 
 # A stub source tree for the release build modes: depends records its
 # arguments (DEPENDS_RECORD) and does nothing else, autogen.sh is a no-op,
@@ -3771,23 +4445,28 @@ EOF
 }
 
 # A stub source tree for the release build modes (build,
-# build-low-difficulty): depends only records its arguments
-# (make_configure_stub), autogen.sh is a no-op, configure records
-# its arguments in /src/configure-args, make, "make -C src check-symbols" and
-# make install append "all", "check-symbols" and "install" to /src/steps (the
-# check then exits with <symbols status>, default 0), src/test/test_bitcoin
-# exists, contrib/devtools/run-unit-suites.sh records its arguments in
-# /src/suites-args and exits with <status>, and
+# build-low-difficulty) and the Windows image's build: depends only records
+# its arguments (make_configure_stub), autogen.sh is a no-op, configure
+# records its arguments in /src/configure-args, make, "make -C src
+# check-symbols", "make -C src check-security" and make install append "all",
+# "check-symbols", "check-security" and "install" to /src/steps (the checks
+# then exit with <symbols status> and <security status>, default 0), the
+# security check's tests are the stub of security_tests_stub,
+# src/test/test_bitcoin exists, contrib/devtools/run-unit-suites.sh records
+# its arguments in /src/suites-args and exits with <status>, and
 # test/functional/test_runner.py records its arguments in /src/runner-args
 # and exits with <runner status> (default 0).
-# make_unit_stub <dir> <tag> <status> [runner status] [symbols status]
+# make_unit_stub <dir> <tag> <status> [runner status] [symbols status] [security status]
 make_unit_stub() {
     local d="$1" tag="$2"
     make_configure_stub "$d" "$tag"
     # shellcheck disable=SC2016 # expanded by the stub
     printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' \
         'printf "all:\n\t@echo all >> /src/steps\ninstall:\n\t@echo install >> /src/steps\n" > Makefile' \
-        'printf "check-symbols:\n\t@echo check-symbols >> /src/steps\n\t@exit '"${5:-0}"'\n" > src/Makefile' > "$d/configure"
+        'printf "check-symbols:\n\t@echo check-symbols >> /src/steps\n\t@exit '"${5:-0}"'\n" > src/Makefile' \
+        'printf "check-security:\n\t@echo check-security >> /src/steps\n\t@exit '"${6:-0}"'\n" >> src/Makefile' \
+        > "$d/configure"
+    security_tests_stub "$d"
     mkdir -p "$d/src/test"
     printf '#!/bin/sh\nexit 1\n' > "$d/src/test/test_bitcoin"
     # shellcheck disable=SC2016 # expanded by the stub
@@ -3872,10 +4551,15 @@ make_ccache_stub() {
 # images run their default mode, the Debian 13 image (no release build mode)
 # unit-tests, the Ubuntu 26.04 image unit-tests-gcc15 (its only mode).
 step_ccache() {
-    local image tag with_cache stub="$work/ccache-stub" cache="$work/ccache-cache" state conf
+    local image tag with_cache stub="$work/ccache-stub" cache="$work/ccache-cache" state conf ran=""
     local -a mode
     for image in "${images[@]}"; do
-        tag="$LOCAL_REPO:$image" mode=()
+        runs_here ccache "$image" || continue
+        if [[ "$image" == "$ARM64_IMAGE" ]]; then
+            echo "SKIP  ccache: $image: its only mode, build-arm64, is not run in this step"
+            continue
+        fi
+        tag="$LOCAL_REPO:$image" mode=() ran=$image
         [[ "$image" != "$TEST_IMAGE" ]] || mode=(unit-tests)
         [[ "$image" != "$GCC15_IMAGE" ]] || mode=(unit-tests-gcc15)
         for with_cache in yes no; do
@@ -3898,7 +4582,7 @@ step_ccache() {
         done
     done
     # The container wrote as root.
-    docker run --rm -v "$work:/w" --entrypoint rm "$LOCAL_REPO:${images[0]}" -rf /w/ccache-stub /w/ccache-cache
+    [[ -z "$ran" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$LOCAL_REPO:$ran" -rf /w/ccache-stub /w/ccache-cache
 }
 
 # One release build (the default mode) with CI's ccache settings; prints how
@@ -3920,8 +4604,12 @@ step_cache() {
     local image src="$work/cache-src" cache b hits misses t1 t2 tag log log1 ok ext ccache_bin l v
     local -a bins
     for image in "${images[@]}"; do
+        runs_here cache "$image" || continue
         if [[ "$image" == "$TEST_IMAGE" || "$image" == "$GCC15_IMAGE" ]]; then
             echo "SKIP  cache: $image: no release build mode"
+            continue
+        elif [[ "$image" == "$ARM64_IMAGE" ]]; then
+            echo "SKIP  cache: $image: its only mode, build-arm64, also runs the unit tests"
             continue
         fi
         cache="$work/cache-$image" tag="$LOCAL_REPO:$image"

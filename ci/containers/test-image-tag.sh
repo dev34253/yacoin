@@ -20,10 +20,15 @@
 #   - each job runs its image: the test, sanitizer, fuzz and coverage jobs
 #     and unit-tests-clang19 debian.13, build-ubuntu-2204,
 #     build-low-difficulty and warnings ubuntu.22.04, unit-tests-gcc15
-#     ubuntu.26.04, the cross builds their own (build-macos-arm64 the macos
-#     image); exactly functional-tests, build-ubuntu-2204, build-windows,
-#     build-macos and unit-tests-gcc15 publish their image, each logged in to
-#     the registry (registry-login 'true', packages: write);
+#     ubuntu.26.04, build-ubuntu-2204-arm64 ubuntu.22.04.arm64, the cross
+#     builds their own (build-macos-arm64 the macos image); exactly
+#     functional-tests, build-ubuntu-2204, build-ubuntu-2204-arm64,
+#     build-windows, build-macos and unit-tests-gcc15 publish their image,
+#     each logged in to the registry (registry-login 'true', packages:
+#     write); build-ubuntu-2204-arm64 runs on ubuntu-24.04-arm and uploads
+#     its unit test logs once, only on failure, named per attempt, and no
+#     job that runs another image runs on an arm64 runner (a label ending in
+#     -arm);
 #   - the sanitizer jobs run their modes (unit-tests-asan, unit-tests-tsan,
 #     fuzz-corpus, functional-tests-asan), with ccache off; the warnings job
 #     runs its mode with ccache on; a job runs the no-wallet mode; the
@@ -44,7 +49,13 @@
 #     the kind named after the job; build-low-difficulty uses the depends entry of
 #     build-ubuntu-2204; build-macos-arm64 runs the macOS image's
 #     build-arm64 mode and keeps a depends and a ccache entry of the kind
-#     release-arm64, whose keys differ from build-macos's; the sanitizer
+#     release-arm64, whose keys differ from build-macos's;
+#     build-ubuntu-2204-arm64 runs the build-arm64 mode of its image and
+#     keeps a depends and a ccache entry of the kind release; every saved
+#     key, resolved (the image's tag id from image-tag.sh, 64 hex digits for
+#     the depends hash, 40 for the commit), matches the pattern prune-caches
+#     groups the entries by, and a key with anything else unresolved does
+#     not; the sanitizer
 #     and coverage jobs (fuzz-corpus, functional-tests-asan,
 #     unit-tests-asan, unit-tests-tsan, coverage-unit, coverage-functional-<n>)
 #     restore the functional-tests depends entry and save none; the
@@ -90,7 +101,7 @@
 #     uploads its LOGDIR only on failure, named per attempt; it runs no
 #     docker, image step or cache; all-jobs-passed.sh's NO_RUNNER_JOB is that
 #     job. Planted copies, each with one change, must fail their named check;
-#   - the workflow has 21 jobs.
+#   - the workflow has 22 jobs.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -139,6 +150,28 @@ for image in "${images[@]}"; do
         test "${inputs[*]}" = "${want[*]}"
     (( ${#want[@]} > 1 )) || fail "$image: the Dockerfile copies no file (the parse above found nothing)"
 done
+
+# Each image's tag starts with its own image's name, so each image has a tag
+# of its own (first on a copy of image-tag.sh whose tags drop the name).
+# tag_names_ok <dir>: the tags of the copy of image-tag.sh in <dir>.
+tag_names_ok() {
+    local image t
+    for image in "${images[@]}"; do
+        t=$("$1/image-tag.sh" "$image") || return 1
+        [[ "${t#*:}" == "$image-"* ]] || return 1
+    done
+}
+names="$work/names"
+cp -a "$HERE" "$names"
+sed -i 's/^\( *echo "\$REPO:\)\$image-\(\$hash"\)$/\1\2/' "$names/image-tag.sh"
+if cmp -s "$HERE/image-tag.sh" "$names/image-tag.sh"; then
+    fail "planted (each image's tag starts with its own image's name): the copy is unchanged"
+else
+    tag_names_fail() { ! tag_names_ok "$1"; }
+    check "a planted image-tag.sh whose tags drop the name fails: each image's tag starts with its own image's name" \
+        tag_names_fail "$names"
+fi
+check "each image's tag starts with its own image's name" tag_names_ok "$HERE"
 
 echo "== changing a file =="
 mutable="$work/containers"
@@ -316,6 +349,8 @@ for k in 1 2; do
         grep -qx " *COVERAGE_ARTIFACT: coverage-functional-$k-\\\${{ github.run_attempt }}" <<< "$job"
 done
 job=$(job_text coverage-report)
+check "${wf#"$ROOT"/}: coverage-report runs the tests of contrib/devtools/test with the ELF cases of the security check required" \
+    grep -qx ' *SECURITY_CHECK_TESTS_REQUIRE=ELF python3 -I -B -m unittest discover -s contrib/devtools/test' <<< "$job"
 check "${wf#"$ROOT"/}: coverage-report needs the unit job and both shards" \
     grep -qx ' *needs: \[coverage-unit, coverage-functional-1, coverage-functional-2\]' <<< "$job"
 for k in 1 2; do
@@ -1013,15 +1048,16 @@ cache_checks() {
     local recs job n m i id ok key kind image dir want fs_key fs_paths saves combined restores savers needed
     local -A dkind=([build-low-difficulty]=release [build-ubuntu-2204]=release
                     [build-windows]=release [build-macos]=release [build-macos-arm64]=release-arm64
-                    [functional-tests]=functional-tests [warnings]=warnings
+                    [build-ubuntu-2204-arm64]=release [functional-tests]=functional-tests [warnings]=warnings
                     [unit-tests-gcc15]=unit-tests-gcc15 [unit-tests-clang19]=unit-tests-clang19)
     local -A ckind=([build-low-difficulty]=low-difficulty [build-ubuntu-2204]=release
                     [build-windows]=release [build-macos]=release [build-macos-arm64]=release-arm64
-                    [functional-tests]=functional-tests [warnings]=warnings
+                    [build-ubuntu-2204-arm64]=release [functional-tests]=functional-tests [warnings]=warnings
                     [unit-tests-gcc15]=unit-tests-gcc15 [unit-tests-clang19]=unit-tests-clang19)
     # The jobs whose restores are skipped on a tag push and only look up
     # their keys on a push to master: the build jobs and the compiler jobs.
-    local build_jobs=(build-ubuntu-2204 build-low-difficulty build-windows build-macos build-macos-arm64 "${compiler_jobs[@]}")
+    local build_jobs=(build-ubuntu-2204 build-low-difficulty build-windows build-macos build-macos-arm64 build-ubuntu-2204-arm64
+                      "${compiler_jobs[@]}")
     local restore_jobs=(fuzz-corpus functional-tests-asan unit-tests-asan unit-tests-tsan coverage-unit coverage-functional-1
                         coverage-functional-2)
     # Jobs that restore the functional-tests depends entry and keep a ccache
@@ -1205,6 +1241,32 @@ cache_checks() {
     n=$(step_id build-macos ccache); m=$(step_id build-macos-arm64 ccache)
     [[ "$(field build-macos "${n:-0}" rkey)" != "$(field build-macos-arm64 "${m:-0}" rkey)" ]] || ok=0
     check "build-macos-arm64: its cache keys differ from build-macos's" test "$ok" = 1
+    check "build-ubuntu-2204-arm64 runs the build-arm64 mode" \
+        grep -qE '^[[:space:]]*docker run .*"\$IMAGE_TAG"[[:space:]]+build-arm64[[:space:]]*$' \
+        <<< "$(job_text_of "$1" build-ubuntu-2204-arm64 | sed -e ':a' -e '/\\$/N; s/\\\n//; ta')"
+
+    # Every saved key, resolved (<tagid:IMAGE> to the image's tag id from
+    # image-tag.sh, or <image>-<12 zeros> for an image it does not know; the
+    # depends hash to 64 hex digits; $GITHUB_SHA to 40), matches the pattern
+    # prune-caches groups the entries by; a key with anything else left
+    # unresolved does not.
+    local pattern resolved
+    pattern=$(job_text_of "$1" prune-caches | sed -n 's/.*select(\.key | test("\([^"]*\)")).*/\1/p' | head -n 1)
+    ok=1
+    while IFS=$'\t' read -r job n; do
+        key=$(field "$job" "$n" key)
+        resolved=$key
+        while [[ "$resolved" =~ \<tagid:([^>]*)\> ]]; do
+            image=${BASH_REMATCH[1]} want=$("$TAG" "$image" 2>/dev/null) || want="x:$image-000000000000"
+            resolved=${resolved//"<tagid:$image>"/"${want##*:}"}
+        done
+        resolved=${resolved//"$depends_hash"/"$(printf '%064d' 0)"}
+        resolved=${resolved//"\$GITHUB_SHA"/"$(printf '%040d' 0)"}
+        if [[ -z "$pattern" || "$resolved" == *[\$\{\<]* ]] || ! grep -qE "$pattern" <<< "$resolved"; then
+            echo "  $job: $key -> $resolved"; ok=0
+        fi
+    done < <(awk -F'\t' '$1 == "C" && $4 == "uses" && $5 ~ /^actions\/cache\/save@/ { print $2 "\t" $3 }' <<< "$recs")
+    check "every saved cache key matches the pattern of prune-caches" test "$ok" = 1
 
     # prune-caches: the job that deletes cache entries.
     job=$(job_text_of "$1" prune-caches)
@@ -1224,7 +1286,7 @@ cache_checks() {
 
 cache_checks "$wf"
 
-publish_check="exactly functional-tests, build-ubuntu-2204, build-windows, build-macos and unit-tests-gcc15 publish"
+publish_check="exactly functional-tests, build-ubuntu-2204, build-ubuntu-2204-arm64, build-windows, build-macos and unit-tests-gcc15 publish"
 # logged_in <job text>: the job's image step logs in to the registry, and the
 # job may write packages.
 logged_in() { grep -qx "          registry-login: 'true'" <<< "$1" && grep -qE '^      packages: write( |$)' <<< "$1"; }
@@ -1237,7 +1299,7 @@ image_checks() {
                 coverage-functional-1=debian.13 coverage-functional-2=debian.13 coverage-report=debian.13 \
                 build-ubuntu-2204=ubuntu.22.04 build-low-difficulty=ubuntu.22.04 warnings=ubuntu.22.04 \
                 build-windows=windows build-macos=macos build-macos-arm64=macos \
-                unit-tests-gcc15=ubuntu.26.04 unit-tests-clang19=debian.13; do
+                unit-tests-gcc15=ubuntu.26.04 unit-tests-clang19=debian.13 build-ubuntu-2204-arm64=ubuntu.22.04.arm64; do
         job=${want%%=*} image=${want#*=}
         check "$job: runs the $image image" test "$(job_text_of "$1" "$job" | sed -n 's/^      IMAGE: *//p')" = "$image"
     done
@@ -1248,7 +1310,32 @@ image_checks() {
         check "$job: publishes with registry-login 'true' and packages: write" logged_in "$text"
     done < <(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { j = $1; sub(/:$/, "", j); print j }' "$1")
     check "$publish_check" \
-        test "$(tr ' ' '\n' <<< "$publishers" | LC_ALL=C sort | tr '\n' ' ')" = "build-macos build-ubuntu-2204 build-windows functional-tests unit-tests-gcc15 "
+        test "$(tr ' ' '\n' <<< "$publishers" | LC_ALL=C sort | tr '\n' ' ')" = \
+            "build-macos build-ubuntu-2204 build-ubuntu-2204-arm64 build-windows functional-tests unit-tests-gcc15 "
+    # The arm64 image's job runs on an arm64 runner, and no job that runs
+    # another image runs on one (a runs-on label ending in -arm).
+    check "build-ubuntu-2204-arm64: runs on ubuntu-24.04-arm" \
+        test "$(job_text_of "$1" build-ubuntu-2204-arm64 | sed -n 's/^    runs-on: *//p')" = ubuntu-24.04-arm
+    local bad=""
+    while IFS=$'\t' read -r job image text; do
+        [[ "$image" == *.arm64 || "$text" != *-arm ]] || bad+=" $job"
+    done < <(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { j = $1; sub(/:$/, "", j); img[j] = ""; ro[j] = ""; order[++n] = j }
+                  on && /^    runs-on:/ { ro[j] = $2 } on && /^      IMAGE:/ { img[j] = $2 }
+                  END { for (i = 1; i <= n; i++) if (img[order[i]] != "") print order[i] "\t" img[order[i]] "\t" ro[order[i]] }' "$1")
+    [[ -z "$bad" ]] || echo "  on an arm64 runner:$bad"
+    check "no job that runs an amd64 image runs on an arm64 runner" test -z "$bad"
+    # The arm64 job's uploads (if|name|path each): its unit test logs once,
+    # on failure only, named per attempt; its other uploads are not the logs.
+    local uploads want_logs="failure()|unit-test-logs-ubuntu-22.04-arm64-\${{ github.run_attempt }}|build/docker-ubuntu.22.04.arm64/build-arm64/unit-test-logs/"
+    uploads=$(job_text_of "$1" build-ubuntu-2204-arm64 | awk '
+        function flush() { if (up) print c "|" n "|" p; up = 0; c = n = p = "" }
+        /^      - / { flush(); up = ($0 ~ /uses: actions\/upload-artifact@/); next }
+        up && /^        if: / { c = $0; sub(/^ *if: */, "", c) }
+        up && /^          name: / { n = $0; sub(/^ *name: */, "", n) }
+        up && /^          path: / { p = $0; sub(/^ *path: */, "", p) }
+        END { flush() }')
+    check "build-ubuntu-2204-arm64: one upload, on failure only, of its unit test logs, named per attempt" \
+        test "$(grep -c 'unit-test-logs' <<< "$uploads")|$(grep -c '^failure()|' <<< "$uploads")|$(grep -xF "$want_logs" <<< "$uploads")" = "1|1|$want_logs"
 }
 
 echo "== the jobs' images =="
@@ -1512,6 +1599,23 @@ plant "prune-caches needs every job that saves a cache and nothing else" prune-c
 plant "build-macos-arm64: its cache keys differ from build-macos's" build-macos-arm64 "s/release-arm64-/release-/"
 plant "build-macos-arm64: the depends key holds the image tag" build-macos-arm64 "s/release-arm64-/release-/"
 plant "build-macos-arm64 runs the build-arm64 mode" build-macos-arm64 "s/\"\$IMAGE_TAG\" build-arm64$/\"\$IMAGE_TAG\"/"
+arm64_job=build-ubuntu-2204-arm64
+plant "$arm64_job runs the build-arm64 mode" "$arm64_job" "s/\"\$IMAGE_TAG\" build-arm64$/\"\$IMAGE_TAG\"/"
+plant "$arm64_job: runs on ubuntu-24.04-arm" "$arm64_job" "s/^    runs-on: ubuntu-24.04-arm$/    runs-on: ubuntu-latest/"
+plant "no job that runs an amd64 image runs on an arm64 runner" build-ubuntu-2204 \
+    "s/^    runs-on: ubuntu-latest$/    runs-on: ubuntu-24.04-arm/"
+plant "$arm64_job: runs the ubuntu.22.04.arm64 image" "$arm64_job" "s/^      IMAGE: ubuntu\.22\.04\.arm64$/      IMAGE: ubuntu.22.04/"
+plant "$publish_check" "$arm64_job" "/^          publish: /d"
+plant "build-ubuntu-2204-arm64: one upload, on failure only, of its unit test logs, named per attempt" "$arm64_job" "s/^        if: failure()$/        if: always()/"
+plant "build-ubuntu-2204-arm64: one upload, on failure only, of its unit test logs, named per attempt" "$arm64_job" "/^        if: failure()$/d"
+plant "build-ubuntu-2204-arm64: one upload, on failure only, of its unit test logs, named per attempt" "$arm64_job" "s/^\\(          name: unit-test-logs-ubuntu-22.04-arm64\\)-\\\${{ github\\.run_attempt }}$/\\1/"
+plant "build-ubuntu-2204-arm64: one upload, on failure only, of its unit test logs, named per attempt" "$arm64_job" "s|^          path: build/docker-ubuntu.22.04.arm64/build-arm64/unit-test-logs/$|          path: build/logs/|"
+plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - $arm64_job$/d"
+plant "prune-caches needs every job that saves a cache and nothing else" prune-caches "/^    needs: /s/, $arm64_job//"
+plant "every saved cache key matches the pattern of prune-caches" "$arm64_job" \
+    "s/^      IMAGE: ubuntu\.22\.04\.arm64$/      IMAGE: ubuntu-22.04-arm64/"
+plant "every saved cache key matches the pattern of prune-caches" "$arm64_job" \
+    "s/image_key=\\\${IMAGE_TAG##\*:}/image_key=\\\${IMAGE_TAG##*\\/}/"
 plant "$lookup_check" unit-tests \
     "/^          key: \${{ env\.KEY_DEPENDS }}$/a\          lookup-only: \${{ $master_push }}"
 plant "fuzz-corpus: restores the functional-tests depends entry and nothing else" fuzz-corpus \
@@ -1650,7 +1754,7 @@ plant "unit-tests-gcc15: uploads only when it fails" unit-tests-gcc15 "/^       
 
 # A job added or removed is a deliberate change of this number.
 jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END { print n + 0 }' "$wf")
-check "${wf#"$ROOT"/}: 21 jobs ($jobs)" test "$jobs" = 21
+check "${wf#"$ROOT"/}: 22 jobs ($jobs)" test "$jobs" = 22
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
 for wf in "$ROOT"/.github/workflows/*.yml; do image_step_checks "$wf"; done

@@ -79,6 +79,10 @@ Unreleased
 - The Linux binaries are built on Ubuntu 22.04 with gcc 11.4.
 - The Linux release build checks its programs with `contrib/devtools/symbol-check.py` (`make -C src check-symbols`): they
   need no glibc symbol version newer than 2.35 and only the allowed shared libraries.
+- The Linux, Windows and macOS release builds check their programs with `contrib/devtools/security-check.py`
+  (`make -C src check-security`; the macOS builds pass `OTOOL=llvm-otool`): ELF programs for PIE, NX, RELRO and Canary, PE
+  programs for DYNAMIC_BASE, HIGH_ENTROPY_VA, NX, RELOC_SECTION and Canary, Mach-O programs for PIE, NOUNDEFS, NX,
+  LAZY_BINDINGS, Canary and FIXUP_CHAINS. With `--disable-hardening`, `make -C src check-security` checks nothing.
 - `configure` no longer has the `--enable-glibc-back-compat` option and ignores it when it is given (it warns about it
   only with `--enable-option-checking`); `src/compat/glibc_compat.cpp`, which only that option compiled, is deleted.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.
@@ -92,6 +96,8 @@ Unreleased
 - CI runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` of the cross-built arm64
   macOS programs on a GitHub-hosted arm64 macOS runner (`macos-26`), from the programs built in the same run. When no
   runner takes that job, `all-jobs-passed` passes with a warning; the tests did not run in that attempt.
+- CI builds `yacoind` and `yacoin-cli` for ARM64 Linux (`aarch64-linux-gnu`, glibc 2.35 or newer) on a GitHub-hosted arm64
+  runner and runs the unit tests there; the ARM64 build has no GUI.
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
   build machine and the libc++ headers of the SDK (see `doc/cross-compilation-with-depends-system.md`).
 - The macOS SDK file is made with `contrib/macdeploy/gen-sdk` from Xcode 15.0 (see `depends/README.md`).
@@ -159,6 +165,8 @@ Unreleased
 - YACoin no longer needs the Boost.Program_options library: depends no longer builds it, and `configure` no longer
   looks for it, no longer has the `--with-boost-program-options` option and ignores it when it is given (it warns
   about it only with `--enable-option-checking`).
+- A gcc build for 64-bit ARM Linux (`aarch64-linux-gnu`, without the GUI) links `yacoind` and `test_bitcoin`; it failed
+  on the call to `detect_cpu`.
 - Building needs a C++17 compiler: `configure` adds `-std=c++17` (or the compiler's equivalent switch) to the C++
   compiler and stops if none of them works. depends passes `-std=c++17` to the C++ compiles of the Boost libraries and
   of Berkeley DB's C++ interface. The oldest compilers the CI builds use are gcc 10.3 (MinGW-w64, Windows) and

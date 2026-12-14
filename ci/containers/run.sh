@@ -12,16 +12,18 @@ usage() {
 Usage: ci/containers/run.sh [options] <image> [mode]
        ./dev.sh container [options] [image] [mode]   (image by mode: ubuntu.22.04
                      for build, build-low-difficulty, warnings and no mode,
-                     ubuntu.26.04 for unit-tests-gcc15, debian.13 for the
-                     others)
+                     ubuntu.26.04 for unit-tests-gcc15, ubuntu.22.04.arm64
+                     for build-arm64, debian.13 for the others)
 
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
   mode    debian.13: unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan,
           fuzz-corpus, functional-tests, functional-tests-asan, cov-unit,
-          cov-functional, unit-tests-clang19
+          cov-functional, unit-tests-clang19, compdb
           ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
           no-wallet, functional-tests, cov-unit, cov-functional, warnings
           ubuntu.26.04: unit-tests-gcc15 (the only mode)
+          ubuntu.22.04.arm64: build-arm64 (the only mode; arm64, without the
+          GUI; an arm64 Docker only)
           windows: build (the only mode)
           macos: build (default; x86_64), build-arm64 (arm64, without the GUI)
 
@@ -46,7 +48,10 @@ One run at a time builds depends with a cache: a run holds a lock on it
 depends build, or to its end; another run waits. The
 container runs as root, as in CI; afterwards the files it wrote are given back
 to the caller (not needed and not done with rootless Docker or Podman, where
-container root already is the caller). The unit-tests-tsan mode runs with
+container root already is the caller). An image whose name ends in .arm64
+builds and runs only on an arm64 Docker (docker version: server
+architecture arm64); elsewhere run.sh refuses it before any docker build or
+run. The unit-tests-tsan mode runs with
 --security-opt seccomp=unconfined, as in CI: it turns address randomisation
 off for its configure and tests, which Docker's default seccomp filter
 refuses. The sanitizer modes (unit-tests-asan, unit-tests-tsan, fuzz-corpus,
@@ -71,9 +76,22 @@ local_repo_default() {
 LOCAL_REPO="${LOCAL_REPO:-$(local_repo_default)}"
 LOCAL_LABEL=org.yacoin.build-local=1
 
+# check_image_arch <image>: fails, with a message, when the image's name ends
+# in .arm64 and the Docker server is not arm64: such an image builds and runs
+# only on an arm64 Docker.
+check_image_arch() {
+    local arch
+    [[ "$1" == *.arm64 ]] || return 0
+    arch=$(docker version -f '{{.Server.Arch}}' 2>/dev/null) || arch=""
+    [[ "$arch" != arm64 ]] || return 0
+    echo "the $1 image builds and runs only on an arm64 Docker (this one is ${arch:-unknown})" >&2
+    return 1
+}
+
 build_image() {
     local image="$1"
     [[ -f "$HERE/Dockerfile.$image" ]] || { echo "unknown image '$image'" >&2; exit 2; }
+    check_image_arch "$image" || exit 2
     docker build --label "$LOCAL_LABEL" --label "org.yacoin.build-local.tree=$(cd "$ROOT" && pwd -P)" \
         -f "$HERE/Dockerfile.$image" -t "$LOCAL_REPO:$image" "$HERE"
 }
@@ -183,10 +201,16 @@ main() {
                 build-arm64) args=("$mode") ;;
                 *) echo "the $image image has the modes build and build-arm64" >&2; exit 2 ;;
             esac ;;
+        *.arm64)
+            # build-arm64 is the arm64 image's only mode, also without one.
+            [[ $# -eq 2 ]] || mode=build-arm64
+            [[ "$mode" == build-arm64 ]] || { echo "the $image image only has the build-arm64 mode" >&2; exit 2; }
+            args=("$mode") ;;
         *) args=("$mode") ;;
     esac
     command -v docker >/dev/null 2>&1 ||
         { echo "docker is not installed or not on PATH; see doc/developer-build.md" >&2; exit 1; }
+    check_image_arch "$image" || exit 2
     src="$(cd "$src" && pwd)"
     [[ $no_cache -eq 1 || -n "$cache" ]] || cache="$(default_cache "$src")"
     # Unique per run, so two trees (or two runs) never share a name.
