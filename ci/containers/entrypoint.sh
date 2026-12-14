@@ -6,9 +6,10 @@
 #
 # Modes:
 #   build             release build (default): depends, configure, make, the
-#                     symbol check of the programs (make -C src check-symbols;
-#                     a failure stops the mode), make install into
-#                     /src/release-root. Ubuntu 22.04 image only
+#                     symbol and security checks of the programs (make -C src
+#                     check-symbols, make -C src check-security; a failure
+#                     stops the mode), make install into /src/release-root.
+#                     Ubuntu 22.04 image only
 #   build-low-difficulty
 #                     the release build with --enable-low-difficulty-for-development,
 #                     then all unit test suites of its test_bitcoin in parallel
@@ -454,9 +455,10 @@ if (( release )); then
     [[ "$MODE" != build-low-difficulty ]] || flags+=(--enable-low-difficulty-for-development)
     ./configure "${flags[@]}"
     make -j"$JOBS"
-    # contrib/devtools/symbol-check.py on every program; it prints its own
-    # heading.
+    # contrib/devtools/symbol-check.py and security-check.py on every
+    # program; they print their own headings.
     make -C src check-symbols
+    make -C src check-security
     make install DESTDIR="$SRC/release-root"
     if [[ "$MODE" == build-low-difficulty ]]; then
         # The unit tests also have to pass with the low-difficulty
