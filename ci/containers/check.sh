@@ -3788,7 +3788,7 @@ depends_args_plants() {
     if [[ $image == ubuntu.22.04 ]]; then
         plants=("build gives depends its arguments (with /cache)|s/^\( *cache_kind=depends-built\)$/\1-release/")
     else
-        plants=("unit-tests gives depends its arguments (with /cache)|s/^\( *depends_args+=(\)NO_QT=1 \(x86_64_linux_prefix=\)/\1\2/"
+        plants=("unit-tests gives depends its arguments (with /cache)|s/^\( *depends_args+=(\)NO_QT=1 \(\"\${host_var}_prefix=\)/\1\2/"
                 "unit-tests gives depends its arguments (without /cache)|s/^\( *\[\[ -d \"\$CACHE\" \]\] || depends_args+=(BASE_CACHE=\"\$SRC\/build\/docker-\$IMAGE\/depends-built\)\")$/\1-tests\")/")
     fi
     for plant in "${plants[@]}"; do

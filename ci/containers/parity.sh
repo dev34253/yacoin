@@ -28,7 +28,8 @@
 #   --modes LIST       comma-separated modes, or "none" (default: build,
 #                      unit-tests, functional-tests and build-low-difficulty
 #                      on ubuntu.22.04, unit-tests and functional-tests on
-#                      debian.13, unit-tests-gcc15 on ubuntu.26.04, build and
+#                      debian.13, unit-tests-gcc15 on ubuntu.26.04,
+#                      build-arm64 on ubuntu.22.04.arm64, build and
 #                      build-arm64 on macos, build on the others)
 #   --workdir DIR      where clones, caches and logs go (default: a new
 #                      directory under ${TMPDIR:-/tmp}); kept if a mode fails
@@ -65,6 +66,7 @@ default_modes() {
         ubuntu.22.04) echo build,unit-tests,functional-tests,build-low-difficulty ;;
         debian.13) echo unit-tests,functional-tests ;;
         ubuntu.26.04) echo unit-tests-gcc15 ;;
+        ubuntu.22.04.arm64) echo build-arm64 ;;
         macos) echo build,build-arm64 ;;
         *) echo build ;;
     esac
@@ -223,11 +225,16 @@ run_modes() {
     return "$status"
 }
 
+# Every image is known and runs on this Docker (one named *.arm64 only on an
+# arm64 one) before anything runs.
+for image in "$@"; do
+    [[ -f "$HERE/Dockerfile.$image" ]] || { echo "unknown image '$image'" >&2; exit 2; }
+    check_image_arch "$image" || exit 2
+done
 [[ -n "$workdir" ]] || workdir="$(mktemp -d "${TMPDIR:-/tmp}/yacoin-parity.XXXXXX")"
 mkdir -p "$workdir"; workdir="$(cd "$workdir" && pwd)"
 overall=0 summary=()
 for image in "$@"; do
-    [[ -f "$HERE/Dockerfile.$image" ]] || { echo "unknown image '$image'" >&2; exit 2; }
     d="$workdir/$image"; mkdir -p "$d"
     ref=$("$HERE/image-tag.sh" --repo "$REFERENCE_REPO" "$image")
     reference_image "$image" "$ref" || { overall=1; summary+=("FAIL  $image: no reference image $ref"); continue; }

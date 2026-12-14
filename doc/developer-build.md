@@ -87,18 +87,21 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
 ./dev.sh container windows                   # Windows release build; macos for macOS
 ./dev.sh container macos build-arm64         # yacoind and yacoin-cli for arm64 macOS, without the GUI
+./dev.sh container build-arm64               # ubuntu.22.04.arm64 image (an arm64 Docker only): yacoind and yacoin-cli for ARM64 Linux without the GUI, then all unit test suites
 ```
 
-Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
+Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
 `unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`,
 `cov-unit`, `cov-functional`, `unit-tests-clang19` and `compdb`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
 `build-low-difficulty`, `unit-tests`, `no-wallet`, `functional-tests`, `cov-unit`, `cov-functional` and `warnings`; of the Ubuntu
-26.04 image (gcc 15.2): `unit-tests-gcc15` only; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
+26.04 image (gcc 15.2): `unit-tests-gcc15` only; of the Ubuntu 22.04 arm64 image (gcc 11.4; it builds and runs only on an arm64
+Docker): `build-arm64` only, the release build of `yacoind` and `yacoin-cli` for ARM64 Linux without the GUI, then all unit test
+suites; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
 `build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI. Without an image, `build`,
-`build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, `unit-tests-gcc15` in `ubuntu.26.04`, every other
-mode in `debian.13`. The release programs
-are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the Debian 13 and Ubuntu 26.04 images refuse `build` and
-`build-low-difficulty`.
+`build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, `unit-tests-gcc15` in `ubuntu.26.04`, `build-arm64`
+in `ubuntu.22.04.arm64`, every other mode in `debian.13`. The release programs
+are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor), those for ARM64 Linux in the Ubuntu 22.04 arm64 image; the
+Debian 13, Ubuntu 26.04 and Ubuntu 22.04 arm64 images refuse `build` and `build-low-difficulty`.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
   in `build/docker-<image>/depends/`; `unit-tests-gcc15` and `unit-tests-clang19` against depends built with their compiler in
@@ -149,7 +152,7 @@ are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the D
   too. `./dev.sh cov` always runs every script.
 - Options of `ci/containers/run.sh` (`--help`) go before the image, for example `./dev.sh container --no-cache unit-tests`,
   `--cpus 4` (a CPU limit for the container, as on a CI runner; in the Linux images the default `JOBS` follows it) or `--src <dir>` for another tree.
-- CI runs these images, built from `ci/containers/`, under tags that name the files they were built from:
+- CI runs the images of its jobs, built from `ci/containers/`, under tags that name the files they were built from:
   `ci/containers/image-tag.sh <image>` prints the tag (`ghcr.io/dev34253/yacoin-build:<image>-<hash>`). Images built on `master` are
   published under it, so `docker pull "$(ci/containers/image-tag.sh debian.13)"` gets the image CI uses for this checkout once
   `master` has it; `./dev.sh container` builds it locally instead.
@@ -303,8 +306,9 @@ the same paths. To clear the cache, remove the directory; the next
   again. The host builds of
   `dev.sh` do not use `depends/<host>/`, `depends/built/`, `depends/sources/`,
   `depends/work/` or `.devbuild/ccache/` in the checkout. The release modes of
-  `./dev.sh container` (`build`, `build-low-difficulty`, `windows`, `macos`,
-  `macos build-arm64`) install their dependencies into `depends/<host>/`,
+  `./dev.sh container` (`build`, `build-low-difficulty`, `build-arm64`,
+  `windows`, `macos`, `macos build-arm64`) install their dependencies into
+  `depends/<host>/`,
   and all container modes use `depends/work/`; with `--no-cache` they also
   use `depends/sources/`, and the release modes `depends/built/`. Remove
   these only when no container build needs them.

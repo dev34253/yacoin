@@ -1,13 +1,14 @@
 # YaCoin Build Environment
 
-This directory holds the definitions of the Docker build images that CI uses. CI runs each image under a tag computed from the files that go
-into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)). The base images are pinned by digest, the Debian 13, Ubuntu 26.04, Windows and macOS images' apt packages and the Ubuntu 22.04 image's ccache come from a dated snapshot, the lcov release of the Debian 13 and Ubuntu 22.04 images is pinned and checked, the macOS entrypoint checks the SHA-256 of
+This directory holds the definitions of the Docker build images. CI runs the images of its jobs under a tag computed from the files that go
+into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)), so each image has a tag of
+its own. The base images are pinned by digest, the Debian 13, Ubuntu 26.04, Ubuntu 22.04 arm64, Windows and macOS images' apt packages and the Ubuntu 22.04 image's ccache come from a dated snapshot, the lcov release of the Debian 13 and Ubuntu 22.04 images is pinned and checked, the macOS entrypoint checks the SHA-256 of
 the macOS SDK file before unpacking it, and the entrypoints create the ccache config before the build. Each image has its distribution's ccache
 (`/usr/bin/ccache`), which `configure` finds on `PATH`.
 
 | File | What it is |
 |---|---|
-| `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `windows`, `macos` |
+| `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `windows`, `macos` |
 | `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, the Windows release build, and the macOS release builds for x86_64 and arm64 |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, of `all-jobs-passed.sh` and of `macos-arm64-tests.sh` |
@@ -21,7 +22,8 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 ./dev.sh container unit-tests                  # debian.13 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
 ci/containers/run.sh macos build-arm64          # yacoind and yacoin-cli for arm64 macOS
-ci/containers/check.sh                          # all images: lint, format, tag, static, depends, openssl, devsh, build, smoke, ccache
+ci/containers/run.sh ubuntu.22.04.arm64         # yacoind and yacoin-cli for ARM64 Linux, then their unit tests (an arm64 Docker)
+ci/containers/check.sh                          # all images (build, smoke and ccache leave an .arm64 one out on another Docker): lint, format, tag, static, depends, openssl, devsh, build, smoke, ccache
 ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
 ci/containers/check.sh --steps format           # the format of the C and C++ lines a change adds or modifies
 ci/containers/image-tag.sh debian.13            # the tag CI runs the debian.13 image under
@@ -61,6 +63,13 @@ the files it wrote back to the caller afterwards.
   ccache 4.12; its packages are `build-essential libtool autotools-dev automake pkg-config bsdextrautils gperf xz-utils bzip2 curl
   git python3 ccache` and `ca-certificates`, without recommended packages, all from the Ubuntu snapshot the Dockerfile names
   (`check.sh`'s smoke step checks that the image's apt sources name only that snapshot)
+- `Dockerfile.ubuntu.22.04.arm64` - Ubuntu 22.04 arm64 environment of the `build-arm64` mode, its only mode, with gcc and g++ 11.4
+  and ccache 4.5; its packages are `build-essential libtool autotools-dev automake pkg-config bsdmainutils curl git python3 file
+  ccache` and `ca-certificates`, without recommended packages, all from the Ubuntu snapshot the Dockerfile names (`check.sh`'s smoke
+  step checks that the image's apt sources name only that snapshot). It builds and runs only on an arm64 Docker (`docker version`
+  reports the server architecture `arm64`): its build stops on another architecture, `run.sh`, `parity.sh` and `./dev.sh container`
+  refuse it elsewhere before any docker build or run, and `check.sh` leaves it out of its `build`, `smoke`, `ccache` and `cache`
+  steps there; `ccache` and `cache` leave it out on an arm64 Docker too, as they run no `build-arm64`
 
 ### Cross-Platform Builds
 - `Dockerfile.windows` - Windows cross-compilation environment on Ubuntu 22.04 with MinGW-w64 8.0.0, gcc 10.3 (posix threads) and
@@ -87,17 +96,19 @@ ci/containers/run.sh --print-tag ubuntu.22.04  # this clone's tag of the image
 
 Both build the image and run the mode in it; `--no-image-build` runs the existing local image without building it first.
 Without an image, `./dev.sh container` runs `build`, `build-low-difficulty`, `warnings` and no mode (`build`) in `ubuntu.22.04`,
-`unit-tests-gcc15` in `ubuntu.26.04` and every other mode in `debian.13`.
+`unit-tests-gcc15` in `ubuntu.26.04`, `build-arm64` in `ubuntu.22.04.arm64` and every other mode in `debian.13`.
 
 ## Linux image modes, jobs and cache
 
-The Linux images (`Dockerfile.debian.13`, `Dockerfile.ubuntu.22.04`, `Dockerfile.ubuntu.26.04`) run `entrypoint.sh`. It takes an
-optional mode as its argument:
+The Linux images (`Dockerfile.debian.13`, `Dockerfile.ubuntu.22.04`, `Dockerfile.ubuntu.26.04`, `Dockerfile.ubuntu.22.04.arm64`) run
+`entrypoint.sh`. It builds for the machine it runs on (`uname -m`): `x86_64-pc-linux-gnu` on x86_64, `aarch64-linux-gnu` on aarch64; it
+stops on any other machine. It takes an optional mode as its argument:
 
 | Mode | What it does |
 |---|---|
 | `build` (default) | Release build: depends, configure (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/`), make, the symbol check (`make -C src check-symbols`: `contrib/devtools/symbol-check.py` on every program) and the security check (`make -C src check-security`: `contrib/devtools/security-check.py` on every program; a failure of either stops the mode), `make install` into `/src/release-root` |
 | `build-low-difficulty` | The release build with `--enable-low-difficulty-for-development` (mainnet proof-of-work limits relaxed, for miner tests), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-low-difficulty/unit-test-logs`), then the functional test scripts listed in `/src/test/functional/regtest-excluded-scripts` on that build, `FTEST_JOBS` (default 4) in parallel (`test_runner.py --include-file`; data and logs in `/src/build/docker-<image>/build-low-difficulty/test/tmp`); a listed name that is not a script of the runner fails the mode |
+| `build-arm64` | The release build for ARM64 Linux (`aarch64-linux-gnu`) without the GUI: depends with `NO_QT=1`, configure with the options of `build` and `--without-gui`, make, the symbol and security checks, `make install` into `/src/release-root`; then the file type of `yacoind` and `yacoin-cli` there (`file`; the mode stops unless both are arm64 programs), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-arm64/unit-test-logs`). Ubuntu 22.04 arm64 image only, on an arm64 machine; that image refuses every other mode |
 | `unit-tests` | Builds `test_bitcoin` and `bench_yacoin` (`--enable-bench`, mainnet consensus), runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`), then prints the CPU model and runs every benchmark once in a short mode (`bench_yacoin -time=0.01`); a failed benchmark fails the mode. See `doc/benchmarking.md` |
 | `no-wallet` | `unit-tests` with `--disable-wallet`, also building `yacoind` and `yacoin-cli`; then prints the `-version` line and the option groups of `-help`, and runs `feature_help.py` and `rpc_help.py` on this build (`test_runner.py --chain=regtest`); a missing binary or a failed script fails the mode |
 | `unit-tests-asan` | `unit-tests` under AddressSanitizer, LeakSanitizer and UBSan, with the sanitizer flags of `dev.sh`'s `asan` variant (`-fsanitize=address,undefined -fno-sanitize-recover=undefined`, `--with-asm=no`, mainnet consensus) and `-g1` instead of `-g`: `-g1` keeps symbolized stack traces with file and line; the generated code is the same as with `-g` (objects compared after `objcopy --strip-debug`). `SANITIZE=address` builds with AddressSanitizer and LeakSanitizer only, `SANITIZE=undefined` with UBSan only (`-fsanitize=undefined -fno-sanitize-recover=undefined`); unset, with both; any other value stops the mode before the build. The suites run with `ASAN_OPTIONS=detect_leaks=1`, `LSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/lsan` and `UBSAN_OPTIONS=print_stacktrace=1`, so any report that is not suppressed fails its suite and the mode. The test cases listed in `/src/test/sanitizer_suppressions/asan-excluded-cases` are left out of every suite (`run-unit-suites.sh --exclude-cases`), as by `./dev.sh asan`, whatever `SANITIZE` says. Debian 13 image only; the others refuse it |
@@ -131,7 +142,9 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
   prefix, `/src/build/docker-<image>/depends`, apart from the release build modes
   (`build`, `build-low-difficulty`), which install into the usual
   `/src/depends/x86_64-pc-linux-gnu` and share their depends packages and
-  ccache directory in `/cache`, and the compiler modes (`unit-tests-gcc15`,
+  ccache directory in `/cache`, `build-arm64`, which installs into
+  `/src/depends/aarch64-linux-gnu` and keeps its depends packages and ccache
+  in `/cache/ubuntu.22.04.arm64`, its own image's, and the compiler modes (`unit-tests-gcc15`,
   `unit-tests-clang19`), which install into
   `/src/build/docker-<image>/depends-<mode>` and keep their depends packages
   in `/cache/<image>/depends-built-<mode>`.
@@ -363,7 +376,7 @@ How a job gets its image:
    `image-tag.sh --inputs <image>` lists them, and the job log shows them. Any change to these files gives a new tag; other files here
    (the scripts, this README) do not.
 2. The job asks the GitHub Container Registry whether the tag exists (`registry-state.sh` in the action: the registry API, so "missing"
-   and "error" are told apart) and pulls it if so. The publishing job of each image (`functional-tests` for `debian.13`,
+   and "error" are told apart) and pulls it if so. The job that publishes an image (`functional-tests` for `debian.13`,
    `build-ubuntu-2204`, `build-windows`, `build-macos`, `unit-tests-gcc15` for `ubuntu.26.04`) logs in first with the job's token
    (`packages: write`); the other jobs, `build-macos-arm64` among them, ask anonymously, which needs the package to be public.
    `test-image-tag.sh` checks that exactly these five jobs publish.
@@ -371,7 +384,7 @@ How a job gets its image:
    registry repository (`ghcr.io/<owner>/yacoin-build:<image>-buildcache`, `mode=max`); every build reads it, and a failed read (no cache
    yet, or an anonymous read of a private package) only means a build without cache. A pull request that changes an image therefore
    builds and tests that image.
-4. On a push to `master`, the publishing job of each image then checks again that the tag is still missing and pushes it, and writes
+4. On a push to `master`, the job that publishes an image then checks again that the tag is still missing and pushes it, and writes
    the layer cache. On `master` any registry error fails the job instead of leading to a build and a push over an existing tag. Other
    branches, tags and pull requests never write to the registry and fall back to a local build on a registry error (the log says why),
    so the registry only holds images and caches built from `master`.
