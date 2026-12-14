@@ -187,9 +187,11 @@ jobs:
             build/docker-*/functional-tests-asan/config.log
           retention-days: 14
   unit-tests:
-    # The lint of the scripts, workflows and sources (check.sh lint), then the
-    # mainnet consensus build of test_bitcoin and bench_yacoin, every unit
-    # test suite in parallel, then every benchmark once in a short mode
+    # The lint of the scripts, workflows and sources (check.sh lint), the
+    # format of the C and C++ lines the commit adds or modifies (check.sh
+    # format), then the mainnet consensus build of test_bitcoin and
+    # bench_yacoin, every unit test suite in parallel, then every benchmark
+    # once in a short mode
     # (unit-tests mode of the yacoin-build image), then the same for the
     # build without the wallet, with feature_help.py and rpc_help.py on it
     # (no-wallet mode; one ccache entry holds both builds). Restores the
@@ -203,6 +205,10 @@ jobs:
       IMAGE: debian.13
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          # The commit and its parents: the format step compares with the
+          # first parent.
+          fetch-depth: 2
       - name: lint
         # bash -n, shellcheck and the pipe check on the CI and developer
         # scripts, actionlint on the workflows, the source checks of
@@ -226,6 +232,15 @@ jobs:
           echo "KEY_DEPENDS=functional-tests-depends-$image_key-${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}" >> "$GITHUB_ENV"
           echo "KEY_CCACHE_PREFIX=unit-tests-ccache-$image_key-" >> "$GITHUB_ENV"
           echo "KEY_CCACHE=unit-tests-ccache-$image_key-$GITHUB_SHA" >> "$GITHUB_ENV"
+      - name: format of the changed C++ lines
+        # clang-format on the C and C++ lines this commit adds or modifies
+        # against its first parent, in the debian.13 test image of this job
+        # (ci/containers/README.md, "Format").
+        timeout-minutes: 5
+        env:
+          FORMAT_IMAGE: ${{ steps.image.outputs.tag }}
+          FORMAT_BASE: HEAD^1
+        run: ci/containers/check.sh --steps format
       - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
         id: depends
         with:
@@ -264,7 +279,7 @@ jobs:
           # A step timeout may kill docker run without stopping the container.
           docker rm -f unit-tests no-wallet 2>/dev/null || true
           # The nodes write their datadirs with umask 077 as root.
-          sudo chown -R "$(id -u):$(id -g)" "$UNIT_CACHE"
+          if [ -d "$UNIT_CACHE" ]; then sudo chown -R "$(id -u):$(id -g)" "$UNIT_CACHE"; fi
           if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.ccache.outputs.cache-hit != 'true' }}
