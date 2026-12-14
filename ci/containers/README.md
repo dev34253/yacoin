@@ -2,13 +2,13 @@
 
 This directory holds the definitions of the Docker build images. CI runs the images of its jobs under a tag computed from the files that go
 into it, `ghcr.io/dev34253/yacoin-build:<image>-<hash>` (`image-tag.sh`; see [GitHub Actions](#github-actions)), so each image has a tag of
-its own. The base images are pinned by digest, the Debian 13, Ubuntu 26.04, Ubuntu 22.04 arm64, Windows and macOS images' apt packages and the Ubuntu 22.04 image's ccache come from a dated snapshot, the lcov release of the Debian 13 and Ubuntu 22.04 images is pinned and checked, the macOS entrypoint checks the SHA-256 of
+its own. The base images are pinned by digest, the Debian 13, Ubuntu 26.04, Ubuntu 22.04 arm64, Ubuntu 22.04 cross-arm64, Windows and macOS images' apt packages and the Ubuntu 22.04 image's ccache come from a dated snapshot, the lcov release of the Debian 13 and Ubuntu 22.04 images is pinned and checked, the macOS entrypoint checks the SHA-256 of
 the macOS SDK file before unpacking it, and the entrypoints create the ccache config before the build. Each image has its distribution's ccache
 (`/usr/bin/ccache`), which `configure` finds on `PATH`.
 
 | File | What it is |
 |---|---|
-| `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `windows`, `macos` |
+| `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `ubuntu.22.04.cross-arm64`, `windows`, `macos` |
 | `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, the Windows release build, and the macOS release builds for x86_64 and arm64 |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, of `all-jobs-passed.sh` and of `macos-arm64-tests.sh` |
@@ -16,14 +16,15 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `macos-arm64-tests.sh` | Runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`) of the arm64 macOS programs on an arm64 Mac |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
 | `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), the format of the C and C++ lines a change adds or modifies (see [Format](#format)), image tags, digest pins, depends' prefix stamp, depends' OpenSSL for x86_64 Linux without `<termio.h>` and `dev.sh`'s shared cache (all three without Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
-| `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone |
+| `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone; it refuses `ubuntu.22.04.cross-arm64`, which CI does not publish |
 
 ```bash
 ./dev.sh container unit-tests                  # debian.13 image, unit-tests mode, on this checkout
 ci/containers/run.sh windows                    # the Windows release build
 ci/containers/run.sh macos build-arm64          # yacoind and yacoin-cli for arm64 macOS
 ci/containers/run.sh ubuntu.22.04.arm64         # yacoind and yacoin-cli for ARM64 Linux, then their unit tests (an arm64 Docker)
-ci/containers/check.sh                          # all images (build, smoke and ccache leave an .arm64 one out on another Docker): lint, format, tag, static, depends, openssl, devsh, build, smoke, ccache
+ci/containers/run.sh ubuntu.22.04.cross-arm64   # the same on an x86_64 machine, the unit tests under qemu-aarch64 (an amd64 Docker)
+ci/containers/check.sh                          # all images (build, smoke and ccache leave an .arm64 one out on another Docker, a .cross-arm64 one on a Docker that reports another architecture): lint, format, tag, static, depends, openssl, devsh, build, smoke, ccache
 ci/containers/check.sh --steps lint             # the lint of the scripts, workflows and sources, as CI runs it
 ci/containers/check.sh --steps format           # the format of the C and C++ lines a change adds or modifies
 ci/containers/image-tag.sh debian.13            # the tag CI runs the debian.13 image under
@@ -70,6 +71,16 @@ the files it wrote back to the caller afterwards.
   reports the server architecture `arm64`): its build stops on another architecture, `run.sh`, `parity.sh` and `./dev.sh container`
   refuse it elsewhere before any docker build or run, and `check.sh` leaves it out of its `build`, `smoke`, `ccache` and `cache`
   steps there; `ccache` and `cache` leave it out on an arm64 Docker too, as they run no `build-arm64`
+- `Dockerfile.ubuntu.22.04.cross-arm64` - Ubuntu 22.04 environment of the `build-arm64-cross` mode, its only mode, which builds the
+  programs of `build-arm64` on an x86_64 machine: gcc and g++ 11.4 for `aarch64-linux-gnu` (Ubuntu 22.04's cross compiler) with
+  binutils 2.38 and the arm64 C library, qemu-user 6.2 (`qemu-aarch64`) and ccache 4.5; its packages are those of the Ubuntu 22.04
+  arm64 image plus `g++-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-user`, without recommended packages, all from the Ubuntu
+  snapshot the Dockerfile names, installed with the method of the Ubuntu 22.04 arm64 image (`check.sh`'s smoke step checks that the
+  image's apt sources name only that snapshot). It builds and runs only on an amd64 Docker: its build stops on another
+  architecture, `run.sh` and `./dev.sh container` refuse it before any docker build or run on a Docker that reports another server
+  architecture (one that reports none runs it), and `check.sh` leaves it out of its `build`, `smoke`, `ccache` and `cache` steps
+  there; `cache` leaves it out on an amd64 Docker too, as its mode also runs the unit tests. CI does not run its mode and does not
+  publish it, so `parity.sh` refuses it
 
 ### Cross-Platform Builds
 - `Dockerfile.windows` - Windows cross-compilation environment on Ubuntu 22.04 with MinGW-w64 8.0.0, gcc 10.3 (posix threads) and
@@ -96,19 +107,22 @@ ci/containers/run.sh --print-tag ubuntu.22.04  # this clone's tag of the image
 
 Both build the image and run the mode in it; `--no-image-build` runs the existing local image without building it first.
 Without an image, `./dev.sh container` runs `build`, `build-low-difficulty`, `warnings` and no mode (`build`) in `ubuntu.22.04`,
-`unit-tests-gcc15` in `ubuntu.26.04`, `build-arm64` in `ubuntu.22.04.arm64` and every other mode in `debian.13`.
+`unit-tests-gcc15` in `ubuntu.26.04`, `build-arm64` in `ubuntu.22.04.arm64`, `build-arm64-cross` in `ubuntu.22.04.cross-arm64` and
+every other mode in `debian.13`.
 
 ## Linux image modes, jobs and cache
 
-The Linux images (`Dockerfile.debian.13`, `Dockerfile.ubuntu.22.04`, `Dockerfile.ubuntu.26.04`, `Dockerfile.ubuntu.22.04.arm64`) run
-`entrypoint.sh`. It builds for the machine it runs on (`uname -m`): `x86_64-pc-linux-gnu` on x86_64, `aarch64-linux-gnu` on aarch64; it
-stops on any other machine. It takes an optional mode as its argument:
+The Linux images (`Dockerfile.debian.13`, `Dockerfile.ubuntu.22.04`, `Dockerfile.ubuntu.26.04`, `Dockerfile.ubuntu.22.04.arm64`,
+`Dockerfile.ubuntu.22.04.cross-arm64`) run `entrypoint.sh`. It builds for the machine it runs on (`uname -m`): `x86_64-pc-linux-gnu` on
+x86_64, `aarch64-linux-gnu` on aarch64; it stops on any other machine. `build-arm64-cross` builds for `aarch64-linux-gnu` on an x86_64
+machine. It takes an optional mode as its argument:
 
 | Mode | What it does |
 |---|---|
 | `build` (default) | Release build: depends, configure (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/`), make, the symbol check (`make -C src check-symbols`: `contrib/devtools/symbol-check.py` on every program) and the security check (`make -C src check-security`: `contrib/devtools/security-check.py` on every program; a failure of either stops the mode), `make install` into `/src/release-root` |
 | `build-low-difficulty` | The release build with `--enable-low-difficulty-for-development` (mainnet proof-of-work limits relaxed, for miner tests), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-low-difficulty/unit-test-logs`), then the functional test scripts listed in `/src/test/functional/regtest-excluded-scripts` on that build, `FTEST_JOBS` (default 4) in parallel (`test_runner.py --include-file`; data and logs in `/src/build/docker-<image>/build-low-difficulty/test/tmp`); a listed name that is not a script of the runner fails the mode |
 | `build-arm64` | The release build for ARM64 Linux (`aarch64-linux-gnu`) without the GUI: depends with `NO_QT=1`, configure with the options of `build` and `--without-gui`, make, the symbol and security checks, `make install` into `/src/release-root`; then the file type of `yacoind` and `yacoin-cli` there (`file`; the mode stops unless both are arm64 programs), then all unit test suites of its `src/test/test_bitcoin` in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/build-arm64/unit-test-logs`). Ubuntu 22.04 arm64 image only, on an arm64 machine; that image refuses every other mode |
+| `build-arm64-cross` | `build-arm64` on an x86_64 machine: depends, configure and make with the image's cross compiler for `aarch64-linux-gnu` (`aarch64-linux-gnu-gcc` and `-g++`, gcc 11.4), the symbol and security checks, `make install` into `/src/release-root` and the file types as there, then all unit test suites of its `src/test/test_bitcoin` in parallel under `qemu-aarch64 -L /usr/aarch64-linux-gnu` (`contrib/devtools/run-unit-suites.sh` runs `/src/build/docker-<image>/build-arm64-cross/test_bitcoin-qemu`, a script that starts `qemu-aarch64` with the program; logs in `/src/build/docker-<image>/build-arm64-cross/unit-test-logs`). It stops before depends without `aarch64-linux-gnu-gcc`, `aarch64-linux-gnu-g++` or `qemu-aarch64`. The programs are cross-compiled with gcc 11.4 for `aarch64-linux-gnu`, and the unit tests run under `qemu-aarch64` on the x86_64 machine. The CI job `build-ubuntu-2204-arm64` builds and runs them on an arm64 machine. Ubuntu 22.04 cross-arm64 image only, on an x86_64 machine; that image refuses every other mode |
 | `unit-tests` | Builds `test_bitcoin` and `bench_yacoin` (`--enable-bench`, mainnet consensus), runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`), then prints the CPU model and runs every benchmark once in a short mode (`bench_yacoin -time=0.01`); a failed benchmark fails the mode. See `doc/benchmarking.md` |
 | `no-wallet` | `unit-tests` with `--disable-wallet`, also building `yacoind` and `yacoin-cli`; then prints the `-version` line and the option groups of `-help`, and runs `feature_help.py` and `rpc_help.py` on this build (`test_runner.py --chain=regtest`); a missing binary or a failed script fails the mode |
 | `unit-tests-asan` | `unit-tests` under AddressSanitizer, LeakSanitizer and UBSan, with the sanitizer flags of `dev.sh`'s `asan` variant (`-fsanitize=address,undefined -fno-sanitize-recover=undefined`, `--with-asm=no`, mainnet consensus) and `-g1` instead of `-g`: `-g1` keeps symbolized stack traces with file and line; the generated code is the same as with `-g` (objects compared after `objcopy --strip-debug`). `SANITIZE=address` builds with AddressSanitizer and LeakSanitizer only, `SANITIZE=undefined` with UBSan only (`-fsanitize=undefined -fno-sanitize-recover=undefined`); unset, with both; any other value stops the mode before the build. The suites run with `ASAN_OPTIONS=detect_leaks=1`, `LSAN_OPTIONS=suppressions=/src/test/sanitizer_suppressions/lsan` and `UBSAN_OPTIONS=print_stacktrace=1`, so any report that is not suppressed fails its suite and the mode. The test cases listed in `/src/test/sanitizer_suppressions/asan-excluded-cases` are left out of every suite (`run-unit-suites.sh --exclude-cases`), as by `./dev.sh asan`, whatever `SANITIZE` says. Debian 13 image only; the others refuse it |
@@ -144,7 +158,10 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
   `/src/depends/x86_64-pc-linux-gnu` and share their depends packages and
   ccache directory in `/cache`, `build-arm64`, which installs into
   `/src/depends/aarch64-linux-gnu` and keeps its depends packages and ccache
-  in `/cache/ubuntu.22.04.arm64`, its own image's, and the compiler modes (`unit-tests-gcc15`,
+  in `/cache/ubuntu.22.04.arm64`, its own image's, `build-arm64-cross`,
+  which installs into the same `/src/depends/aarch64-linux-gnu` and keeps
+  its depends packages and ccache in `/cache/ubuntu.22.04.cross-arm64`, and
+  the compiler modes (`unit-tests-gcc15`,
   `unit-tests-clang19`), which install into
   `/src/build/docker-<image>/depends-<mode>` and keep their depends packages
   in `/cache/<image>/depends-built-<mode>`.
