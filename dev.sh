@@ -4,10 +4,9 @@
 # Always builds against the pinned libraries from depends/ (never system
 # libraries), so local builds use the same dependency versions as CI.
 # Build output and test data stay inside .devbuild/ and build/; the compiler
-# cache, the built dependencies, the caches of the container runs, the
-# archives of the lint tools and the clang-format-19 package are in one cache
-# directory that all checkouts share (DEV_CACHE). See doc/developer-build.md
-# for the workflow.
+# cache, the built dependencies, the caches of the container runs and the
+# archives of the lint tools are in one cache directory that all checkouts
+# share (DEV_CACHE). See doc/developer-build.md for the workflow.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,8 +21,7 @@ JOBS="${JOBS:-$(nproc)}"
 # The cache shared by all checkouts: ccache, the depends sources, and per set
 # of depends inputs (key) the built packages, depends' work area and the
 # install prefix, and the cache of the container runs (ci/containers/run.sh);
-# lint/ holds the archives of the lint tools and the clang-format-19 package
-# (ci/containers/check.sh).
+# lint/ holds the archives of the lint tools (ci/containers/check.sh).
 # Packages contain their install prefix, so checkouts with the same recipes
 # share one prefix at one path, and other recipes get their own. One path
 # for every spelling of the directory (symlinks, "..", a trailing slash), as
@@ -110,7 +108,10 @@ Usage: ./dev.sh <command> [args]
                           and the other modes in debian.13;
                           options, e.g. --cpus N: ci/containers/run.sh --help;
                           "container macos build-arm64": the arm64 macOS
-                          daemon build)
+                          daemon build; "container compdb":
+                          compile_commands.json for clangd, which
+                          ci/containers/clangd.sh runs in the debian.13
+                          image)
 
 Variants: dev (mainnet consensus, no GUI, -O1 -g),
           release (default optimisation),
@@ -118,9 +119,8 @@ Variants: dev (mainnet consensus, no GUI, -O1 -g),
           cov (coverage build used by "cov")
 
 Cache shared by all checkouts (ccache, the built dependencies, the
-container caches, and the lint tools and the clang-format-19 package of
-ci/containers/check.sh; DEV_CACHE sets it, removing the directory clears
-it):
+container caches and the lint tools of ci/containers/check.sh; DEV_CACHE
+sets it, removing the directory clears it):
   $DEV_CACHE
 EOF
 }
@@ -466,7 +466,7 @@ cmd_container() {
         esac
     done
     case "${1:-}" in
-        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19) ;;
+        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb) ;;
         *) image="$1"; shift ;;
     esac
     if [[ -z "$image" ]]; then

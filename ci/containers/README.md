@@ -49,8 +49,9 @@ the files it wrote back to the caller afterwards.
 
 ### Linux Builds
 - `Dockerfile.debian.13` - Debian 13 test environment: the test, sanitizer, coverage and fuzz modes and `unit-tests-clang19`, which CI runs here, with gcc
-  and g++ 14.2 and gcc-multilib, clang 19.1.7 with libFuzzer, the sanitizer runtimes and LLVM 19 (`llvm-symbolizer`), Python 3.13 and
-  ccache 4.11, all from the Debian snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name
+  and g++ 14.2 and gcc-multilib, clang 19.1.7 with libFuzzer, the sanitizer runtimes and LLVM 19 (`llvm-symbolizer`), Python 3.13,
+  ccache 4.11, bear 3.1.6 (the `compdb` mode), clangd 19.1.7 (`clangd-19`, for `clangd.sh`) and clang-format 19.1.7 (`clang-format-19`,
+  for the format step), all from the Debian snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name
   only that snapshot), and lcov 2.6 for the coverage modes (from the release tarball of
   [linux-test-project/lcov](https://github.com/linux-test-project/lcov/releases), checked against its SHA-256; Debian 13 ships
   2.3.1). It has no release build mode: the release programs keep the glibc 2.35 floor of the Ubuntu 22.04 image
@@ -108,6 +109,7 @@ optional mode as its argument:
 | `cov-functional` | The coverage build of `cov-unit` and `make cov-functional`: the functional test scripts of `functional-tests` but the extended ones, `FTEST_JOBS` (default 4) in parallel, with `--timeout-factor` from `FTEST_TIMEOUT_FACTOR`. With `FTEST_SHARD=K/N` (passed to make) the run takes only shard K of N of the scripts. Needs lcov 2.6 or newer (the Debian 13 and Ubuntu 22.04 images) |
 | `warnings` | Prints the first line of `g++ --version`, builds the default targets (`yacoind`, `yacoin-cli`, `test_bitcoin`; mainnet consensus) with `-O1 -g` and configure's warning flags (C files are compiled without configure's warning flags) into `/src/build/docker-<image>/warnings/build.log` (`make --output-sync=target`, so the diagnostics of one compile stay together, also those ccache replays), then runs `contrib/devtools/warning-count.py` on that log with the recorded values of `contrib/devtools/warning-counts.json`: it prints the number of emitted lines and of unique locations (a file, line, column and class) of every warning class and every component, and fails when a class has more unique locations than its recorded value or none recorded, listing that class's locations. The mode also fails when the build fails (printing its error lines and the end of the log), makes no `yacoind`, `yacoin-cli` or `test_bitcoin`, or prints no warning while the recorded values total more than 0; a malformed values file stops it before the build. The tables in Markdown go to `/src/build/docker-<image>/warnings/warning-count.md`. Ubuntu 22.04 image only; the others refuse it |
 | `unit-tests-gcc15` | Builds depends with Qt and the image's gcc 15 (`x86_64_linux_CC="gcc -m64"`, `x86_64_linux_CXX="g++ -m64"`) into its own prefix, `/src/build/docker-<image>/depends-unit-tests-gcc15` (packages cached in `/cache/<image>/depends-built-unit-tests-gcc15`), configures out of tree with the release build's configure options and the tests (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache --with-gui=qt5`), builds `yacoind`, `yacoin-cli`, `test_bitcoin` and `yacoin-qt`, then runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/unit-tests-gcc15/unit-test-logs`). Before depends it prints the first line of `--version` of the C and C++ compiler depends gets, after configure that of configure's `CC` and `CXX` (as the build's Makefile names them), and it stops unless each of the four is gcc 15. A failed suite or a missing program fails the mode. Ubuntu 26.04 image only; that image refuses every other mode |
+| `compdb` | Configures as `unit-tests` does (no GUI; `yacoind`, `yacoin-cli`, `test_bitcoin`, `bench_yacoin`) and builds the default targets under `bear`, which records the compile command of each file that make compiles, and not those of depends or configure, in `/src/build/docker-<image>/compdb/compile_commands.json`. After make succeeded, that file replaces `/src/compile_commands.json` (ignored by git) and the mode prints the number of its entries. A failed make fails the mode, and a make that compiled nothing stops it; either leaves `/src/compile_commands.json` as it was. For `clangd.sh`, see [Code intelligence](#code-intelligence). Debian 13 image only; the others refuse it |
 | `unit-tests-clang19` | `unit-tests-gcc15` with the image's clang 19 (`/usr/lib/llvm-19/bin` first on `PATH`, `x86_64_linux_CC="clang -m64"`, `x86_64_linux_CXX="clang++ -m64"`): depends without Qt (`NO_QT=1`) into `/src/build/docker-<image>/depends-unit-tests-clang19`, configure with `--without-gui` instead of `--with-gui=qt5`, no `yacoin-qt`; it stops unless each compiler is clang 19, and for a host other than `x86_64-pc-linux-gnu`. Debian 13 image only; the others refuse it |
 
 ```bash
@@ -122,11 +124,11 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
 `run.sh` and `./dev.sh container` pass `SANITIZE` and `FTEST_SHARD` on to the container, e.g.
 `FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan`.
 
-- The test modes build out of tree in
+- The test modes and `compdb` build out of tree in
   `/src/build/docker-<image>/<mode>`, which is recreated on every run, and
   refuse a tree that was configured in place (run `make distclean` there).
-- The test modes install depends without Qt into their own prefix,
-  `/src/build/docker-<image>/depends`, apart from the release build modes
+- The test modes and `compdb` install depends without Qt into their own
+  prefix, `/src/build/docker-<image>/depends`, apart from the release build modes
   (`build`, `build-low-difficulty`), which install into the usual
   `/src/depends/x86_64-pc-linux-gnu` and share their depends packages and
   ccache directory in `/cache`, and the compiler modes (`unit-tests-gcc15`,
@@ -177,6 +179,40 @@ docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-
   compiler for `src/secp256k1` when it checks for one. Otherwise it stops
   before make with a message naming the log and the check, or the missing
   log.
+
+## Code intelligence
+
+`./dev.sh container compdb` and `ci/containers/clangd.sh` give editors and other LSP clients the code intelligence of clangd (go to
+definition, find references, diagnostics) with the compiler flags, system headers and depends headers of the Debian 13 image. Both need an
+x86_64 host with Docker (the image is built for x86_64).
+
+```bash
+./dev.sh container compdb                                 # writes compile_commands.json at the root of the tree
+ci/containers/clangd.sh --version                         # clangd of the image
+/path/to/yacoin/ci/containers/clangd.sh                   # the command an editor starts as its clangd
+ci/containers/clangd.sh --host-path=/path/to/yacoin       # when the editor names the tree by another path
+```
+
+- `compdb` (above) writes `compile_commands.json` with the paths inside the container (`/src/...`), so it serves clangd in the image only;
+  a `compile_commands.json` written by a tool on the host does not work with `clangd.sh` (it says so on stderr). The mode recreates its
+  build directory at its start, so from then until a run succeeds clangd misses the headers generated there (the config header and
+  `obj/build.h`). Like every container mode it runs `autogen.sh` in the tree: run no host build of the same tree at the same time. Its ccache
+  entries are its own: with `-g`, ccache keys an entry on the working directory.
+- `ci/containers/clangd.sh [--no-image-build] [--host-path=DIR] [clangd option...]` builds this clone's `debian.13` image, as `run.sh`
+  does (`--no-image-build` runs the existing image), and runs `clangd-19` in it as a language server on stdin and stdout. The tree is
+  mounted read-only at `/src`, and `.cache/clangd/` of the tree, where clangd keeps its index (ignored by git), writable. clangd runs as the
+  calling user, without network, reads `/src/compile_commands.json` (`--compile-commands-dir=/src`) and translates paths between the
+  tree on the host and `/src` (`--path-mappings=<host path>=/src`). Its other arguments go to clangd (`clangd-19 --help` in the image).
+  Only clangd writes to stdout; the image build and the script's lines (the container name, a missing `compile_commands.json`, one that
+  names paths outside `/src`) go to stderr. The container is removed when clangd ends: at the end of its input or on a signal.
+- The host path: clangd answers with the editor's paths only when the mapping names the tree as the editor does. By default it is the
+  path the script was called by. Give the editor the script's absolute path in the editor's own spelling of the tree; a relative path
+  resolves against the working directory, which a shell started by an editor may take as the physical path. Otherwise give
+  `--host-path=<the tree as the editor names it>`. A path that holds `,` or `=` cannot be mapped and is refused.
+- `HOME` is `/tmp` in the container, so the user's clangd configuration (`~/.config/clangd/config.yaml`) is not read; a `.clangd` file in
+  the tree is.
+- The first start indexes every file of `compile_commands.json` in the background, which keeps the CPUs busy for some minutes; later
+  starts read the index from `.cache/clangd/`.
 
 ## Windows and macOS images, cache
 
@@ -301,17 +337,14 @@ unchanged counts as existing code, and existing code is not reformatted.
   `... no added or modified C++ lines` when the change adds or modifies none. The note leaves out files whose name holds a space, because
   `clang-format-diff-19` reads a file name only up to the first space; the check of the added and modified lines covers them. Nothing is
   rewritten.
-- Tool: clang-format 19.1.7 from Debian's `clang-format-19` package, version 1:19.1.7-3+b1, the version of the clang 19 packages
-  (`clang-19`, `llvm-19`) that the test image's Dockerfile installs from the same snapshot (`20261201T000000Z`). The test image has no
-  clang-format; the step unpacks Debian's `clang-format-19` package in it. The package comes from snapshot.debian.org, is kept in
-  `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`) and is checked against the SHA-256 in `check.sh` before use; that hash is the package's
-  entry in the snapshot's package index, verified against Debian's archive signing keys. The step also checks that the image's `libllvm19`
-  is the version the package needs.
+- Tool: clang-format 19.1.7, the `clang-format-19` and `clang-format-diff-19` of the test image (Debian's `clang-format-19` package, which
+  its Dockerfile installs from the image's snapshot). The step uses the image's clang-format-19 and downloads nothing; it stops when the
+  image has no clang-format-19 (`FORMAT_TOOL`, a test hook, names another program).
 - Where it runs: locally in the `debian.13` image built from `ci/containers/Dockerfile.debian.13` (`FORMAT_IMAGE` names another existing
-  image), without network and with the tree read-only; in CI in the `debian.13` test image of the `unit-tests` job. It needs Docker, curl,
-  git and Python 3.10 or newer; the first run downloads the package.
+  image), without network and with the tree read-only; in CI in the `debian.13` test image of the `unit-tests` job. It needs Docker, git
+  and Python 3.10 or newer.
 - Before the tree, the step runs the tests of `format-changed-lines.py` (`contrib/devtools/test/test_format_changed_lines.py`) and checks
-  planted cases, each with its expected result: a package with another SHA-256, a download that fails, an image with another `libllvm19`, a
+  planted cases, each with its expected result: a clang-format that is missing or prints no 19.1.7 version (the step stops), a
   `.clang-format` with an unknown key, extra style files, and throw-away repositories whose changes it must pass or fail, with the range,
   the required lines and the note, and with `git ls-files -s` and `git status --porcelain` unchanged.
 

@@ -53,6 +53,7 @@ the `macos` image builds for x86_64 by default and, with the mode `build-arm64`,
 SANITIZE=address ./dev.sh container unit-tests-asan      # one leg of CI's unit-tests-asan (address: ASan and LSan; undefined: UBSan)
 FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan (1/2 or 2/2)
 ./dev.sh container warnings                  # build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json, as CI's warnings job
+./dev.sh container compdb                    # compile_commands.json for clangd, which ci/containers/clangd.sh runs in the debian.13 image
 ```
 
 The build modes (`build`, `build-low-difficulty`, `windows`, `macos`, `macos build-arm64`) configure the source tree in place

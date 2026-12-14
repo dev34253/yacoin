@@ -25,7 +25,7 @@ checkout, which all checkouts and worktrees of the repository share (see [Shared
 | `depends/<key>/x86_64-pc-linux-gnu/` | Built dependencies (the install prefix; shared by all variants) |
 | `depends/<key>/built/`, `depends/<key>/work/` | depends' package cache and work area |
 | `container/<key>/` | The cache of `./dev.sh container` (depends packages, depends sources and ccache, per image), one per set of depends inputs |
-| `lint/` | The release archives of shellcheck, actionlint and ruff that `ci/containers/check.sh --steps lint` uses, and the `clang-format-19` package that `--steps format` uses |
+| `lint/` | The release archives of shellcheck, actionlint and ruff that `ci/containers/check.sh --steps lint` uses |
 
 ## One-time setup
 
@@ -81,6 +81,7 @@ SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
 ./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
 ./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
+./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd (see Code intelligence below)
 ./dev.sh container warnings                  # ubuntu.22.04 image: build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json
 ./dev.sh container build-low-difficulty      # ubuntu.22.04 image: low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
 ./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
@@ -90,7 +91,7 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 
 Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
 `unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`,
-`cov-unit`, `cov-functional` and `unit-tests-clang19`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
+`cov-unit`, `cov-functional`, `unit-tests-clang19` and `compdb`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
 `build-low-difficulty`, `unit-tests`, `no-wallet`, `functional-tests`, `cov-unit`, `cov-functional` and `warnings`; of the Ubuntu
 26.04 image (gcc 15.2): `unit-tests-gcc15` only; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
 `build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI. Without an image, `build`,
@@ -164,10 +165,31 @@ are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor); the D
   `ci/containers/README.md` (Lint), with the allow file and how to lower the recorded Boost value.
 - Format: `ci/containers/check.sh --steps format` checks only the C and C++ lines a change adds or modifies, with clang-format 19.1.7 and
   the style of `.clang-format` at the repository root, from the merge base of `HEAD` and `origin/master` to the work tree (uncommitted
-  changes and untracked files count; `FORMAT_BASE` names another base). It runs in the `debian.13` image built from
-  `ci/containers/Dockerfile.debian.13`. The test image has no clang-format; the step unpacks Debian's `clang-format-19` package in it. It
-  needs Docker, curl, git and Python 3.10 or newer. In CI it runs in the `debian.13` test image of the `unit-tests` job. What it checks and
-  prints is in `ci/containers/README.md` (Format).
+  changes and untracked files count; `FORMAT_BASE` names another base). It runs the `clang-format-19` of the `debian.13` image built from
+  `ci/containers/Dockerfile.debian.13` and downloads nothing. It needs Docker, git and Python 3.10 or newer. In CI it runs in the
+  `debian.13` test image of the `unit-tests` job. What it checks and prints is in `ci/containers/README.md` (Format).
+
+### Code intelligence
+
+clangd gives editors and other LSP clients go to definition, find references and diagnostics. To get them with the compiler flags,
+system headers and depends headers of the Debian 13 image (on an x86_64 host with Docker):
+
+```sh
+./dev.sh container compdb               # compile_commands.json at the root of the tree (ignored by git); again after build changes
+ci/containers/clangd.sh --version       # clangd 19 of the image; the editor starts this script as its clangd
+```
+
+- `./dev.sh container compdb` configures as `unit-tests` does and builds under `bear`, which writes the compile commands of that
+  build, with the paths inside the container (`/src/...`); a `compile_commands.json` written by a tool on the host does not work with
+  `clangd.sh`. A failed run leaves the earlier file as it was, but from the start of a run until one succeeds the headers generated in
+  its build directory are missing for clangd. Like every container mode it runs `autogen.sh` in the tree: run no host build of the same
+  tree at the same time. Its ccache entries are its own (with `-g`, ccache keys an entry on the working directory).
+- `ci/containers/clangd.sh` builds this clone's `debian.13` image as `./dev.sh container` does (`--no-image-build` skips that) and
+  runs clangd in it on stdin and stdout, with the tree read-only at `/src` and its index in `.cache/clangd/` (ignored by git); other
+  arguments go to clangd. Set the editor's clangd command to the script's absolute path in the editor's own spelling of the tree, or add
+  `--host-path=<the tree as the editor names it>`: clangd answers with the editor's paths only when they match. The user's clangd
+  configuration (`~/.config/clangd/`) is not read; a `.clangd` file in the tree is. The first start indexes the tree in the background
+  for some minutes. Details: `ci/containers/README.md` (Code intelligence).
 
 ## Build variants
 
@@ -290,8 +312,7 @@ the same paths. To clear the cache, remove the directory; the next
   (see [Building in the CI containers](#building-in-the-ci-containers)); the
   host builds do not use them.
 - `ci/containers/check.sh --steps lint` keeps the archives of its lint tools
-  in `lint/` of this cache and downloads them again when missing or changed;
-  `--steps format` keeps its `clang-format-19` package there in the same way.
+  in `lint/` of this cache and downloads them again when missing or changed.
 
 ### TDD loop
 
