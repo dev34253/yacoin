@@ -377,9 +377,9 @@ How a job gets its image:
    (the scripts, this README) do not.
 2. The job asks the GitHub Container Registry whether the tag exists (`registry-state.sh` in the action: the registry API, so "missing"
    and "error" are told apart) and pulls it if so. The job that publishes an image (`functional-tests` for `debian.13`,
-   `build-ubuntu-2204`, `build-windows`, `build-macos`, `unit-tests-gcc15` for `ubuntu.26.04`) logs in first with the job's token
-   (`packages: write`); the other jobs, `build-macos-arm64` among them, ask anonymously, which needs the package to be public.
-   `test-image-tag.sh` checks that exactly these five jobs publish.
+   `build-ubuntu-2204`, `build-windows`, `build-macos`, `unit-tests-gcc15` for `ubuntu.26.04`, `build-ubuntu-2204-arm64` for
+   `ubuntu.22.04.arm64`) logs in first with the job's token (`packages: write`); the other jobs, `build-macos-arm64` among them,
+   ask anonymously, which needs the package to be public. `test-image-tag.sh` checks that exactly these six jobs publish.
 3. If the tag is missing, the job builds the image with `docker buildx`. The layer cache is the tag `<image>-buildcache` in the same
    registry repository (`ghcr.io/<owner>/yacoin-build:<image>-buildcache`, `mode=max`); every build reads it, and a failed read (no cache
    yet, or an anonymous read of a private package) only means a build without cache. A pull request that changes an image therefore
@@ -397,9 +397,10 @@ Nothing outside this repository changes what CI builds with: a tag names the fil
 reviewed change here. `check.sh` (step `tag`, also `test-image-tag.sh` on its own, which `build-ubuntu-2204` runs first) checks the tags
 and that every `docker run` in the workflow runs a tagged image of this directory.
 
-The unit tests run in seven jobs. Six run the image mode of the same name: `unit-tests`, `unit-tests-asan`, `unit-tests-tsan` and
+The unit tests run in eight jobs. Six run the image mode of the same name: `unit-tests`, `unit-tests-asan`, `unit-tests-tsan` and
 `unit-tests-clang19` in the Debian 13 image, `build-low-difficulty` in the Ubuntu 22.04 image, `unit-tests-gcc15` in the Ubuntu
-26.04 image; `unit-tests-macos-arm64` runs no image (below). `unit-tests` runs them on the mainnet build,
+26.04 image; `build-ubuntu-2204-arm64` runs the `build-arm64` mode of the Ubuntu 22.04 arm64 image (below);
+`unit-tests-macos-arm64` runs no image (below). `unit-tests` runs them on the mainnet build,
 `build-low-difficulty` on the low-difficulty build, so a test that only passes with the mainnet parameters fails in CI, and
 `unit-tests-asan` and `unit-tests-tsan` on the mainnet build, under AddressSanitizer, LeakSanitizer and UBSan and under
 ThreadSanitizer, `unit-tests-gcc15` and `unit-tests-clang19` on builds with gcc 15 (with `yacoin-qt`) and clang 19 (see the modes
@@ -407,7 +408,16 @@ above; each job log shows the first `--version` line of the compilers). `unit-te
 AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `test_bitcoin` with its sanitizer only and runs every
 suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step. Each job uploads its unit test logs when it fails (`unit-test-logs`, with the logs of the `no-wallet` step's functional test scripts,
 `unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`,
-`unit-test-logs-macos-arm64-<run attempt>`, `unit-test-logs-gcc15`, `unit-test-logs-clang19`, kept 14 days).
+`unit-test-logs-macos-arm64-<run attempt>`, `unit-test-logs-gcc15`, `unit-test-logs-clang19`,
+`unit-test-logs-ubuntu-22.04-arm64-<run attempt>`, kept 14 days).
+
+`build-ubuntu-2204-arm64` runs on a GitHub-hosted arm64 Linux runner (`ubuntu-24.04-arm`), in the Ubuntu 22.04 arm64 image, which it
+builds there and publishes on `master`: the release build of `yacoind` and `yacoin-cli` for ARM64 Linux without the GUI, the symbol
+and security checks, the file type of both programs, then all unit test suites of its `test_bitcoin`. It uploads
+`yacoind-ubuntu-22.04-arm64` and `yacoin-cli-ubuntu-22.04-arm64`. Its image step has a timeout of 35 minutes (a build of the image
+retries its package downloads for up to 30), its build step one of 50, the job one of 100, so the logs are still uploaded when the
+build step runs out of time. `test-image-tag.sh` checks that it runs that mode on `ubuntu-24.04-arm`, that no job that runs another
+image runs on an arm64 runner, and that the job uploads its unit test logs once, only when it fails, named per attempt.
 
 `unit-tests-macos-arm64` runs on a GitHub-hosted arm64 macOS runner (`macos-26`) after `build-macos-arm64`, from the
 programs that job uploads in the same run: `macos-arm64-tests.sh` here, with macOS's `/bin/bash` (3.2), runs `yacoind
@@ -446,12 +456,13 @@ locations of every class above its value or without one, and the tables go to th
 value in `contrib/devtools/warning-counts.json`, or with no value there, fails the job; a class with fewer gets a note, and the pull request
 that lowers a count lowers its value in the same change. A value rises only in a pull request of its own for a toolchain change (a compiler
 or library version, or the warning flags) that adds locations without a code change, with the old and the new count of each class in its
-description. `test-image-tag.sh` checks that the job runs its mode with ccache on and its caches (below), and that the workflow has 21 jobs.
+description. `test-image-tag.sh` checks that the job runs its mode with ccache on and its caches (below), and that the workflow has 22 jobs.
 
 The jobs also keep the depends packages, depends sources and ccache in the GitHub Actions cache: a ccache entry per job kind and image, and
 a depends entry per depends kind and image (the low-difficulty job shares the 22.04 release job's); the kinds are `release`,
 `release-arm64` (`build-macos-arm64`, the macOS image's `build-arm64` mode), `functional-tests`, `warnings`, `unit-tests-gcc15`,
-`unit-tests-clang19` and, with a ccache entry only, `low-difficulty` and `unit-tests`. The depends entry holds the depends packages and
+`unit-tests-clang19` and, with a ccache entry only, `low-difficulty` and `unit-tests` (`build-ubuntu-2204-arm64` keeps `release`
+entries of its own image). The depends entry holds the depends packages and
 sources, keyed `<kind>-depends-<image>-<tag hash>-<depends hash>` (the content hash in the image tag and a hash of the depends definitions,
 `depends/packages/*.mk`, `patches/`, `Makefile`, `funcs.mk`, `hosts/*.mk` and `builders/*.mk`), and is restored by that exact key only.
 The ccache entry is keyed `<kind>-ccache-<image>-<tag hash>-<commit>`; a restoring run takes the newest entry of its kind and image tag. The
@@ -460,7 +471,7 @@ ccache is limited to 250 MB in the build jobs and the compiler jobs (`unit-tests
 `build-low-difficulty` uses the `release` depends entry of `ubuntu.22.04` (the same packages) and a ccache entry of its own.
 Only pushes to `master` save the entries, each one whose key is missing; after the saving jobs, `prune-caches` keeps the newest entry
 per kind, image, entry type and cache version and deletes the others. On a push to `master` the build jobs (`build-ubuntu-2204`,
-`build-low-difficulty`, `build-windows`, `build-macos`, `build-macos-arm64`) and the compiler jobs (`unit-tests-gcc15`,
+`build-low-difficulty`, `build-windows`, `build-macos`, `build-macos-arm64`, `build-ubuntu-2204-arm64`) and the compiler jobs (`unit-tests-gcc15`,
 `unit-tests-clang19`) only look up their keys (`lookup-only`) and build without a restored cache; they save the entries pull
 request runs restore. On a tag push they start without a cache. The compiler jobs' depends entries hold
 `<image>/depends-built-<job>` and the depends sources. The other
@@ -473,7 +484,8 @@ saves it only on a push to `master` when the key is missing, restores the `funct
 `test-image-tag.sh` checks these keys, paths and conditions, that only the build and compiler jobs' restores set `lookup-only`,
 that each compiler job runs its mode in one `docker run` with ccache on and uploads only when it fails, and that
 `prune-caches` runs only on a push to `master`, runs no docker, needs every job that saves a cache and is the one job with
-`actions: write`; planted copies of the workflow, each with one change, must fail their named check. `coverage-functional-1` and `-2`
+`actions: write`, and that every saved key, resolved (the image's tag id, 64 hex digits for the depends hash, 40 for the commit),
+matches the pattern `prune-caches` groups the entries by; planted copies of the workflow, each with one change, must fail their named check. `coverage-functional-1` and `-2`
 run shard 1/2 and 2/2 of the functional tests (`FTEST_SHARD`), each with its own artifact per attempt and its own outputs.
 `coverage-report` downloads the artifact of the attempt each coverage job last ran in, merges the unit tracefile with both shards'
 tracefiles, and runs `contrib/devtools/coverage-check.py` with every function extents file.
