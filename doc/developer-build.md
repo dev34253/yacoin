@@ -87,7 +87,7 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
 ./dev.sh container windows                   # Windows release build; macos for macOS
 ./dev.sh container macos build-arm64         # yacoind and yacoin-cli for arm64 macOS, without the GUI
-./dev.sh container build-arm64               # ubuntu.22.04.arm64 image (an arm64 Docker only): yacoind and yacoin-cli for ARM64 Linux without the GUI, then all unit test suites
+./dev.sh container build-arm64               # ubuntu.22.04.arm64 image (an arm64 Docker only): yacoind and yacoin-cli for ARM64 Linux without the GUI, then all unit test suites, as the CI job build-ubuntu-2204-arm64
 ```
 
 Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
