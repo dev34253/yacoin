@@ -39,7 +39,9 @@ images.
 `./dev.sh container` builds an image from [`ci/containers/`](ci/containers/) and runs one of its modes on this checkout. The images are
 `debian.13` (the test modes, by default), `ubuntu.22.04` (the release builds and `warnings`, by default for them), `ubuntu.26.04`
 (`unit-tests-gcc15`, by default for it), `ubuntu.22.04.arm64` (`build-arm64`, by default for it: `yacoind` and `yacoin-cli` for ARM64
-Linux without the GUI, then their unit tests; on an arm64 Docker only), `windows` and `macos`;
+Linux without the GUI, then their unit tests; on an arm64 Docker only), `ubuntu.22.04.cross-arm64` (`build-arm64-cross`, by default
+for it: `yacoind`, `yacoin-cli` and `test_bitcoin` for ARM64 Linux on an x86_64 machine, then the symbol and security checks, then all
+unit test suites under `qemu-aarch64`; on an amd64 Docker only), `windows` and `macos`;
 the `macos` image builds for x86_64 by default and, with the mode `build-arm64`, `yacoind` and `yacoin-cli` for arm64 without the GUI.
 
 ```sh
@@ -57,7 +59,7 @@ FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container compdb                    # compile_commands.json for clangd, which ci/containers/clangd.sh runs in the debian.13 image
 ```
 
-The build modes (`build`, `build-low-difficulty`, `build-arm64`, `windows`, `macos`, `macos build-arm64`) configure the source tree in place
+The build modes (`build`, `build-low-difficulty`, `build-arm64`, `build-arm64-cross`, `windows`, `macos`, `macos build-arm64`) configure the source tree in place
 ([`ci/containers/entrypoint.sh`](ci/containers/entrypoint.sh), [`entrypoint.windows.sh`](ci/containers/entrypoint.windows.sh),
 [`entrypoint.macos.sh`](ci/containers/entrypoint.macos.sh)). Host builds and the test modes refuse such a tree; `make distclean` clears it. Run the release builds in separate clones, one per platform:
 
@@ -67,6 +69,7 @@ git clone . ../yacoin-windows && ../yacoin-windows/dev.sh container windows   # 
 git clone . ../yacoin-macos && ../yacoin-macos/dev.sh container macos         # likewise
 git clone . ../yacoin-macos-arm64 && ../yacoin-macos-arm64/dev.sh container macos build-arm64   # yacoind, yacoin-cli for arm64 macOS
 git clone . ../yacoin-linux-arm64 && ../yacoin-linux-arm64/dev.sh container build-arm64   # yacoind, yacoin-cli for ARM64 Linux (an arm64 Docker)
+git clone . ../yacoin-linux-arm64-cross && ../yacoin-linux-arm64-cross/dev.sh container build-arm64-cross   # yacoind, yacoin-cli for ARM64 Linux on an x86_64 machine (unit tests under qemu-aarch64)
 ```
 
 `ci/containers/run.sh --help` lists the options.

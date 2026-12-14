@@ -88,20 +88,27 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container windows                   # Windows release build; macos for macOS
 ./dev.sh container macos build-arm64         # yacoind and yacoin-cli for arm64 macOS, without the GUI
 ./dev.sh container build-arm64               # ubuntu.22.04.arm64 image (an arm64 Docker only): yacoind and yacoin-cli for ARM64 Linux without the GUI, then all unit test suites, as the CI job build-ubuntu-2204-arm64
+./dev.sh container build-arm64-cross         # ubuntu.22.04.cross-arm64 image (an amd64 Docker only): yacoind, yacoin-cli and test_bitcoin for ARM64 Linux on an x86_64 machine, then the symbol and security checks, then all unit test suites under qemu-aarch64
 ```
 
-Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
+Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `ubuntu.22.04.cross-arm64`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
 `unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`,
 `cov-unit`, `cov-functional`, `unit-tests-clang19` and `compdb`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
 `build-low-difficulty`, `unit-tests`, `no-wallet`, `functional-tests`, `cov-unit`, `cov-functional` and `warnings`; of the Ubuntu
 26.04 image (gcc 15.2): `unit-tests-gcc15` only; of the Ubuntu 22.04 arm64 image (gcc 11.4; it builds and runs only on an arm64
 Docker): `build-arm64` only, the release build of `yacoind` and `yacoin-cli` for ARM64 Linux without the GUI, then all unit test
 suites; `windows` only builds; `macos` builds for x86_64 (`build`, the default) or, with
-`build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI. Without an image, `build`,
+`build-arm64`, `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 without the GUI; of the Ubuntu 22.04 cross-arm64 image (gcc 11.4
+for `aarch64-linux-gnu`, Ubuntu 22.04's cross compiler, and `qemu-aarch64`; it builds and runs only on an amd64 Docker):
+`build-arm64-cross` only, which builds `yacoind`, `yacoin-cli` and `test_bitcoin` for ARM64 Linux on an x86_64 machine and runs
+the symbol and security checks, then all unit test suites under `qemu-aarch64`. The programs are cross-compiled with gcc 11.4 for
+`aarch64-linux-gnu`, and the unit tests run under `qemu-aarch64` on the x86_64 machine. The CI job `build-ubuntu-2204-arm64`
+builds and runs them on an arm64 machine. Without an image, `build`,
 `build-low-difficulty`, `warnings` and no mode (`build`) run in `ubuntu.22.04`, `unit-tests-gcc15` in `ubuntu.26.04`, `build-arm64`
-in `ubuntu.22.04.arm64`, every other mode in `debian.13`. The release programs
-are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor), those for ARM64 Linux in the Ubuntu 22.04 arm64 image; the
-Debian 13, Ubuntu 26.04 and Ubuntu 22.04 arm64 images refuse `build` and `build-low-difficulty`.
+in `ubuntu.22.04.arm64`, `build-arm64-cross` in `ubuntu.22.04.cross-arm64`, every other mode in `debian.13`. The release programs
+are built in the Ubuntu 22.04 image only (they keep its glibc 2.35 floor), those for ARM64 Linux in the Ubuntu 22.04 arm64 image or,
+on an x86_64 machine, the Ubuntu 22.04 cross-arm64 image; the Debian 13, Ubuntu 26.04, Ubuntu 22.04 arm64 and Ubuntu 22.04
+cross-arm64 images refuse `build` and `build-low-difficulty`.
 
 - The test modes build out of tree in `build/docker-<image>/<mode>/`, which is recreated on every run, against their own depends without Qt
   in `build/docker-<image>/depends/`; `unit-tests-gcc15` and `unit-tests-clang19` against depends built with their compiler in
@@ -307,7 +314,8 @@ the same paths. To clear the cache, remove the directory; the next
   `dev.sh` do not use `depends/<host>/`, `depends/built/`, `depends/sources/`,
   `depends/work/` or `.devbuild/ccache/` in the checkout. The release modes of
   `./dev.sh container` (`build`, `build-low-difficulty`, `build-arm64`,
-  `windows`, `macos`, `macos build-arm64`) install their dependencies into
+  `build-arm64-cross`, `windows`, `macos`, `macos build-arm64`) install
+  their dependencies into
   `depends/<host>/`,
   and all container modes use `depends/work/`; with `--no-cache` they also
   use `depends/sources/`, and the release modes `depends/built/`. Remove

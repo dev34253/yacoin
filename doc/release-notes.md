@@ -98,6 +98,9 @@ Unreleased
   runner takes that job, `all-jobs-passed` passes with a warning; the tests did not run in that attempt.
 - CI builds `yacoind` and `yacoin-cli` for ARM64 Linux (`aarch64-linux-gnu`, glibc 2.35 or newer) on a GitHub-hosted arm64
   runner and runs the unit tests there; the ARM64 build has no GUI.
+- `./dev.sh container build-arm64-cross` builds `yacoind`, `yacoin-cli` and `test_bitcoin` for ARM64 Linux on an x86_64
+  machine, in the new `ubuntu.22.04.cross-arm64` image (an amd64 Docker only), and runs the symbol and security checks, then all
+  unit test suites under `qemu-aarch64`; the programs are cross-compiled with gcc 11.4 (Ubuntu 22.04's cross compiler).
 - depends no longer provides its own macOS compiler and linker; a macOS cross build uses clang, lld and llvm 18 of the
   build machine and the libc++ headers of the SDK (see `doc/cross-compilation-with-depends-system.md`).
 - The macOS SDK file is made with `contrib/macdeploy/gen-sdk` from Xcode 15.0 (see `depends/README.md`).

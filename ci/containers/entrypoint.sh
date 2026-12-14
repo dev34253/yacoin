@@ -30,6 +30,20 @@
 #                     build-arm64/unit-test-logs, recreated on every run).
 #                     Ubuntu 22.04 arm64 image only, on an arm64 machine; that
 #                     image runs no other mode
+#   build-arm64-cross build-arm64 on an x86_64 machine: depends, configure and
+#                     make with the image's cross compiler for
+#                     aarch64-linux-gnu, the checks, make install and the file
+#                     types as there, then all unit test suites of its
+#                     test_bitcoin in parallel under
+#                     qemu-aarch64 -L /usr/aarch64-linux-gnu, through the
+#                     script
+#                     /src/build/docker-<image>/build-arm64-cross/test_bitcoin-qemu
+#                     (logs in
+#                     /src/build/docker-<image>/build-arm64-cross/unit-test-logs,
+#                     recreated on every run). Stops before depends without
+#                     aarch64-linux-gnu-gcc, aarch64-linux-gnu-g++ or
+#                     qemu-aarch64. Ubuntu 22.04 cross-arm64 image only, on an
+#                     x86_64 machine; that image runs no other mode
 #   unit-tests        build test_bitcoin and bench_yacoin (mainnet consensus,
 #                     --enable-bench), run all unit test suites in parallel,
 #                     then print the CPU model and run every benchmark once in
@@ -128,7 +142,8 @@
 #
 # The host is the machine's: an x86_64 machine builds for
 # x86_64-pc-linux-gnu, an aarch64 machine for aarch64-linux-gnu, and any other
-# machine is refused.
+# machine is refused; build-arm64-cross builds for aarch64-linux-gnu on an
+# x86_64 machine.
 #
 # The test modes build out of tree in /src/build/docker-<image>/<mode>, which
 # is recreated on every run. If a cache dir is mounted at /cache, depends
@@ -210,8 +225,8 @@ available_cpus() {
 JOBS="${JOBS:-$(available_cpus)}"
 
 case "$MODE" in
-    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|build-arm64) ;;
-    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19, compdb, build-arm64)" >&2; exit 2 ;;
+    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|build-arm64|build-arm64-cross) ;;
+    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19, compdb, build-arm64, build-arm64-cross)" >&2; exit 2 ;;
 esac
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer"
 [[ "${FTEST_JOBS:-4}" =~ ^[1-9][0-9]*$ ]] || die "FTEST_JOBS must be a positive integer"
@@ -227,6 +242,8 @@ case "$machine" in
     aarch64) HOST_TRIPLET=aarch64-linux-gnu host_var=aarch64_linux ;;
     *) die "this machine ($machine) is neither x86_64 nor aarch64" ;;
 esac
+# build-arm64-cross builds for aarch64-linux-gnu on an x86_64 machine.
+[[ "$MODE" != build-arm64-cross ]] || HOST_TRIPLET=aarch64-linux-gnu host_var=aarch64_linux
 
 cd "$SRC"
 echo "== yacoin-build ($IMAGE): $MODE in $SRC with $JOBS jobs =="
@@ -234,14 +251,27 @@ echo "== yacoin-build ($IMAGE): $MODE in $SRC with $JOBS jobs =="
 # The release build modes configure in the source tree and install into
 # /src/release-root; the others build out of tree.
 release=0
-[[ "$MODE" != build && "$MODE" != build-low-difficulty && "$MODE" != build-arm64 ]] || release=1
+[[ "$MODE" != build && "$MODE" != build-low-difficulty && "$MODE" != build-arm64 && "$MODE" != build-arm64-cross ]] ||
+    release=1
+# The release builds for arm64 Linux (aarch64-linux-gnu), without the GUI.
+arm64_release=0
+[[ "$MODE" != build-arm64 && "$MODE" != build-arm64-cross ]] || arm64_release=1
 
 # Checks before the long depends build.
 # The release build modes run only in the Ubuntu 22.04 image, build-arm64
-# only in the Ubuntu 22.04 arm64 image on an arm64 machine.
+# only in the Ubuntu 22.04 arm64 image on an arm64 machine, build-arm64-cross
+# only in the Ubuntu 22.04 cross-arm64 image on an x86_64 machine, with the
+# cross compiler and qemu-aarch64 of that image.
 if [[ "$MODE" == build-arm64 ]]; then
     [[ "$IMAGE" == ubuntu.22.04.arm64 ]] || die "build-arm64 runs only in the Ubuntu 22.04 arm64 image (this is $IMAGE)"
     [[ "$HOST_TRIPLET" == aarch64-linux-gnu ]] || die "build-arm64 runs only on an arm64 machine (this is $machine)"
+elif [[ "$MODE" == build-arm64-cross ]]; then
+    [[ "$IMAGE" == ubuntu.22.04.cross-arm64 ]] ||
+        die "build-arm64-cross runs only in the Ubuntu 22.04 cross-arm64 image (this is $IMAGE)"
+    [[ "$machine" == x86_64 ]] || die "build-arm64-cross runs only on an x86_64 machine (this is $machine)"
+    for tool in aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ qemu-aarch64; do
+        command -v "$tool" > /dev/null || die "this image has no $tool"
+    done
 elif (( release )); then
     [[ "$IMAGE" == ubuntu.22.04 ]] ||
         die "$MODE runs only in the Ubuntu 22.04 image (this is $IMAGE): the release programs keep its glibc 2.35 floor"
@@ -250,6 +280,8 @@ fi
     die "the Ubuntu 26.04 image runs only unit-tests-gcc15 (not $MODE)"
 [[ "$IMAGE" != ubuntu.22.04.arm64 || "$MODE" == build-arm64 ]] ||
     die "the Ubuntu 22.04 arm64 image runs only build-arm64 (not $MODE)"
+[[ "$IMAGE" != ubuntu.22.04.cross-arm64 || "$MODE" == build-arm64-cross ]] ||
+    die "the Ubuntu 22.04 cross-arm64 image runs only build-arm64-cross (not $MODE)"
 if (( ! release )); then
     # Out-of-tree configure refuses a source tree that was configured in place.
     [[ ! -f "$SRC/config.status" ]] ||
@@ -258,7 +290,7 @@ fi
 compiler_mode=0
 [[ "$MODE" != unit-tests-gcc15 && "$MODE" != unit-tests-clang19 ]] || compiler_mode=1
 if [[ "$MODE" == unit-tests || "$MODE" == no-wallet || "$MODE" == unit-tests-asan || "$MODE" == unit-tests-tsan || "$MODE" == build-low-difficulty ]] ||
-   [[ "$MODE" == build-arm64 ]] || (( compiler_mode )); then
+   (( arm64_release )) || (( compiler_mode )); then
     [[ -x contrib/devtools/run-unit-suites.sh ]] ||
         die "this YaCoin tree has no contrib/devtools/run-unit-suites.sh (needs master after PR #114)"
 fi
@@ -424,7 +456,7 @@ depends_args=(-C depends -j"$JOBS" HOST="$HOST_TRIPLET")
 if (( release )); then
     DEPENDS_PREFIX="$SRC/depends/$HOST_TRIPLET"
     cache_kind=depends-built
-    [[ "$MODE" != build-arm64 ]] || depends_args+=(NO_QT=1)
+    (( ! arm64_release )) || depends_args+=(NO_QT=1)
 elif (( compiler_mode )); then
     # A prefix, salt and cache dir of the mode's own, and the mode's
     # compilers; unit-tests-clang19 without Qt.
@@ -499,7 +531,7 @@ if (( release )); then
     echo "== Building yacoin =="
     flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/)
     [[ "$MODE" != build-low-difficulty ]] || flags+=(--enable-low-difficulty-for-development)
-    [[ "$MODE" != build-arm64 ]] || flags+=(--without-gui)
+    (( ! arm64_release )) || flags+=(--without-gui)
     ./configure "${flags[@]}"
     make -j"$JOBS"
     # contrib/devtools/symbol-check.py and security-check.py on every
@@ -507,7 +539,7 @@ if (( release )); then
     make -C src check-symbols
     make -C src check-security
     make install DESTDIR="$SRC/release-root"
-    if [[ "$MODE" == build-arm64 ]]; then
+    if (( arm64_release )); then
         # The installed programs must be arm64 programs; then the unit tests,
         # as in build-low-difficulty.
         echo "== File types of the programs =="
@@ -518,8 +550,19 @@ if (( release )); then
         done
         echo "== Running the unit tests =="
         [[ -x src/test/test_bitcoin ]] || die "the build made no src/test/test_bitcoin (configured without tests?)"
-        contrib/devtools/run-unit-suites.sh "$SRC/src/test/test_bitcoin" \
-            "$SRC/build/docker-$IMAGE/$MODE/unit-test-logs" "$JOBS"
+        test_bin="$SRC/src/test/test_bitcoin"
+        if [[ "$MODE" == build-arm64-cross ]]; then
+            # The tests run under qemu-aarch64, which finds the arm64 loader
+            # and libraries under the cross compiler's root (-L), through a
+            # script that run-unit-suites.sh starts as the test program.
+            test_bin="$SRC/build/docker-$IMAGE/$MODE/test_bitcoin-qemu"
+            mkdir -p "${test_bin%/*}"
+            # shellcheck disable=SC2016 # "$@" is the script's own
+            printf '#!/bin/bash\nexec qemu-aarch64 -L /usr/aarch64-linux-gnu %q "$@"\n' "$SRC/src/test/test_bitcoin" \
+                > "$test_bin"
+            chmod +x "$test_bin"
+        fi
+        contrib/devtools/run-unit-suites.sh "$test_bin" "$SRC/build/docker-$IMAGE/$MODE/unit-test-logs" "$JOBS"
     fi
     if [[ "$MODE" == build-low-difficulty ]]; then
         # The unit tests also have to pass with the low-difficulty

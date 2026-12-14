@@ -100,16 +100,22 @@ Usage: ./dev.sh <command> [args]
   ccache-stats            Show ccache statistics
   cache                   Print the paths of the shared cache
   container [options] [image] [mode]
-                          Build a CI image from ci/containers/ and run a mode
+                          Build an image from ci/containers/ and run a mode
                           in it on this checkout (default: build in the
                           ubuntu.22.04 image; without an image, build,
                           build-low-difficulty and warnings run in
                           ubuntu.22.04, unit-tests-gcc15 in ubuntu.26.04,
                           build-arm64 in ubuntu.22.04.arm64 (an arm64 Docker
-                          only) and the other modes in debian.13;
+                          only), build-arm64-cross in
+                          ubuntu.22.04.cross-arm64 (an amd64 Docker only)
+                          and the other modes in debian.13;
                           options, e.g. --cpus N: ci/containers/run.sh --help;
                           "container macos build-arm64": the arm64 macOS
-                          daemon build; "container compdb":
+                          daemon build; "container build-arm64-cross":
+                          yacoind, yacoin-cli and test_bitcoin for ARM64
+                          Linux on an x86_64 machine, the symbol and
+                          security checks, then all unit test suites under
+                          qemu-aarch64; "container compdb":
                           compile_commands.json for clangd, which
                           ci/containers/clangd.sh runs in the debian.13
                           image)
@@ -450,13 +456,13 @@ cmd_cov_check() {
         ${functions[@]+--functions "${functions[@]}"} "$@"
 }
 
-# Builds a CI image from ci/containers/ and runs one of its modes on this
+# Builds an image from ci/containers/ and runs one of its modes on this
 # checkout, with the container cache under DEV_CACHE (CONTAINER_CACHE;
 # ci/containers/run.sh). Options go to run.sh. The image can be left out: a
 # first argument that is a mode is a mode, and the image is ubuntu.22.04 for
 # the release build modes, warnings and no mode, ubuntu.26.04 for
-# unit-tests-gcc15, ubuntu.22.04.arm64 for build-arm64, debian.13 for the
-# others.
+# unit-tests-gcc15, ubuntu.22.04.arm64 for build-arm64,
+# ubuntu.22.04.cross-arm64 for build-arm64-cross, debian.13 for the others.
 # JOBS and CCACHE_MAXSIZE are passed on only if the caller set them, not
 # dev.sh's own defaults.
 cmd_container() {
@@ -468,7 +474,7 @@ cmd_container() {
         esac
     done
     case "${1:-}" in
-        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|build-arm64) ;;
+        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|build-arm64|build-arm64-cross) ;;
         *) image="$1"; shift ;;
     esac
     if [[ -z "$image" ]]; then
@@ -476,6 +482,7 @@ cmd_container() {
             build|build-low-difficulty|warnings) image=ubuntu.22.04 ;;
             unit-tests-gcc15) image=ubuntu.26.04 ;;
             build-arm64) image=ubuntu.22.04.arm64 ;;
+            build-arm64-cross) image=ubuntu.22.04.cross-arm64 ;;
             *) image=debian.13 ;;
         esac
     fi

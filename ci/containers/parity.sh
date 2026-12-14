@@ -19,6 +19,10 @@
 #   4. runs the modes, each on its own clean clone of HEAD, with one cache
 #      directory that starts empty.
 #
+# CI does not run the mode of the ubuntu.22.04.cross-arm64 image and does not
+# publish it, so there is no reference image for it: parity.sh refuses it
+# before anything runs.
+#
 # Exit status 0 only if every image matches and every mode passes. Package
 # names, every tool version and the entrypoint must match exactly. Package
 # versions may differ (the Ubuntu archives keep publishing updates); they are
@@ -45,6 +49,8 @@ source "$HERE/run.sh"
 # sort and join must agree on the order.
 export LC_ALL=C
 REFERENCE_REPO="${REFERENCE_REPO:-ghcr.io/dev34253/yacoin-build}"
+# The images CI does not publish.
+UNPUBLISHED_IMAGES=(ubuntu.22.04.cross-arm64)
 
 modes_opt="" workdir="" keep=0 strict=0 image_build=1
 while [[ $# -gt 0 ]]; do
@@ -225,10 +231,12 @@ run_modes() {
     return "$status"
 }
 
-# Every image is known and runs on this Docker (one named *.arm64 only on an
-# arm64 one) before anything runs.
+# Every image is known, published and runs on this Docker (one named *.arm64
+# only on an arm64 one) before anything runs.
 for image in "$@"; do
     [[ -f "$HERE/Dockerfile.$image" ]] || { echo "unknown image '$image'" >&2; exit 2; }
+    [[ " ${UNPUBLISHED_IMAGES[*]} " != *" $image "* ]] ||
+        { echo "the $image image is not published, so parity.sh has no reference image for it" >&2; exit 2; }
     check_image_arch "$image" || exit 2
 done
 [[ -n "$workdir" ]] || workdir="$(mktemp -d "${TMPDIR:-/tmp}/yacoin-parity.XXXXXX")"

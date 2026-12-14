@@ -13,7 +13,8 @@ Usage: ci/containers/run.sh [options] <image> [mode]
        ./dev.sh container [options] [image] [mode]   (image by mode: ubuntu.22.04
                      for build, build-low-difficulty, warnings and no mode,
                      ubuntu.26.04 for unit-tests-gcc15, ubuntu.22.04.arm64
-                     for build-arm64, debian.13 for the others)
+                     for build-arm64, ubuntu.22.04.cross-arm64 for
+                     build-arm64-cross, debian.13 for the others)
 
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
   mode    debian.13: unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan,
@@ -24,6 +25,9 @@ Usage: ci/containers/run.sh [options] <image> [mode]
           ubuntu.26.04: unit-tests-gcc15 (the only mode)
           ubuntu.22.04.arm64: build-arm64 (the only mode; arm64, without the
           GUI; an arm64 Docker only)
+          ubuntu.22.04.cross-arm64: build-arm64-cross (the only mode; arm64,
+          without the GUI, cross-compiled, unit tests under qemu-aarch64;
+          an amd64 Docker only)
           windows: build (the only mode)
           macos: build (default; x86_64), build-arm64 (arm64, without the GUI)
 
@@ -51,7 +55,9 @@ to the caller (not needed and not done with rootless Docker or Podman, where
 container root already is the caller). An image whose name ends in .arm64
 builds and runs only on an arm64 Docker (docker version: server
 architecture arm64); elsewhere run.sh refuses it before any docker build or
-run. The unit-tests-tsan mode runs with
+run. An image whose name ends in .cross-arm64 builds and runs only on an
+amd64 Docker; run.sh refuses it the same way on a Docker that reports
+another server architecture. The unit-tests-tsan mode runs with
 --security-opt seccomp=unconfined, as in CI: it turns address randomisation
 off for its configure and tests, which Docker's default seccomp filter
 refuses. The sanitizer modes (unit-tests-asan, unit-tests-tsan, fuzz-corpus,
@@ -76,15 +82,39 @@ local_repo_default() {
 LOCAL_REPO="${LOCAL_REPO:-$(local_repo_default)}"
 LOCAL_LABEL=org.yacoin.build-local=1
 
-# check_image_arch <image>: fails, with a message, when the image's name ends
-# in .arm64 and the Docker server is not arm64: such an image builds and runs
-# only on an arm64 Docker.
-check_image_arch() {
-    local arch
-    [[ "$1" == *.arm64 ]] || return 0
+# image_docker_arch <image>: the server architecture of the only Docker the
+# image builds and runs on (docker version), or nothing when it builds and
+# runs on any: arm64 for an image whose name ends in .arm64, amd64 for one
+# whose name ends in .cross-arm64.
+image_docker_arch() {
+    case "$1" in
+        *.arm64) echo arm64 ;;
+        *.cross-arm64) echo amd64 ;;
+    esac
+}
+
+# arch_refusal <image>: when the image cannot build or run on this Docker,
+# prints why ("it builds and runs only on ...") and succeeds; otherwise prints
+# nothing and fails. An arm64 image needs a Docker that reports arm64; an
+# amd64 image is refused only by a Docker that reports another architecture
+# (one that reports none, as Podman may, runs it; the image's build and its
+# entrypoint stop on another machine).
+arch_refusal() {
+    local want arch
+    want=$(image_docker_arch "$1")
+    [[ -n "$want" ]] || return 1
     arch=$(docker version -f '{{.Server.Arch}}' 2>/dev/null) || arch=""
-    [[ "$arch" != arm64 ]] || return 0
-    echo "the $1 image builds and runs only on an arm64 Docker (this one is ${arch:-unknown})" >&2
+    [[ "$arch" != "$want" ]] || return 1
+    [[ "$want" != amd64 || -n "$arch" ]] || return 1
+    echo "it builds and runs only on an $want Docker (this one is ${arch:-unknown})"
+}
+
+# check_image_arch <image>: fails, with a message, when the image cannot build
+# or run on this Docker (arch_refusal).
+check_image_arch() {
+    local why
+    why=$(arch_refusal "$1") || return 0
+    echo "the $1 image ${why#it }" >&2
     return 1
 }
 
@@ -201,10 +231,13 @@ main() {
                 build-arm64) args=("$mode") ;;
                 *) echo "the $image image has the modes build and build-arm64" >&2; exit 2 ;;
             esac ;;
-        *.arm64)
-            # build-arm64 is the arm64 image's only mode, also without one.
-            [[ $# -eq 2 ]] || mode=build-arm64
-            [[ "$mode" == build-arm64 ]] || { echo "the $image image only has the build-arm64 mode" >&2; exit 2; }
+        *.arm64|*.cross-arm64)
+            # The arm64 images have one mode each, build-arm64 and
+            # build-arm64-cross, also run without one.
+            local only=build-arm64
+            [[ "$image" != *.cross-arm64 ]] || only=build-arm64-cross
+            [[ $# -eq 2 ]] || mode=$only
+            [[ "$mode" == "$only" ]] || { echo "the $image image only has the $only mode" >&2; exit 2; }
             args=("$mode") ;;
         *) args=("$mode") ;;
     esac
