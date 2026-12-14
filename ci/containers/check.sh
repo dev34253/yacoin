@@ -73,11 +73,12 @@
 #           container passing the mode to run.sh with the image of the mode
 #           (ubuntu.22.04 for build, build-low-difficulty, warnings and no
 #           mode, ubuntu.26.04 for unit-tests-gcc15, debian.13 for the
-#           others, compdb among them; ubuntu.22.04.arm64 for build-arm64, its
-#           default and only mode, run on an arm64 Docker and refused before
-#           any docker build or run on another, as by build_image and by
-#           parity.sh, also for a list with another image first; check.sh with
-#           that image alone skipping it without docker build or run;
+#           others, compdb and static-analysis among them;
+#           ubuntu.22.04.arm64 for build-arm64, its default and only mode,
+#           run on an arm64 Docker and refused before any docker build or run
+#           on another, as by build_image and by parity.sh, also for a list
+#           with another image first; check.sh with that image alone skipping
+#           it without docker build or run;
 #           ubuntu.22.04.cross-arm64 for build-arm64-cross, its default and
 #           only mode, run on an amd64 Docker and on one that reports no
 #           architecture, refused before any docker build or run on an arm64
@@ -92,8 +93,8 @@
 #           adding the
 #           seccomp option for unit-tests-tsan only and CCACHE_DISABLE=1 for
 #           the sanitizer modes (unit-tests-asan, unit-tests-tsan,
-#           fuzz-corpus, functional-tests-asan) only and passing SANITIZE
-#           and FTEST_SHARD on when set (stub docker), run.sh passing the
+#           fuzz-corpus, functional-tests-asan) only and passing SANITIZE,
+#           FTEST_SHARD and STATIC_ANALYSIS_TIMEOUT on when set (stub docker), run.sh passing the
 #           macOS image's build-arm64 mode on, no mode for its build mode,
 #           and refusing build-arm64 for the Windows image (first on
 #           planted copies of run.sh, each failing its named check), cov
@@ -186,8 +187,9 @@
 #           aarch64-linux-gnu-g++ is an ARM aarch64 program and runs under
 #           qemu-aarch64; every mode but build-arm64-cross refused,
 #           build-arm64-cross stopping without run-unit-suites.sh), every
-#           Linux image's mode list naming build-arm64-cross, the modes
-#           that run tests and compdb stop early on a tree without the
+#           Linux image's mode list naming build-arm64-cross and
+#           static-analysis, the modes that run tests, compdb and
+#           static-analysis stop early on a tree without the
 #           scripts, targets and files they need, the Linux release build modes
 #           (build, build-low-difficulty; 22.04 image, refused by the Debian
 #           13 image; they run "make -C src check-symbols" and "make -C
@@ -260,7 +262,8 @@
 #           no yacoind, yacoin-cli or test_bitcoin or printed no warning, and
 #           stops before the build on a malformed values file; depends gets
 #           exactly its arguments (make's -j and every command-line
-#           variable) in unit-tests and compdb (Debian 13 image; with
+#           variable) in unit-tests, compdb and static-analysis (Debian 13
+#           image; with
 #           /cache and without) and build (22.04 image; with /cache); with a
 #           uname that names the machine, unit-tests' depends HOST and prefix
 #           variable are x86_64's on x86_64 and aarch64's on aarch64, and it
@@ -305,6 +308,22 @@
 #           their number, takes the compile from ccache when run again on
 #           its cache, fails with make's status when make fails and stops
 #           when make compiled nothing, leaving the earlier file as it was;
+#           static-analysis (Debian 13 image, refused by the others) on a stub
+#           tree with the tree's .clang-tidy, count script and cppcheck macro
+#           definitions configures with the flags of unit-tests, prints the
+#           number of entries it analyses, leaves the vendored file out of
+#           both databases and keeps the assembly file, prints exactly the
+#           count block of the stub's findings and no text of its reports (a
+#           nonsense name the clang-tidy report holds, no file:line:column
+#           line) and exits 0; it prints "clang-tidy failed" for a
+#           .clang-tidy that is not YAML, counts the report of a cppcheck that
+#           exits 1 and prints "cppcheck failed", prints "cppcheck failed"
+#           and no line about the signal for a cppcheck that dies by SIGSEGV,
+#           prints both failed lines when two stub tools reach
+#           STATIC_ANALYSIS_TIMEOUT=5 (124 in both status files, the second
+#           not started), each with exit 0; it stops before depends on a
+#           malformed bound or one of more than 9 digits and fails with
+#           make's status, without counts, when make fails;
 #           ci/containers/clangd.sh with the Debian 13 image prints clangd
 #           19's version and ends at the end of its input, leaving no
 #           container
@@ -2073,7 +2092,7 @@ step_devsh() {
     # Without an image, the release modes and warnings run the 22.04 image,
     # unit-tests-gcc15 the 26.04 image, the other modes the Debian 13 image.
     for mode in unit-tests-tsan unit-tests-asan fuzz-corpus functional-tests-asan unit-tests no-wallet functional-tests build-low-difficulty warnings \
-                unit-tests-gcc15 unit-tests-clang19 compdb; do
+                unit-tests-gcc15 unit-tests-clang19 compdb static-analysis; do
         tag=$tag13
         [[ $mode != build-low-difficulty && $mode != warnings ]] || tag=$tag22
         [[ $mode != unit-tests-gcc15 ]] || tag=$tag26
@@ -2105,7 +2124,9 @@ step_devsh() {
                 "--no-image-build --no-cache unit-tests-clang19|$tag13 unit-tests-clang19" \
                 "--no-image-build --no-cache debian.13 unit-tests-gcc15|$tag13 unit-tests-gcc15" \
                 "--no-image-build --no-cache --cpus 2 compdb|$tag13 compdb" \
-                "--no-image-build --no-cache debian.13 compdb|$tag13 compdb"; do
+                "--no-image-build --no-cache debian.13 compdb|$tag13 compdb" \
+                "--no-image-build --no-cache --cpus 2 static-analysis|$tag13 static-analysis" \
+                "--no-image-build --no-cache debian.13 static-analysis|$tag13 static-analysis"; do
         want=${args#*|} args=${args%%|*}
         rm -f "$dlog"
         # shellcheck disable=SC2086 # the options are split on purpose
@@ -2124,11 +2145,13 @@ step_devsh() {
         fail "devsh: container no-such-mode gave no line \"unknown image 'no-such-mode'\""
     [[ ! -s "$dlog" ]] && pass "devsh: container no-such-mode runs no docker command" ||
         fail "devsh: container no-such-mode ran docker: $(head -n 1 "$dlog")"
-    # run.sh passes SANITIZE and FTEST_SHARD on to the container when set.
+    # run.sh passes SANITIZE, FTEST_SHARD and STATIC_ANALYSIS_TIMEOUT on to
+    # the container when set.
     local v
-    for v in SANITIZE FTEST_SHARD; do
+    for v in SANITIZE FTEST_SHARD STATIC_ANALYSIS_TIMEOUT; do
         rm -f "$dlog"
-        PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u SANITIZE -u FTEST_SHARD "$a/dev.sh" container \
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u SANITIZE -u FTEST_SHARD -u STATIC_ANALYSIS_TIMEOUT \
+            "$a/dev.sh" container \
             --no-image-build --no-cache unit-tests-asan > "$work/devsh/a.log" 2>&1 || fail "devsh: container without $v"
         got=$(grep -m1 -- '--cidfile' "$dlog" 2>/dev/null || echo "no docker run")
         [[ " $got " != *" -e $v "* ]] || fail "devsh: container passes $v although it is not set: $got"
@@ -2590,6 +2613,7 @@ step_smoke() {
         grep -q 'unit-tests-gcc15' "$work/out.txt" || fail "smoke: $image: the mode list does not name unit-tests-gcc15"
         grep -q 'unit-tests-clang19' "$work/out.txt" || fail "smoke: $image: the mode list does not name unit-tests-clang19"
         grep -q 'compdb' "$work/out.txt" || fail "smoke: $image: the mode list does not name compdb"
+        grep -qE 'static-analysis([,)]|$)' "$work/out.txt" || fail "smoke: $image: the mode list does not name static-analysis"
         grep -qE 'build-arm64([,)]|$)' "$work/out.txt" || fail "smoke: $image: the mode list does not name build-arm64"
         grep -qw 'build-arm64-cross' "$work/out.txt" || fail "smoke: $image: the mode list does not name build-arm64-cross"
         if [[ "$image" == "$ARM64_IMAGE" ]]; then
@@ -2606,10 +2630,11 @@ step_smoke() {
             smoke_gcc15_image "$image" "$tag"
             continue
         fi
-        # The modes that run tests and compdb must stop early, with a clear
-        # message, on a tree without the scripts and targets they need.
+        # The modes that run tests, compdb and static-analysis must stop
+        # early, with a clear message, on a tree without the scripts and
+        # targets they need.
         for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan build-low-difficulty \
-                    cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19 compdb; do
+                    cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19 compdb static-analysis; do
             expect_status 1 "smoke: $image: $mode stops on a tree without its scripts" \
                 docker run --rm -v "$fake:/src" "$tag" "$mode"
             grep -q 'error: ' "$work/out.txt" || fail "smoke: $image: $mode gave no 'error: ' message"
@@ -2769,13 +2794,13 @@ step_smoke() {
                 [[ ! -f "$stub/make-goals" ]] || fail "smoke: $image: $func_mode built with a runner without $option"
             done
         done
-        # The sanitizer modes and compdb run in the Debian 13 image only; the
-        # others refuse them before the build.
+        # The sanitizer modes, compdb and static-analysis run in the Debian 13
+        # image only; the others refuse them before the build.
         local unconfined=(--security-opt seccomp=unconfined) opts=()
         local unit_modes=(unit-tests no-wallet unit-tests-asan unit-tests-tsan)
         if [[ "$image" != "$TEST_IMAGE" ]]; then
             unit_modes=(unit-tests no-wallet)
-            for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan compdb; do
+            for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan compdb static-analysis; do
                 opts=()
                 [[ $mode != unit-tests-tsan ]] || opts=("${unconfined[@]}")
                 if [[ $mode == functional-tests-asan ]]; then make_runner_stub "$stub" "$tag" 0; else make_tests_stub "$stub" "$tag" 0; fi
@@ -2872,6 +2897,7 @@ step_smoke() {
             fi
             smoke_fuzz_corpus "$image" "$tag" "$stub"
             smoke_compdb "$image" "$tag" "$stub"
+            smoke_static_analysis "$image" "$tag"
             smoke_clangd "$image"
         fi
         # The out-of-tree unit test modes run every suite of the test_bitcoin
@@ -3405,6 +3431,140 @@ for e in entries:
     docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
 }
 
+# The static-analysis mode (Debian 13 image) on a stub tree
+# (make_analysis_stub) with the tree's .clang-tidy, count script and cppcheck
+# macro definitions and the image's tools: configures out of tree with the
+# flags of unit-tests; leaves the vendored file out of both databases and
+# keeps the assembly file; prints the count block of the stub's findings and
+# none of the reports' text (a nonsense variable name in the reports only),
+# and exits 0; a .clang-tidy that is not YAML, a cppcheck that exits 1 after
+# writing its report, a cppcheck that dies by a signal (no line about it in
+# the output), and two tools that reach STATIC_ANALYSIS_TIMEOUT (the second
+# not started) give the failed lines and exit 0; a malformed bound, or one of
+# more than 9 digits, stops it before the build; a failing make fails it,
+# without the count block.
+# smoke_static_analysis <image> <tag>
+smoke_static_analysis() {
+    local image="$1" tag="$2" stub="$work/analysis-stub" status args dir got want block start
+    local build="/src/build/docker-$1/static-analysis" path
+    local flags="--without-gui --disable-man --enable-ccache --enable-bench CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
+    local marker="== Static analysis: counts per check (full reports in $build/reports) =="
+    path=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$tag" | sed -n 's/^PATH=//p')
+    # analysis_block <out file>: the lines from the count block's heading to
+    # the mode's last line, without them.
+    analysis_block() { awk -v m="$marker" '$0 == m { on = 1; next } /^== Done \(static-analysis\) ==$/ { on = 0 } on' "$1"; }
+    want=$(printf '%s\n' "clang-tidy modernize-avoid-bind 0" "clang-tidy modernize-deprecated-headers 0" \
+        "clang-tidy modernize-use-default-member-init 0" "clang-tidy modernize-use-emplace 0" \
+        "clang-tidy modernize-use-equals-default 0" "clang-tidy modernize-use-nullptr 0" \
+        "clang-tidy performance-for-range-copy 0" "clang-tidy performance-inefficient-vector-operation 0" \
+        "clang-tidy performance-unnecessary-copy-initialization 0" "clang-tidy readability-avoid-const-params-in-decls 0" \
+        "clang-tidy readability-const-return-type 0" "clang-tidy readability-redundant-string-init 1" \
+        "cppcheck noExplicitConstructor 1" "cppcheck cstyleCast 0" "cppcheck passedByValue 0" \
+        "cppcheck constParameterReference 0" "cppcheck useInitializationList 0" "cppcheck postfixOperator 0" \
+        "cppcheck other-style 0" "cppcheck other-performance 0" "cppcheck other-portability 0" "total 2")
+    make_analysis_stub "$stub" "$tag" 0
+    echo earlier > "$stub/compile_commands.json"
+    docker run --rm -v "$stub:/src" -e JOBS=2 "$tag" static-analysis > "$work/out.txt" 2>&1 && status=0 || status=$?
+    args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
+    dir=$(cat "$stub/configure-dir" 2>/dev/null || echo "configure did not run")
+    [[ "$args" == "$flags" && "$dir" == "$build" ]] &&
+        pass "smoke: $image: static-analysis configures in $dir with: $args" ||
+        fail "smoke: $image: static-analysis configures in $dir with: $args (want $build, $flags)"
+    block=$(analysis_block "$work/out.txt")
+    [[ $status == 0 && "$block" == "$want" ]] &&
+        pass "smoke: $image: static-analysis prints the count block of the stub's findings and exits 0" ||
+        { tail -n 30 "$work/out.txt"; fail "smoke: $image: static-analysis (exit status $status) prints: ${block//$'\n'/ | }"; }
+    grep -qxF '== Compilation database: 2 of its 3 entries analysed ==' "$work/out.txt" &&
+        pass "smoke: $image: static-analysis prints the number of entries it analyses" ||
+        fail "smoke: $image: static-analysis gave no line '== Compilation database: 2 of its 3 entries analysed =='"
+    if grep -q zqxvwk "$stub/build/docker-$image/static-analysis/reports/clang-tidy.txt" 2>/dev/null &&
+       ! grep -q zqxvwk "$work/out.txt" && ! grep -qE '^/src/src/[^:]+:[0-9]+:[0-9]+: ' "$work/out.txt"; then
+        pass "smoke: $image: static-analysis prints no text of the reports, which hold the findings"
+    else
+        fail "smoke: $image: static-analysis prints text of its reports, or the reports lack the finding"
+    fi
+    # shellcheck disable=SC2016 # a Python program
+    got=$(python3 -I -B -c 'import json, sys
+for tool in ("clang-tidy", "cppcheck"):
+    print(tool, " ".join(e["file"] for e in json.load(open(sys.argv[1] + "/" + tool + "/compile_commands.json"))))' \
+        "$stub/build/docker-$image/static-analysis/analysis" 2>&1) || true
+    [[ "$got" == $'clang-tidy /src/src/stub.cpp /src/src/stub.S\ncppcheck /src/src/stub.cpp /src/src/stub.S' ]] &&
+        pass "smoke: $image: static-analysis leaves the vendored file out of both databases and keeps the others" ||
+        fail "smoke: $image: static-analysis databases: ${got//$'\n'/ | }"
+    [[ "$(cat "$stub/compile_commands.json")" == earlier ]] ||
+        fail "smoke: $image: static-analysis replaced /src/compile_commands.json"
+    # A .clang-tidy that is not YAML: clang-tidy fails, cppcheck counts.
+    make_analysis_stub "$stub" "$tag" 0
+    echo '{' > "$stub/.clang-tidy"
+    docker run --rm -v "$stub:/src" -e JOBS=2 "$tag" static-analysis > "$work/out.txt" 2>&1 && status=0 || status=$?
+    block=$(analysis_block "$work/out.txt")
+    [[ $status == 0 && $'\n'"$block"$'\n' == *$'\ncppcheck noExplicitConstructor 1\n'*$'\nclang-tidy failed\ntotal 1\n' &&
+       "$block" != *"cppcheck failed"* ]] &&
+        pass "smoke: $image: static-analysis with a .clang-tidy that is not YAML prints 'clang-tidy failed' and exits 0" ||
+        { tail -n 30 "$work/out.txt"; fail "smoke: $image: static-analysis with a .clang-tidy that is not YAML (exit status $status)"; }
+    # A cppcheck that writes its report and exits 1.
+    make_analysis_stub "$stub" "$tag" 0
+    mkdir -p "$stub/stub-bin"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' 'for a in "$@"; do case "$a" in --output-file=*) out=${a#--output-file=} ;; esac; done' \
+        "echo \"/src/src/sample_a.cpp:12:3: style: Class 'Sample' has a constructor with 1 argument that is not explicit. [noExplicitConstructor]\" > \"\$out\"" \
+        'exit 1' > "$stub/stub-bin/cppcheck"
+    chmod +x "$stub/stub-bin/cppcheck"
+    docker run --rm -v "$stub:/src" -e JOBS=2 -e PATH="/src/stub-bin:$path" "$tag" static-analysis > "$work/out.txt" 2>&1 &&
+        status=0 || status=$?
+    block=$(analysis_block "$work/out.txt")
+    [[ $status == 0 && $'\n'"$block"$'\n' == *$'\ncppcheck noExplicitConstructor 1\n'*$'\ncppcheck failed\ntotal 2\n' ]] &&
+        pass "smoke: $image: static-analysis with a cppcheck that exits 1 after its report counts it, prints 'cppcheck failed' and exits 0" ||
+        { tail -n 30 "$work/out.txt"; fail "smoke: $image: static-analysis with a cppcheck that exits 1 (exit status $status)"; }
+    # Both tools reach the bound; the second is not started.
+    make_analysis_stub "$stub" "$tag" 0
+    mkdir -p "$stub/stub-bin"
+    printf '%s\n' '#!/bin/sh' 'exec sleep 600' > "$stub/stub-bin/run-clang-tidy-19"
+    printf '%s\n' '#!/bin/sh' ': > /src/cppcheck-started' 'exec sleep 600' > "$stub/stub-bin/cppcheck"
+    chmod +x "$stub/stub-bin/run-clang-tidy-19" "$stub/stub-bin/cppcheck"
+    start=$SECONDS
+    docker run --rm -v "$stub:/src" -e JOBS=2 -e PATH="/src/stub-bin:$path" -e STATIC_ANALYSIS_TIMEOUT=5 "$tag" static-analysis \
+        > "$work/out.txt" 2>&1 && status=0 || status=$?
+    block=$(analysis_block "$work/out.txt")
+    got=$(cat "$stub/build/docker-$image/static-analysis/reports/clang-tidy.status" \
+        "$stub/build/docker-$image/static-analysis/reports/cppcheck.status" 2>&1 | tr '\n' ' ') || true
+    [[ $status == 0 && $'\n'"$block"$'\n' == *$'\nclang-tidy failed\ncppcheck failed\ntotal 0\n' && "$got" == "124 124 " &&
+       ! -e "$stub/cppcheck-started" ]] && (( SECONDS - start < 120 )) &&
+        pass "smoke: $image: static-analysis with both tools at the bound prints both failed lines, starts no second tool and exits 0" ||
+        { tail -n 30 "$work/out.txt"; fail "smoke: $image: static-analysis at the bound (exit status $status, statuses $got, $((SECONDS - start)) s)"; }
+    # A tool that dies by a signal: the failed line, and the shell's and
+    # timeout's lines about it stay out of the output.
+    make_analysis_stub "$stub" "$tag" 0
+    mkdir -p "$stub/stub-bin"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' 'kill -SEGV $$' > "$stub/stub-bin/cppcheck"
+    chmod +x "$stub/stub-bin/cppcheck"
+    docker run --rm -v "$stub:/src" -e JOBS=2 -e PATH="/src/stub-bin:$path" "$tag" static-analysis > "$work/out.txt" 2>&1 &&
+        status=0 || status=$?
+    block=$(analysis_block "$work/out.txt")
+    [[ $status == 0 && $'\n'"$block"$'\n' == *$'\ncppcheck failed\ntotal 1\n' ]] &&
+       ! grep -qiE 'segmentation|core|signal' "$work/out.txt" &&
+        pass "smoke: $image: static-analysis with a cppcheck that dies by a signal prints 'cppcheck failed', no line about the signal, and exits 0" ||
+        { tail -n 30 "$work/out.txt"; fail "smoke: $image: static-analysis with a cppcheck that dies by a signal (exit status $status)"; }
+    # A malformed bound, or one of more than 9 digits, stops it before
+    # depends.
+    local bound
+    for bound in x 1234567890; do
+        make_analysis_stub "$stub" "$tag" 0
+        expect_status 1 "smoke: $image: static-analysis stops on STATIC_ANALYSIS_TIMEOUT=$bound" \
+            docker run --rm -v "$stub:/src" -e STATIC_ANALYSIS_TIMEOUT="$bound" "$tag" static-analysis
+        grep -qxF "error: STATIC_ANALYSIS_TIMEOUT must be a number of seconds of at most 9 digits, not '$bound'" "$work/out.txt" ||
+            fail "smoke: $image: static-analysis with STATIC_ANALYSIS_TIMEOUT=$bound gave no 'error: ' message"
+        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: static-analysis with STATIC_ANALYSIS_TIMEOUT=$bound ran depends"
+    done
+    # A failing make fails it with make's status, before any count block.
+    make_analysis_stub "$stub" "$tag" 3
+    expect_status 2 "smoke: $image: static-analysis fails with make's status when make fails" \
+        docker run --rm -v "$stub:/src" "$tag" static-analysis
+    ! grep -qF "$marker" "$work/out.txt" || fail "smoke: $image: static-analysis printed counts after a failed make"
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
+}
+
 # ci/containers/clangd.sh on this tree with this clone's Debian 13 image
 # (--no-image-build): --version prints clangd 19's version on stdout, and
 # with its input at end of file clangd ends and no container of the name the
@@ -3516,7 +3676,7 @@ smoke_gcc15_image() {
         [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
     done
     for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan \
-                cov-unit cov-functional warnings unit-tests-clang19 compdb; do
+                cov-unit cov-functional warnings unit-tests-clang19 compdb static-analysis; do
         make_configure_stub "$stub" "$tag"
         expect_status 1 "smoke: $image: $mode is refused (the image runs only unit-tests-gcc15)" \
             docker run --rm -v "$stub:/src" "$tag" "$mode"
@@ -3548,7 +3708,7 @@ smoke_one_mode_image() {
         [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
     done
     for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan \
-                cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19 compdb; do
+                cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19 compdb static-analysis; do
         make_configure_stub "$stub" "$tag"
         expect_status 1 "smoke: $image: $mode is refused (the image runs only $only)" \
             docker run --rm -v "$stub:/src" "$tag" "$mode"
@@ -3926,7 +4086,7 @@ depends_args_checks() {
     local prefix="/src/build/docker-$1/depends"
     local -a opts=() mounts
     [[ -z "$plant" ]] || opts=(--entrypoint /plant/entrypoint.sh -v "$plant:/plant:ro")
-    for mode in unit-tests compdb build; do
+    for mode in unit-tests compdb static-analysis build; do
         [[ $mode == build || $image == "$TEST_IMAGE" ]] || continue
         [[ $mode != build || $image == ubuntu.22.04 ]] || continue
         for with in "with /cache" "without /cache"; do
@@ -3941,7 +4101,7 @@ depends_args_checks() {
                 "build:with /cache")
                     want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$image/depends-built" HOST=x86_64-pc-linux-gnu \
                         SOURCES_PATH=/cache/depends-sources) ;;
-                "unit-tests:with /cache"|"compdb:with /cache")
+                "unit-tests:with /cache"|"compdb:with /cache"|"static-analysis:with /cache")
                     want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$image/depends-built-tests" "BUILD_ID_SALT=prefix:$prefix" \
                         HOST=x86_64-pc-linux-gnu "HOST_ID_SALT=prefix:$prefix" NO_QT=1 SOURCES_PATH=/cache/depends-sources \
                         "x86_64_linux_prefix=$prefix") ;;
@@ -4478,6 +4638,36 @@ make_compdb_stub() {
     chmod +x "$d/configure"
 }
 
+# A stub source tree for static-analysis: make_configure_stub's, with the
+# tree's .clang-tidy, contrib/devtools/static-analysis.py and
+# contrib/devtools/cppcheck-boost.cfg; configure records its arguments and
+# directory and leaves a Makefile whose default target compiles
+# /src/src/stub.cpp (one finding of readability-redundant-string-init and
+# one of noExplicitConstructor), the same file as /src/src/leveldb/stub.cpp
+# and the assembly file /src/src/stub.S (its body preprocessed away), then
+# exits with <make status>.
+# make_analysis_stub <dir> <tag> <make status>
+make_analysis_stub() {
+    local d="$1" tag="$2"
+    make_configure_stub "$d" "$tag"
+    mkdir -p "$d/src/leveldb"
+    cp "$ROOT/.clang-tidy" "$d/.clang-tidy"
+    cp "$ROOT/contrib/devtools/static-analysis.py" "$ROOT/contrib/devtools/cppcheck-boost.cfg" "$d/contrib/devtools/"
+    printf '%s\n' '#include <string>' '' 'struct Sample {' '    Sample(int value) : m_value(value) {}' \
+        '    int Value() const { return m_value; }' '    int m_value;' '};' '' 'std::string Name()' '{' \
+        '    std::string zqxvwk = "";' '    return zqxvwk;' '}' > "$d/src/stub.cpp"
+    cp "$d/src/stub.cpp" "$d/src/leveldb/stub.cpp"
+    printf '#ifdef SAMPLE_ASM\n\t.text\n#endif\n' > "$d/src/stub.S"
+    # shellcheck disable=SC2016 # expanded by make
+    printf '%s\n' 'CXX = ccache g++' 'CC = ccache gcc' 'all:' $'\t$(CXX) -c -o stub.o /src/src/stub.cpp' \
+        $'\t$(CXX) -c -o vendored.o /src/src/leveldb/stub.cpp' $'\t$(CC) -c -o stub-asm.o /src/src/stub.S' \
+        $'\t@exit '"$3" > "$d/stub.mk"
+    # shellcheck disable=SC2016 # expanded by the stub
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'pwd > /src/configure-dir' 'cp /src/stub.mk Makefile' \
+        > "$d/configure"
+    chmod +x "$d/configure"
+}
+
 # A stub source tree for the release build modes: depends records its
 # arguments (DEPENDS_RECORD) and does nothing else, autogen.sh is a no-op,
 # configure records its arguments in /src/configure-args and fails.
@@ -4508,6 +4698,11 @@ make_configure_stub() {
     : > "$d/test/sanitizer_suppressions/asan-excluded-cases"
     : > "$d/test/sanitizer_suppressions/asan-excluded-scripts"
     : > "$d/test/functional/regtest-excluded-scripts"
+    # static-analysis: the clang-tidy checks, its count script and cppcheck's
+    # macro definitions.
+    : > "$d/.clang-tidy"
+    : > "$d/contrib/devtools/static-analysis.py"
+    : > "$d/contrib/devtools/cppcheck-boost.cfg"
     chmod +x "$d/autogen.sh" "$d/configure" "$d/contrib/devtools/run-unit-suites.sh" "$d/contrib/devtools/run-fuzz-corpus.py"
 }
 
