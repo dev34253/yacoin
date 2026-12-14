@@ -76,15 +76,33 @@ local_repo_default() {
 LOCAL_REPO="${LOCAL_REPO:-$(local_repo_default)}"
 LOCAL_LABEL=org.yacoin.build-local=1
 
-# check_image_arch <image>: fails, with a message, when the image's name ends
-# in .arm64 and the Docker server is not arm64: such an image builds and runs
-# only on an arm64 Docker.
-check_image_arch() {
-    local arch
-    [[ "$1" == *.arm64 ]] || return 0
+# image_docker_arch <image>: the server architecture of the only Docker the
+# image builds and runs on (docker version), or nothing when it builds and
+# runs on any: arm64 for an image whose name ends in .arm64.
+image_docker_arch() {
+    case "$1" in
+        *.arm64) echo arm64 ;;
+    esac
+}
+
+# arch_refusal <image>: when the image cannot build or run on this Docker,
+# prints why ("it builds and runs only on ...") and succeeds; otherwise prints
+# nothing and fails. An arm64 image needs a Docker that reports arm64.
+arch_refusal() {
+    local want arch
+    want=$(image_docker_arch "$1")
+    [[ -n "$want" ]] || return 1
     arch=$(docker version -f '{{.Server.Arch}}' 2>/dev/null) || arch=""
-    [[ "$arch" != arm64 ]] || return 0
-    echo "the $1 image builds and runs only on an arm64 Docker (this one is ${arch:-unknown})" >&2
+    [[ "$arch" != "$want" ]] || return 1
+    echo "it builds and runs only on an $want Docker (this one is ${arch:-unknown})"
+}
+
+# check_image_arch <image>: fails, with a message, when the image cannot build
+# or run on this Docker (arch_refusal).
+check_image_arch() {
+    local why
+    why=$(arch_refusal "$1") || return 0
+    echo "the $1 image ${why#it }" >&2
     return 1
 }
 

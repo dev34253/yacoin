@@ -340,14 +340,12 @@ ARM64_IMAGE=ubuntu.22.04.arm64
 # The images whose apt packages come from a snapshot.
 SNAPSHOT_IMAGES=(windows macos debian.13 "$GCC15_IMAGE" "$ARM64_IMAGE")
 
-# runs_here <step> <image>: true unless the image's name ends in .arm64 and
-# this Docker's server is not arm64; then prints a SKIP line for the step.
+# runs_here <step> <image>: true unless the image cannot build or run on this
+# Docker (run.sh's arch_refusal); then prints a SKIP line for the step.
 runs_here() {
-    local arch
-    [[ "$2" == *.arm64 ]] || return 0
-    arch=$(docker version -f '{{.Server.Arch}}' 2>/dev/null) || arch=""
-    [[ "$arch" != arm64 ]] || return 0
-    echo "SKIP  $1: $2: it builds and runs only on an arm64 Docker (this one is ${arch:-unknown})"
+    local why
+    why=$(arch_refusal "$2") || return 0
+    echo "SKIP  $1: $2: $why"
     return 1
 }
 
@@ -1814,19 +1812,20 @@ devsh_macos_modes() {
         { echo "  exit status $st"; fail "devsh: container windows build-arm64 is refused"; }
 }
 
-# devsh_arm64_cases <copy> <bin> <cache> <docker log>: dev.sh container,
-# run.sh, build_image and parity.sh with the arm64 image (stub docker):
-# refused on a non-arm64 Docker; on an arm64 one build-arm64, also as the
-# default, and no other mode. This check.sh with the arm64 image only: build,
-# smoke, ccache and cache skip it on a non-arm64 Docker, ccache and cache on
-# an arm64 one, and nothing runs docker build or run.
-devsh_arm64_cases() {
-    local a="$1" bin="$2" c="$3" dlog="$4" tag case args arch want got st
-    tag=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag "$ARM64_IMAGE" 2>/dev/null) || tag="(no --print-tag)"
-    for case in "--no-cache build-arm64|amd64|refused" "--no-image-build --no-cache $ARM64_IMAGE build-arm64|amd64|refused" \
-                "--no-cache build-arm64|arm64|$tag build-arm64" "--no-image-build --no-cache build-arm64|arm64|$tag build-arm64" \
-                "--no-image-build --no-cache $ARM64_IMAGE|arm64|$tag build-arm64" \
-                "--no-image-build --no-cache $ARM64_IMAGE unit-tests|arm64|only build-arm64"; do
+# devsh_arch_cases <copy> <bin> <cache> <docker log> <image> <mode> <arch>
+# <other arch> <own skips>: dev.sh container, run.sh and build_image with an
+# image of one mode that builds and runs only on an <arch> Docker (stub
+# docker): refused on an <other arch> Docker; on an <arch> one its mode, also
+# as the default, and no other mode. This check.sh with that image only:
+# build, smoke, ccache and cache skip it on an <other arch> Docker, the steps
+# <own skips> on an <arch> one, and nothing runs docker build or run.
+devsh_arch_cases() {
+    local a="$1" bin="$2" c="$3" dlog="$4" image="$5" mode="$6" own="$7" other="$8" skips="$9" tag case args arch want got st
+    tag=$(env -u LOCAL_REPO "$a/ci/containers/run.sh" --print-tag "$image" 2>/dev/null) || tag="(no --print-tag)"
+    for case in "--no-cache $mode|$other|refused" "--no-image-build --no-cache $image $mode|$other|refused" \
+                "--no-cache $mode|$own|$tag $mode" "--no-image-build --no-cache $mode|$own|$tag $mode" \
+                "--no-image-build --no-cache $image|$own|$tag $mode" \
+                "--no-image-build --no-cache $image unit-tests|$own|only $mode"; do
         IFS='|' read -r args arch want <<< "$case"
         rm -f "$dlog"; st=0
         # shellcheck disable=SC2086 # the arguments are split on purpose
@@ -1836,11 +1835,11 @@ devsh_arm64_cases() {
         case "$want" in
             refused)
                 [[ $st == 2 && ! -s "$dlog" ]] &&
-                    grep -qxF "the $ARM64_IMAGE image builds and runs only on an arm64 Docker (this one is $arch)" "$work/devsh/a.log" &&
+                    grep -qxF "the $image image builds and runs only on an $own Docker (this one is $arch)" "$work/devsh/a.log" &&
                     pass "devsh: container $args on an $arch Docker is refused before any docker build or run" ||
                     { echo "  exit status $st, $got"; fail "devsh: container $args on an $arch Docker is refused before any docker build or run"; } ;;
-            "only build-arm64")
-                [[ $st == 2 && ! -s "$dlog" ]] && grep -qxF "the $ARM64_IMAGE image only has the build-arm64 mode" "$work/devsh/a.log" &&
+            "only $mode")
+                [[ $st == 2 && ! -s "$dlog" ]] && grep -qxF "the $image image only has the $mode mode" "$work/devsh/a.log" &&
                     pass "devsh: container $args is refused" ||
                     { echo "  exit status $st, $got"; fail "devsh: container $args is refused"; } ;;
             *)
@@ -1848,6 +1847,40 @@ devsh_arm64_cases() {
                     { echo "  exit status $st, $got"; fail "devsh: container $args on an $arch Docker runs $want"; } ;;
         esac
     done
+    local refusal="the $image image builds and runs only on an $own Docker (this one is $other)"
+    for arch in "$other" "$own"; do
+        rm -f "$dlog"; st=0
+        # shellcheck disable=SC2016 # expanded by the inner bash
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH="$arch" env -u LOCAL_REPO \
+            bash -c 'source "$1"; build_image "$2"' _ "$a/ci/containers/run.sh" "$image" > "$work/devsh/a.log" 2>&1 || st=$?
+        if [[ $arch == "$other" ]]; then
+            [[ $st == 2 && ! -s "$dlog" ]] && grep -qxF "$refusal" "$work/devsh/a.log" &&
+                pass "devsh: build_image $image on an $other Docker is refused before docker build" ||
+                { echo "  exit status $st"; fail "devsh: build_image $image on an $other Docker is refused before docker build"; }
+        else
+            [[ $st == 0 ]] && grep -q "^build .* -t [^ ]*:$image " "$dlog" 2>/dev/null &&
+                pass "devsh: build_image $image on an $own Docker runs docker build" ||
+                { echo "  exit status $st"; fail "devsh: build_image $image on an $own Docker runs docker build"; }
+        fi
+    done
+    for case in "$other|build,smoke,ccache,cache|build smoke ccache cache" "$own|$skips|${skips//,/ }"; do
+        IFS='|' read -r arch args want <<< "$case"
+        rm -f "$dlog"; st=0
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH="$arch" CHECK_WORKDIR="$work/devsh/nested" \
+            "$HERE/check.sh" --steps "$args" "$image" > "$work/devsh/a.log" 2>&1 || st=$?
+        got=$(sed -n "s/^SKIP  \([a-z]*\): $image: .*/\1/p" "$work/devsh/a.log" | tr '\n' ' ')
+        [[ $st == 0 && ! -s "$dlog" && "$got" == "$want " ]] && grep -qx '== 0 failure(s) ==' "$work/devsh/a.log" &&
+            pass "devsh: check.sh --steps $args $image on an $arch Docker skips it in $want and runs no docker build or run" ||
+            { echo "  exit status $st, skipped in: $got"; sed 's/^/  | /' "$work/devsh/a.log" | tail -n 5
+              fail "devsh: check.sh --steps $args $image on an $arch Docker skips it in $want and runs no docker build or run"; }
+    done
+}
+
+# devsh_parity_arm64_cases <copy> <bin> <docker log>: parity.sh refuses the
+# arm64 image on an amd64 Docker before anything runs, also after another
+# image (stub docker).
+devsh_parity_arm64_cases() {
+    local a="$1" bin="$2" dlog="$3" args st
     local refusal="the $ARM64_IMAGE image builds and runs only on an arm64 Docker (this one is amd64)"
     cp "$HERE/parity.sh" "$a/ci/containers/"
     for args in "$ARM64_IMAGE" "debian.13 $ARM64_IMAGE"; do
@@ -1858,32 +1891,6 @@ devsh_arm64_cases() {
         [[ $st == 2 && ! -s "$dlog" && ! -e "$work/devsh/parity/debian.13" ]] && grep -qxF "$refusal" "$work/devsh/a.log" &&
             pass "devsh: parity.sh $args on an amd64 Docker is refused before anything runs" ||
             { echo "  exit status $st"; fail "devsh: parity.sh $args on an amd64 Docker is refused before anything runs"; }
-    done
-    for arch in amd64 arm64; do
-        rm -f "$dlog"; st=0
-        # shellcheck disable=SC2016 # expanded by the inner bash
-        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH="$arch" env -u LOCAL_REPO \
-            bash -c 'source "$1"; build_image "$2"' _ "$a/ci/containers/run.sh" "$ARM64_IMAGE" > "$work/devsh/a.log" 2>&1 || st=$?
-        if [[ $arch == amd64 ]]; then
-            [[ $st == 2 && ! -s "$dlog" ]] && grep -qxF "$refusal" "$work/devsh/a.log" &&
-                pass "devsh: build_image $ARM64_IMAGE on an amd64 Docker is refused before docker build" ||
-                { echo "  exit status $st"; fail "devsh: build_image $ARM64_IMAGE on an amd64 Docker is refused before docker build"; }
-        else
-            [[ $st == 0 ]] && grep -q "^build .* -t [^ ]*:$ARM64_IMAGE " "$dlog" 2>/dev/null &&
-                pass "devsh: build_image $ARM64_IMAGE on an arm64 Docker runs docker build" ||
-                { echo "  exit status $st"; fail "devsh: build_image $ARM64_IMAGE on an arm64 Docker runs docker build"; }
-        fi
-    done
-    for case in "amd64|build,smoke,ccache,cache|build smoke ccache cache" "arm64|ccache,cache|ccache cache"; do
-        IFS='|' read -r arch args want <<< "$case"
-        rm -f "$dlog"; st=0
-        PATH="$bin:$PATH" STUB_DOCKER="$dlog" STUB_DOCKER_ARCH="$arch" CHECK_WORKDIR="$work/devsh/nested" \
-            "$HERE/check.sh" --steps "$args" "$ARM64_IMAGE" > "$work/devsh/a.log" 2>&1 || st=$?
-        got=$(sed -n "s/^SKIP  \([a-z]*\): $ARM64_IMAGE: .*/\1/p" "$work/devsh/a.log" | tr '\n' ' ')
-        [[ $st == 0 && ! -s "$dlog" && "$got" == "$want " ]] && grep -qx '== 0 failure(s) ==' "$work/devsh/a.log" &&
-            pass "devsh: check.sh --steps $args $ARM64_IMAGE on an $arch Docker skips it in $want and runs no docker build or run" ||
-            { echo "  exit status $st, skipped in: $got"; sed 's/^/  | /' "$work/devsh/a.log" | tail -n 5
-              fail "devsh: check.sh --steps $args $ARM64_IMAGE on an $arch Docker skips it in $want and runs no docker build or run"; }
     done
 }
 
@@ -2074,7 +2081,8 @@ step_devsh() {
     devsh_macos_modes "$a" "$bin" "$c" "$dlog"
     cp "$HERE/run.sh" "$a/ci/containers/"
     : > "$a/ci/containers/Dockerfile.$ARM64_IMAGE"
-    devsh_arm64_cases "$a" "$bin" "$c" "$dlog"
+    devsh_arch_cases "$a" "$bin" "$c" "$dlog" "$ARM64_IMAGE" build-arm64 arm64 amd64 ccache,cache
+    devsh_parity_arm64_cases "$a" "$bin" "$dlog"
     # cov runs both coverage targets in one build, and every functional test
     # script, also with an FTEST_SHARD in the environment (the stub make
     # records the arguments; a configured build directory, so cov only runs
@@ -2505,7 +2513,8 @@ step_smoke() {
         grep -q 'compdb' "$work/out.txt" || fail "smoke: $image: the mode list does not name compdb"
         grep -q 'build-arm64' "$work/out.txt" || fail "smoke: $image: the mode list does not name build-arm64"
         if [[ "$image" == "$ARM64_IMAGE" ]]; then
-            smoke_arm64_image "$image" "$tag"
+            expect_status 0 "smoke: $image: file present" image_tools "$tag" file
+            smoke_one_mode_image "$image" "$tag" build-arm64 "Ubuntu 22.04 arm64"
             continue
         fi
         if [[ "$image" == "$GCC15_IMAGE" ]]; then
@@ -2631,7 +2640,11 @@ step_smoke() {
             grep -q 'error: the build made no src/test/test_bitcoin' "$work/out.txt" ||
                 fail "smoke: $image: a build without test_bitcoin gave no 'error: ' message"
             [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: run-unit-suites.sh ran without test_bitcoin"
-            arm64_mode_checks "$image" "$tag"
+            arm64_mode_checks "$image" "$tag" build-arm64 "$ARM64_IMAGE" aarch64 /src/src/test/test_bitcoin \
+                "build-arm64|$image|aarch64|error: build-arm64 runs only in the Ubuntu 22.04 arm64 image (this is $image)" \
+                "build-arm64|$ARM64_IMAGE|x86_64|error: build-arm64 runs only on an arm64 machine (this is x86_64)" \
+                "build|$ARM64_IMAGE|aarch64|error: build runs only in the Ubuntu 22.04 image (this is $ARM64_IMAGE): the release programs keep its glibc 2.35 floor" \
+                "unit-tests|$ARM64_IMAGE|aarch64|error: the Ubuntu 22.04 arm64 image runs only build-arm64 (not unit-tests)"
         fi
         # functional-tests configures out of tree with -O1, without the
         # low-difficulty parameters.
@@ -3431,11 +3444,11 @@ smoke_gcc15_image() {
     docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
 }
 
-# The arm64 image (on an arm64 Docker) has file, refuses every mode but
-# build-arm64, which stops without run-unit-suites.sh. smoke_arm64_image <image> <tag>
-smoke_arm64_image() {
-    local image="$1" tag="$2" stub="$work/configure-stub" mode
-    expect_status 0 "smoke: $image: file present" image_tools "$tag" file
+# An image with one mode (on a Docker it runs on) refuses every other mode;
+# its mode stops without run-unit-suites.sh. <name> is the image's name in
+# the entrypoint's messages. smoke_one_mode_image <image> <tag> <mode> <name>
+smoke_one_mode_image() {
+    local image="$1" tag="$2" only="$3" name="$4" stub="$work/configure-stub" mode
     for mode in build build-low-difficulty; do
         make_configure_stub "$stub" "$tag"
         expect_status 1 "smoke: $image: $mode is refused (22.04 image only)" docker run --rm -v "$stub:/src" "$tag" "$mode"
@@ -3446,19 +3459,19 @@ smoke_arm64_image() {
     for mode in unit-tests no-wallet unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan \
                 cov-unit cov-functional warnings unit-tests-gcc15 unit-tests-clang19 compdb; do
         make_configure_stub "$stub" "$tag"
-        expect_status 1 "smoke: $image: $mode is refused (the image runs only build-arm64)" \
+        expect_status 1 "smoke: $image: $mode is refused (the image runs only $only)" \
             docker run --rm -v "$stub:/src" "$tag" "$mode"
-        grep -qxF "error: the Ubuntu 22.04 arm64 image runs only build-arm64 (not $mode)" "$work/out.txt" ||
-            fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming build-arm64"
+        grep -qxF "error: the $name image runs only $only (not $mode)" "$work/out.txt" ||
+            fail "smoke: $image: the refusal of $mode gave no 'error: ' message naming $only"
         [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in this image"
     done
     make_configure_stub "$stub" "$tag"
     rm "$stub/contrib/devtools/run-unit-suites.sh"
-    expect_status 1 "smoke: $image: build-arm64 stops on a tree without contrib/devtools/run-unit-suites.sh" \
-        docker run --rm -v "$stub:/src" "$tag" build-arm64
+    expect_status 1 "smoke: $image: $only stops on a tree without contrib/devtools/run-unit-suites.sh" \
+        docker run --rm -v "$stub:/src" "$tag" "$only"
     grep -q '^error: .*contrib/devtools/run-unit-suites.sh' "$work/out.txt" ||
-        fail "smoke: $image: build-arm64 without run-unit-suites.sh gave no 'error: ' message naming it"
-    [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: build-arm64 ran depends without run-unit-suites.sh"
+        fail "smoke: $image: $only without run-unit-suites.sh gave no 'error: ' message naming it"
+    [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $only ran depends without run-unit-suites.sh"
     docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}"
 }
 
@@ -3511,81 +3524,87 @@ host_switch_checks() {
     docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}"
 }
 
-# build-arm64 on stub trees, run in this x86_64 image as the arm64 image on
-# an aarch64 machine; its refusals elsewhere. arm64_mode_checks <image> <tag>
+# An arm64 release mode on stub trees, in the image <tag> as the image <mode
+# image> on <machine>: it configures with the release options and
+# --without-gui, gives depends its arguments, runs make, the checks and make
+# install, prints the file types and stops unless yacoind and yacoin-cli are
+# arm64 programs, then runs run-unit-suites.sh with <bin> and JOBS, and
+# fails when a check or suite fails or test_bitcoin is missing. Then each
+# refusal "<mode>|<image>|<machine>|<line>": the mode in that image on that
+# machine stops with that line before depends.
+# arm64_mode_checks <image> <tag> <mode> <mode image> <machine> <bin> <refusal>...
 arm64_mode_checks() {
-    local image="$1" tag="$2" stub="$work/configure-stub" cache="$work/arm64-cache" args got want status steps mode m
-    local -a machine arm=(-e "YACOIN_BUILD_IMAGE=$ARM64_IMAGE")
-    machine_opts aarch64
+    local image="$1" tag="$2" mode="$3" mimage="$4" mmachine="$5" bin="$6" stub="$work/configure-stub" cache="$work/arm64-cache"
+    local args got want status steps m
+    shift 6
+    local -a machine arm=(-e "YACOIN_BUILD_IMAGE=$mimage")
+    machine_opts "$mmachine"
     make_configure_stub "$stub" "$tag"
     [[ ! -e "$cache" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
     mkdir -p "$cache"
-    docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" -v "$cache:/cache" -e JOBS=3 "$tag" build-arm64 \
+    docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" -v "$cache:/cache" -e JOBS=3 "$tag" "$mode" \
         > "$work/out.txt" 2>&1 || true
     args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
     [[ "$args" == "--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/ --without-gui" ]] &&
-        pass "smoke: $image: build-arm64 configures with: $args" ||
-        { tail -n 5 "$work/out.txt"; fail "smoke: $image: build-arm64 configure arguments: $args"; }
+        pass "smoke: $image: $mode configures with: $args" ||
+        { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode configure arguments: $args"; }
     got=$(cat "$stub/depends-args" 2>/dev/null) || got="depends did not run"
-    want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$ARM64_IMAGE/depends-built" HOST=aarch64-linux-gnu NO_QT=1 \
+    want=$(printf '%s\n' -j3 "BASE_CACHE=/cache/$mimage/depends-built" HOST=aarch64-linux-gnu NO_QT=1 \
         SOURCES_PATH=/cache/depends-sources)
-    [[ "$got" == "$want" ]] && pass "smoke: $image: build-arm64 gives depends its arguments (with /cache)" ||
+    [[ "$got" == "$want" ]] && pass "smoke: $image: $mode gives depends its arguments (with /cache)" ||
         { echo "  got: ${got//$'\n'/ }"; echo "  want: ${want//$'\n'/ }"
-          fail "smoke: $image: build-arm64 gives depends its arguments (with /cache)"; }
+          fail "smoke: $image: $mode gives depends its arguments (with /cache)"; }
     arm64_stub() {
         make_unit_stub "$stub" "$tag" "$@"
         mkdir -p "$stub/release-root/bin"
         elf_header "$stub/release-root/bin/yacoind" 267; elf_header "$stub/release-root/bin/yacoin-cli" 267
     }
     arm64_stub 0
-    docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" -e JOBS=3 "$tag" build-arm64 > "$work/out.txt" 2>&1 &&
+    docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" -e JOBS=3 "$tag" "$mode" > "$work/out.txt" 2>&1 &&
         status=0 || status=$?
     steps=$(stub_steps "$stub")
     args=$(cat "$stub/suites-args" 2>/dev/null || echo "run-unit-suites.sh did not run")
-    want="/src/src/test/test_bitcoin /src/build/docker-$ARM64_IMAGE/build-arm64/unit-test-logs 3"
+    want="$bin /src/build/docker-$mimage/$mode/unit-test-logs 3"
     if [[ $status == 0 && "$steps" == "all check-symbols check-security install" && "$args" == "$want" ]] &&
        grep -qx "yacoind: ELF 64-bit LSB executable, ARM aarch64, .*" "$work/out.txt" &&
        grep -qx "yacoin-cli: ELF 64-bit LSB executable, ARM aarch64, .*" "$work/out.txt"; then
-        pass "smoke: $image: build-arm64 runs: $steps, prints the file types, then run-unit-suites.sh $args"
+        pass "smoke: $image: $mode runs: $steps, prints the file types, then run-unit-suites.sh $args"
     else
-        tail -n 5 "$work/out.txt"; fail "smoke: $image: build-arm64 (exit status $status) runs: $steps, then run-unit-suites.sh $args"
+        tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode (exit status $status) runs: $steps, then run-unit-suites.sh $args"
     fi
     for got in yacoind yacoin-cli; do
         arm64_stub 0
         elf_header "$stub/release-root/bin/$got" 076
-        expect_status 1 "smoke: $image: build-arm64 stops when $got is not an arm64 program" \
-            docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+        expect_status 1 "smoke: $image: $mode stops when $got is not an arm64 program" \
+            docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" "$mode"
         grep -qxF "error: release-root/bin/$got is not an arm64 program" "$work/out.txt" ||
-            fail "smoke: $image: build-arm64 with an x86-64 $got gave no 'error: ' message naming it"
-        [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: build-arm64 ran the unit tests with an x86-64 $got"
+            fail "smoke: $image: $mode with an x86-64 $got gave no 'error: ' message naming it"
+        [[ ! -f "$stub/suites-args" ]] || fail "smoke: $image: $mode ran the unit tests with an x86-64 $got"
     done
     arm64_stub 0 0 5
-    expect_status 2 "smoke: $image: build-arm64 fails when the symbol check fails" \
-        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+    expect_status 2 "smoke: $image: $mode fails when the symbol check fails" \
+        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" "$mode"
     [[ "$(stub_steps "$stub")" == "all check-symbols" && ! -f "$stub/suites-args" ]] ||
-        fail "smoke: $image: build-arm64 with a failing symbol check runs: $(stub_steps "$stub")"
+        fail "smoke: $image: $mode with a failing symbol check runs: $(stub_steps "$stub")"
     arm64_stub 3
-    expect_status 3 "smoke: $image: build-arm64 fails when a unit test suite fails" \
-        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+    expect_status 3 "smoke: $image: $mode fails when a unit test suite fails" \
+        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" "$mode"
     arm64_stub 0
     rm "$stub/src/test/test_bitcoin"
-    expect_status 1 "smoke: $image: build-arm64 stops when the build made no test_bitcoin" \
-        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" build-arm64
+    expect_status 1 "smoke: $image: $mode stops when the build made no test_bitcoin" \
+        docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" "$tag" "$mode"
     grep -q 'error: the build made no src/test/test_bitcoin' "$work/out.txt" ||
-        fail "smoke: $image: build-arm64 without test_bitcoin gave no 'error: ' message"
+        fail "smoke: $image: $mode without test_bitcoin gave no 'error: ' message"
     # The refusals, before depends.
-    local refusal
-    for refusal in "build-arm64|$image|aarch64|error: build-arm64 runs only in the Ubuntu 22.04 arm64 image (this is $image)" \
-                   "build-arm64|$ARM64_IMAGE|x86_64|error: build-arm64 runs only on an arm64 machine (this is x86_64)" \
-                   "build|$ARM64_IMAGE|aarch64|error: build runs only in the Ubuntu 22.04 image (this is $ARM64_IMAGE): the release programs keep its glibc 2.35 floor" \
-                   "unit-tests|$ARM64_IMAGE|aarch64|error: the Ubuntu 22.04 arm64 image runs only build-arm64 (not unit-tests)"; do
-        IFS='|' read -r mode got m want <<< "$refusal"
+    local refusal rmode
+    for refusal; do
+        IFS='|' read -r rmode got m want <<< "$refusal"
         machine_opts "$m"
         make_configure_stub "$stub" "$tag"
-        expect_status 1 "smoke: $image: $mode is refused in the $got image on $m" \
-            docker run --rm "${machine[@]}" -e "YACOIN_BUILD_IMAGE=$got" -v "$stub:/src" "$tag" "$mode"
-        grep -qxF "$want" "$work/out.txt" || fail "smoke: $image: the refusal of $mode in the $got image on $m gave no line: $want"
-        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $mode ran depends in the $got image on $m"
+        expect_status 1 "smoke: $image: $rmode is refused in the $got image on $m" \
+            docker run --rm "${machine[@]}" -e "YACOIN_BUILD_IMAGE=$got" -v "$stub:/src" "$tag" "$rmode"
+        grep -qxF "$want" "$work/out.txt" || fail "smoke: $image: the refusal of $rmode in the $got image on $m gave no line: $want"
+        [[ ! -f "$stub/depends-args" ]] || fail "smoke: $image: $rmode ran depends in the $got image on $m"
     done
     docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${stub##*/}" "/w/${cache##*/}"
 }
