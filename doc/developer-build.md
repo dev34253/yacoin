@@ -82,6 +82,7 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 ./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
 ./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
 ./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd (see Code intelligence below)
+./dev.sh container static-analysis           # debian.13 image: clang-tidy and cppcheck, count lines per check; full reports in build/docker-debian.13/static-analysis/reports/
 ./dev.sh container warnings                  # ubuntu.22.04 image: build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json
 ./dev.sh container build-low-difficulty      # ubuntu.22.04 image: low-difficulty release build, its unit tests and the functional tests that need it (see Functional tests below)
 ./dev.sh container build                     # ubuntu.22.04 image: release build, as the CI release jobs (see below)
@@ -93,7 +94,7 @@ FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's fu
 
 Images: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `ubuntu.22.04.cross-arm64`, `windows`, `macos`. Modes of the Debian 13 image (gcc 14.2, clang 19):
 `unit-tests`, `no-wallet`, `functional-tests`, `unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`,
-`cov-unit`, `cov-functional`, `unit-tests-clang19` and `compdb`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
+`cov-unit`, `cov-functional`, `unit-tests-clang19`, `compdb` and `static-analysis`; of the Ubuntu 22.04 image (gcc 11.4): `build` (its default),
 `build-low-difficulty`, `unit-tests`, `no-wallet`, `functional-tests`, `cov-unit`, `cov-functional` and `warnings`; of the Ubuntu
 26.04 image (gcc 15.2): `unit-tests-gcc15` only; of the Ubuntu 22.04 arm64 image (gcc 11.4; it builds and runs only on an arm64
 Docker): `build-arm64` only, the release build of `yacoind` and `yacoin-cli` for ARM64 Linux without the GUI, then all unit test
@@ -194,6 +195,8 @@ ci/containers/clangd.sh --version       # clangd 19 of the image; the editor sta
   `clangd.sh`. A failed run leaves the earlier file as it was, but from the start of a run until one succeeds the headers generated in
   its build directory are missing for clangd. Like every container mode it runs `autogen.sh` in the tree: run no host build of the same
   tree at the same time. Its ccache entries are its own (with `-g`, ccache keys an entry on the working directory).
+- clangd reads `.clang-tidy` at the root of the tree and shows the findings of its checks in the editor (see Static analysis in
+  `ci/containers/README.md`).
 - `ci/containers/clangd.sh` builds this clone's `debian.13` image as `./dev.sh container` does (`--no-image-build` skips that) and
   runs clangd in it on stdin and stdout, with the tree read-only at `/src` and its index in `.cache/clangd/` (ignored by git); other
   arguments go to clangd. Set the editor's clangd command to the script's absolute path in the editor's own spelling of the tree, or add

@@ -139,6 +139,23 @@
 #                     the mode and a make that compiled nothing stops it;
 #                     either leaves /src/compile_commands.json as it was.
 #                     Debian 13 image only
+#   static-analysis   configure as unit-tests does, build the default targets
+#                     under bear (bounded to 1800 s) into
+#                     <builddir>/compile_commands.json (not
+#                     /src/compile_commands.json), write the databases of
+#                     contrib/devtools/static-analysis.py (the files under
+#                     src/ but the vendored ones) and print their number of
+#                     entries, then run clang-tidy-19 with .clang-tidy and
+#                     cppcheck with the script's options over them, the
+#                     reports and exit statuses in <builddir>/reports; of the
+#                     reports it prints only the script's count lines (one
+#                     per check, a "failed" line per tool that failed, a
+#                     total). The two tools share one bound,
+#                     STATIC_ANALYSIS_TIMEOUT seconds (at most 9 digits,
+#                     default 2400); a tool that reaches it, or that has no
+#                     time left to start, counts as failed. The mode exits 0
+#                     whatever the tools find or do; a failed build fails it.
+#                     Debian 13 image only
 #
 # The host is the machine's: an x86_64 machine builds for
 # x86_64-pc-linux-gnu, an aarch64 machine for aarch64-linux-gnu, and any other
@@ -157,7 +174,9 @@
 # with; a fixed default, so a local run schedules the scripts as CI does
 # whatever its CPU count), FTEST_SHARD (functional-tests,
 # functional-tests-asan, cov-functional: K/N runs shard K of N of the scripts;
-# unset: all), SANITIZE (unit-tests-asan: address or undefined; unset: both).
+# unset: all), SANITIZE (unit-tests-asan: address or undefined; unset: both),
+# STATIC_ANALYSIS_TIMEOUT (static-analysis: the bound of its two tools in
+# seconds, at most 9 digits, default 2400).
 # SRC_DIR and CACHE_DIR override /src and /cache.
 set -euo pipefail
 
@@ -225,8 +244,8 @@ available_cpus() {
 JOBS="${JOBS:-$(available_cpus)}"
 
 case "$MODE" in
-    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|build-arm64|build-arm64-cross) ;;
-    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19, compdb, build-arm64, build-arm64-cross)" >&2; exit 2 ;;
+    build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|static-analysis|build-arm64|build-arm64-cross) ;;
+    *) echo "unknown mode '$MODE' (build, build-low-difficulty, unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan, fuzz-corpus, functional-tests, functional-tests-asan, cov-unit, cov-functional, warnings, unit-tests-gcc15, unit-tests-clang19, compdb, static-analysis, build-arm64, build-arm64-cross)" >&2; exit 2 ;;
 esac
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die "JOBS must be a positive integer"
 [[ "${FTEST_JOBS:-4}" =~ ^[1-9][0-9]*$ ]] || die "FTEST_JOBS must be a positive integer"
@@ -436,6 +455,24 @@ if [[ "$MODE" == compdb ]]; then
     [[ -f autogen.sh ]] || die "this YaCoin tree has no autogen.sh"
     command -v bear > /dev/null || die "this image has no bear"
 fi
+# static-analysis runs clang-tidy and cppcheck over the compile commands of
+# its make, with the tree's .clang-tidy, count script and cppcheck macro
+# definitions. Its build has a bound of its own; the tools share
+# STATIC_ANALYSIS_TIMEOUT seconds.
+analysis_script=contrib/devtools/static-analysis.py
+analysis_build_bound=1800
+analysis_bound="${STATIC_ANALYSIS_TIMEOUT:-2400}"
+if [[ "$MODE" == static-analysis ]]; then
+    [[ "$IMAGE" == debian.13 ]] || die "static-analysis runs only in the Debian 13 image (this is $IMAGE)"
+    [[ "$analysis_bound" =~ ^[0-9]{1,9}$ ]] ||
+        die "STATIC_ANALYSIS_TIMEOUT must be a number of seconds of at most 9 digits, not '$analysis_bound'"
+    for file in autogen.sh .clang-tidy "$analysis_script" contrib/devtools/cppcheck-boost.cfg; do
+        [[ -f "$file" ]] || die "this YaCoin tree has no $file"
+    done
+    for tool in bear run-clang-tidy-19 clang-tidy-19 cppcheck; do
+        command -v "$tool" > /dev/null || die "this image has no $tool"
+    done
+fi
 
 # For genbuild.sh, which runs git on the mounted tree. The list is captured
 # first, as grep -q at the end of a pipe under pipefail can read as no match.
@@ -587,7 +624,7 @@ else
     rm -rf "$builddir"; mkdir -p "$builddir"
     flags=(--without-gui --disable-man --enable-ccache)
     case "$MODE" in
-        unit-tests|compdb) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
+        unit-tests|compdb|static-analysis) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         no-wallet) flags+=(--disable-wallet --enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         unit-tests-asan|functional-tests-asan)
             # The sanitizer flags of dev.sh's asan variant. secp256k1's
@@ -781,6 +818,56 @@ else
             (( entries > 0 )) || die "the build compiled nothing; $SRC/compile_commands.json is not replaced"
             mv -f "$builddir/compile_commands.json" "$SRC/compile_commands.json"
             echo "== Wrote $SRC/compile_commands.json (entries: $entries) =="
+            ;;
+        static-analysis)
+            # The compile commands of this make (bear), the two tools'
+            # reports and exit statuses in <builddir>/reports, and the count
+            # lines of the script, which print nothing of the reports.
+            report_dir="$builddir/reports"
+            mkdir -p "$report_dir"
+            echo "== Building the default targets under bear =="
+            status=0
+            timeout -k 30 "$analysis_build_bound" bear --output "$builddir/compile_commands.json" -- \
+                make -C "$builddir" -j"$JOBS" || status=$?
+            if (( status == 124 || status == 137 )); then
+                die "the build for the compilation database exceeded its bound of $analysis_build_bound s"
+            fi
+            (( status == 0 )) || exit "$status"
+            entries=$(python3 -I -B "$analysis_script" database --root "$SRC" --depends-prefix "$DEPENDS_PREFIX" \
+                "$builddir/compile_commands.json" "$builddir/analysis") ||
+                die "bear wrote no readable $builddir/compile_commands.json"
+            read -r kept total <<< "$entries"
+            (( kept > 0 )) || die "the build compiled nothing under src/ to analyse"
+            echo "== Compilation database: $kept of its $total entries analysed =="
+            exclude=$(python3 -I -B "$analysis_script" header-filter --root "$SRC")
+            option_lines=$(python3 -I -B "$analysis_script" cppcheck-options --root "$SRC")
+            mapfile -t cppcheck_options <<< "$option_lines"
+            # run_bounded <name> <command...>: runs the command in the time
+            # left of the bound and writes its exit status to
+            # <report_dir>/<name>.status; 124 when it reached the bound or had
+            # no time left to start.
+            deadline=$((SECONDS + 10#$analysis_bound))
+            run_bounded() {
+                local name="$1" left status=0
+                shift
+                left=$((deadline - SECONDS))
+                if (( left <= 0 )); then
+                    echo 124 > "$report_dir/$name.status"
+                    return 0
+                fi
+                timeout -k 30 "$left" "$@" || status=$?
+                (( status != 137 )) || status=124
+                echo "$status" > "$report_dir/$name.status"
+            }
+            echo "== Running clang-tidy and cppcheck (bound: $analysis_bound s); the reports go to $report_dir =="
+            run_bounded clang-tidy run-clang-tidy-19 -clang-tidy-binary clang-tidy-19 -p "$builddir/analysis/clang-tidy" \
+                -j "$JOBS" -quiet -config-file="$SRC/.clang-tidy" -header-filter="^$SRC/src/" \
+                -exclude-header-filter="$exclude" > "$report_dir/clang-tidy.txt" 2> "$report_dir/clang-tidy.err"
+            run_bounded cppcheck cppcheck --project="$builddir/analysis/cppcheck/compile_commands.json" -j "$JOBS" \
+                "${cppcheck_options[@]}" --output-file="$report_dir/cppcheck.txt" \
+                > "$report_dir/cppcheck.out" 2> "$report_dir/cppcheck.err"
+            echo "== Static analysis: counts per check (full reports in $report_dir) =="
+            python3 -I -B "$analysis_script" count --root "$SRC" --reports "$report_dir" | tee "$report_dir/counts.txt"
             ;;
         warnings)
             compiler=$(g++ --version 2>&1) || compiler="(g++ --version failed)"

@@ -57,6 +57,7 @@ SANITIZE=address ./dev.sh container unit-tests-asan      # one leg of CI's unit-
 FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan (1/2 or 2/2)
 ./dev.sh container warnings                  # build with configure's warning flags, its warnings counted per class against contrib/devtools/warning-counts.json, as CI's warnings job
 ./dev.sh container compdb                    # compile_commands.json for clangd, which ci/containers/clangd.sh runs in the debian.13 image
+./dev.sh container static-analysis           # clang-tidy and cppcheck counts per check; full reports in build/docker-debian.13/static-analysis/reports/
 ```
 
 The build modes (`build`, `build-low-difficulty`, `build-arm64`, `build-arm64-cross`, `windows`, `macos`, `macos build-arm64`) configure the source tree in place

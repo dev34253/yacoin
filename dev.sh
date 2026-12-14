@@ -118,7 +118,11 @@ Usage: ./dev.sh <command> [args]
                           qemu-aarch64; "container compdb":
                           compile_commands.json for clangd, which
                           ci/containers/clangd.sh runs in the debian.13
-                          image)
+                          image; "container static-analysis": clang-tidy
+                          and cppcheck over the compile commands, full
+                          reports in build/docker-debian.13/static-analysis/
+                          reports/, count lines per check on the terminal,
+                          STATIC_ANALYSIS_TIMEOUT seconds for both tools)
 
 Variants: dev (mainnet consensus, no GUI, -O1 -g),
           release (default optimisation),
@@ -474,7 +478,7 @@ cmd_container() {
         esac
     done
     case "${1:-}" in
-        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|build-arm64|build-arm64-cross) ;;
+        ""|build|build-low-difficulty|unit-tests|no-wallet|unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests|functional-tests-asan|cov-unit|cov-functional|warnings|unit-tests-gcc15|unit-tests-clang19|compdb|static-analysis|build-arm64|build-arm64-cross) ;;
         *) image="$1"; shift ;;
     esac
     if [[ -z "$image" ]]; then

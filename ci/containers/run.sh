@@ -19,7 +19,7 @@ Usage: ci/containers/run.sh [options] <image> [mode]
   image   $(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//' | tr '\n' ' ')
   mode    debian.13: unit-tests, no-wallet, unit-tests-asan, unit-tests-tsan,
           fuzz-corpus, functional-tests, functional-tests-asan, cov-unit,
-          cov-functional, unit-tests-clang19, compdb
+          cov-functional, unit-tests-clang19, compdb, static-analysis
           ubuntu.22.04: build (default), build-low-difficulty, unit-tests,
           no-wallet, functional-tests, cov-unit, cov-functional, warnings
           ubuntu.26.04: unit-tests-gcc15 (the only mode)
@@ -46,7 +46,8 @@ Options:
 
 The image is tagged $LOCAL_REPO:<image> (this clone's own name; LOCAL_REPO
 sets another). JOBS, FTEST_JOBS, FTEST_SHARD, SANITIZE, BUILDVERSION,
-CCACHE_MAXSIZE and CCACHE_COMPRESS are passed to the container if set.
+CCACHE_MAXSIZE, CCACHE_COMPRESS and STATIC_ANALYSIS_TIMEOUT are passed to the
+container if set.
 One run at a time builds depends with a cache: a run holds a lock on it
 (<cache>/run.lock) until the container prints its first line after the
 depends build, or to its end; another run waits. The
@@ -280,7 +281,7 @@ main() {
     [[ "$mode" != unit-tests-tsan ]] || run+=(--security-opt seccomp=unconfined)
     case "$mode" in unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests-asan) run+=(-e CCACHE_DISABLE=1) ;; esac
     local v
-    for v in JOBS FTEST_JOBS FTEST_SHARD SANITIZE BUILDVERSION CCACHE_MAXSIZE CCACHE_COMPRESS; do
+    for v in JOBS FTEST_JOBS FTEST_SHARD SANITIZE BUILDVERSION CCACHE_MAXSIZE CCACHE_COMPRESS STATIC_ANALYSIS_TIMEOUT; do
         [[ -z "${!v:-}" ]] || run+=(-e "$v")
     done
 
