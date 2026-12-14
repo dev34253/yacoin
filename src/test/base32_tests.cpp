@@ -20,6 +20,8 @@ BOOST_AUTO_TEST_CASE(base32_testvectors)
         std::string strDec = DecodeBase32(vstrOut[i]);
         BOOST_CHECK(strDec == vstrIn[i]);
     }
+    const std::string empty_input = "";
+    BOOST_CHECK(empty_input.empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
