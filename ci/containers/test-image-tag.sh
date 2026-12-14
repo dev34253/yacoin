@@ -140,6 +140,28 @@ for image in "${images[@]}"; do
     (( ${#want[@]} > 1 )) || fail "$image: the Dockerfile copies no file (the parse above found nothing)"
 done
 
+# Each image's tag starts with its own image's name, so each image has a tag
+# of its own (first on a copy of image-tag.sh whose tags drop the name).
+# tag_names_ok <dir>: the tags of the copy of image-tag.sh in <dir>.
+tag_names_ok() {
+    local image t
+    for image in "${images[@]}"; do
+        t=$("$1/image-tag.sh" "$image") || return 1
+        [[ "${t#*:}" == "$image-"* ]] || return 1
+    done
+}
+names="$work/names"
+cp -a "$HERE" "$names"
+sed -i 's/^\( *echo "\$REPO:\)\$image-\(\$hash"\)$/\1\2/' "$names/image-tag.sh"
+if cmp -s "$HERE/image-tag.sh" "$names/image-tag.sh"; then
+    fail "planted (each image's tag starts with its own image's name): the copy is unchanged"
+else
+    tag_names_fail() { ! tag_names_ok "$1"; }
+    check "a planted image-tag.sh whose tags drop the name fails: each image's tag starts with its own image's name" \
+        tag_names_fail "$names"
+fi
+check "each image's tag starts with its own image's name" tag_names_ok "$HERE"
+
 echo "== changing a file =="
 mutable="$work/containers"
 cp -a "$HERE" "$mutable"
