@@ -13,8 +13,9 @@ ENV YACOIN_BUILD_IMAGE=debian.13
 # packages: the build tools with the distribution's gcc and g++ (14) and
 # gcc-multilib, clang 19 with libFuzzer and the sanitizer runtimes and LLVM 19
 # (llvm-symbolizer) for the fuzz-corpus mode, the Perl modules lcov needs,
-# bear for the compdb mode, clangd 19 for ci/containers/clangd.sh and
-# clang-format 19 for the format step of ci/containers/check.sh.
+# bear for the compdb mode, clangd 19 for ci/containers/clangd.sh,
+# clang-format 19 for the format step of ci/containers/check.sh, and
+# clang-tidy 19 and cppcheck for the static-analysis mode.
 RUN snapshot=20261201T000000Z && \
     rm -f /etc/apt/sources.list.d/debian.sources && \
     printf '%s\n' \
@@ -27,6 +28,7 @@ RUN snapshot=20261201T000000Z && \
         autotools-dev automake pkg-config bsdextrautils bzip2 xz-utils \
         curl git ca-certificates python3 ccache gcc-multilib \
         clang-19 libclang-rt-19-dev llvm-19 bear clangd-19 clang-format-19 \
+        clang-tidy-19 cppcheck \
         libcapture-tiny-perl libdatetime-perl libdevel-stacktrace-perl libjson-xs-perl \
         libtimedate-perl && \
     rm -rf /var/lib/apt/lists/*
@@ -49,7 +51,8 @@ RUN cd /tmp && \
 RUN gcc --version && g++ --version && clang++-19 --version && \
     /usr/lib/llvm-19/bin/llvm-symbolizer --version && \
     lcov --version && python3 --version && ccache --version && \
-    bear --version && clangd-19 --version && clang-format-19 --version
+    bear --version && clangd-19 --version && clang-format-19 --version && \
+    clang-tidy-19 --version && cppcheck --version
 
 COPY entrypoint.sh /entrypoint.sh
 

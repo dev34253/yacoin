@@ -141,8 +141,9 @@
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
 #   smoke   tools present (ccache as /usr/bin/ccache with the system config
-#           /etc/ccache.conf; bear, clangd-19 and clang-format-19 in the
-#           Debian 13 image and file, llvm-lipo, llvm-otool, clang, ld64.lld
+#           /etc/ccache.conf; bear, clangd-19, clang-format-19, clang-tidy-19,
+#           run-clang-tidy-19 and cppcheck in the Debian 13 image (their
+#           version lines printed), and file, llvm-lipo, llvm-otool, clang, ld64.lld
 #           and python3 in the macOS image, each checked on its own, first
 #           with a name that is no tool),
 #           unknown modes and arguments rejected, the Windows image's build
@@ -2543,15 +2544,17 @@ step_smoke() {
             case "$YACOIN_BUILD_IMAGE" in ubuntu.22.04|debian.13) lcov --version ;; esac
             if [ "$YACOIN_BUILD_IMAGE" = debian.13 ]; then
                 bear --version; clangd-19 --version | head -n 1; clang-format-19 --version
+                clang-tidy-19 --version | head -n 1; cppcheck --version
             fi'
         if [[ "$image" == "$TEST_IMAGE" ]]; then
-            # The tools of the compdb mode, clangd.sh and the format step,
-            # each on its own (first with a name that is no tool).
+            # The tools of the compdb mode, clangd.sh, the format step and
+            # the static-analysis mode, each on its own (first with a name
+            # that is no tool).
             status=0; image_tools "$tag" bear nosuchtool > "$work/out.txt" 2>&1 || status=$?
             [[ $status != 0 ]] && pass "smoke: $image: the tools check fails for a missing tool (nosuchtool)" ||
                 fail "smoke: $image: the tools check fails for a missing tool (nosuchtool)"
-            expect_status 0 "smoke: $image: bear, clangd-19 and clang-format-19 present" \
-                image_tools "$tag" bear clangd-19 clang-format-19
+            expect_status 0 "smoke: $image: bear, clangd-19, clang-format-19, clang-tidy-19, run-clang-tidy-19 and cppcheck present" \
+                image_tools "$tag" bear clangd-19 clang-format-19 clang-tidy-19 run-clang-tidy-19 cppcheck
         fi
         if [[ " ${SNAPSHOT_IMAGES[*]} " == *" $image "* ]]; then
             check_snapshot_sources "$image" "$tag"
