@@ -17,4 +17,10 @@ BOOST_AUTO_TEST_CASE(basic_sanity)
   BOOST_CHECK_MESSAGE(ECC_InitSanityCheck() == true, "openssl ECC test");
 }
 
+BOOST_AUTO_TEST_CASE(cxx17_language_level)
+{
+    static_assert(__cplusplus >= 201703L, "compiled as C++17 or later");
+    BOOST_CHECK_GE(__cplusplus, 201703L);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
