@@ -19,7 +19,6 @@
 #include <openssl/crypto.h>
 
 // for tx details
-#include <boost/foreach.hpp>
 #include <map>
 
 // TODO: make it possible to filter out categories (esp debug messages when

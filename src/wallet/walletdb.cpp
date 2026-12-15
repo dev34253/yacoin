@@ -32,10 +32,7 @@
 #include <boost/version.hpp>
 #include <boost/filesystem.hpp>
 
-#include <boost/lexical_cast.hpp>
 #include <boost/variant/get.hpp>
-
-using namespace boost;
 
 using std::list;
 using std::string;

@@ -29,7 +29,6 @@
 #include "wallet/wallet.h"
 #include "wallet/rpcwallet.h"
 
-#include <boost/assign/list_of.hpp>
 #include <map>
 
 std::string TokenValueFromAmountString(const CAmount& amount, const int8_t units)
