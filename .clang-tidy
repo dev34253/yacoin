@@ -1,0 +1,22 @@
+# clang-tidy's checks for this tree: a subset of Bitcoin Core's
+# src/.clang-tidy at v32.1. ./dev.sh container static-analysis runs them over
+# the compilation database and counts their findings per check
+# (ci/containers/README.md, "Static analysis"); clangd reads this file too.
+Checks: '
+-*,
+modernize-avoid-bind,
+modernize-deprecated-headers,
+modernize-use-default-member-init,
+modernize-use-emplace,
+modernize-use-equals-default,
+modernize-use-nullptr,
+performance-for-range-copy,
+performance-inefficient-vector-operation,
+performance-unnecessary-copy-initialization,
+readability-avoid-const-params-in-decls,
+readability-const-return-type,
+readability-redundant-string-init,
+'
+CheckOptions:
+ - key: modernize-deprecated-headers.CheckHeaderFile
+   value: false

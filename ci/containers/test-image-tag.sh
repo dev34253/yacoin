@@ -18,7 +18,7 @@
 #   - every job that runs docker has exactly one image step, and no other job
 #     has one;
 #   - each job runs its image: the test, sanitizer, fuzz and coverage jobs
-#     and unit-tests-clang19 debian.13, build-ubuntu-2204,
+#     unit-tests-clang19 and static-analysis debian.13, build-ubuntu-2204,
 #     build-low-difficulty and warnings ubuntu.22.04, unit-tests-gcc15
 #     ubuntu.26.04, build-ubuntu-2204-arm64 ubuntu.22.04.arm64, the cross
 #     builds their own (build-macos-arm64 the macos image); exactly
@@ -34,6 +34,15 @@
 #     runs its mode with ccache on; a job runs the no-wallet mode; the
 #     compiler jobs unit-tests-gcc15 and unit-tests-clang19 each run their
 #     mode in one docker run with ccache on and upload only when they fail;
+#   - static-analysis runs only on a push to master or to a scratch/ branch
+#     (its if: is all-jobs-passed's ANALYSIS_PUSH), on ubuntu-latest with a
+#     timeout of 90 minutes; it runs the static-analysis mode in one docker
+#     run with ccache off, in a step whose run: block is written as here
+#     (its commands cannot fail it) and whose timeout of 80 minutes is above
+#     the mode's build bound and default tool bound (read from
+#     entrypoint.sh) and the time before them, and which the job's timeout
+#     covers; an always() step removes its container; it uploads nothing
+#     and no upload path of the workflow names it;
 #   - unit-tests-asan runs one leg per sanitizer (SANITIZE),
 #     functional-tests-asan and the coverage-functional-<n> jobs one shard
 #     each (FTEST_SHARD), and coverage-report merges every shard;
@@ -58,7 +67,8 @@
 #     not; the sanitizer
 #     and coverage jobs (fuzz-corpus, functional-tests-asan,
 #     unit-tests-asan, unit-tests-tsan, coverage-unit, coverage-functional-<n>)
-#     restore the functional-tests depends entry and save none; the
+#     and static-analysis restore the functional-tests depends entry and
+#     save none; the
 #     unit-tests job restores the functional-tests depends entry, saves none
 #     and keeps a ccache entry of its own
 #     (unit-tests-ccache-<image tag>-<commit>, saved only on a push to master
@@ -67,8 +77,11 @@
 #     on a push to master, runs no docker, needs every job that saves a cache
 #     and is the one job with actions: write;
 #   - all-jobs-passed.sh passes only when every needed job succeeded (and
-#     prune-caches succeeded or, outside a push to master, was skipped), and
-#     fails on any other result and on empty, malformed or missing input;
+#     prune-caches succeeded or, outside a push to master, was skipped, and
+#     static-analysis succeeded or, outside a push to master or to a
+#     scratch/ branch, was skipped), and fails on any other result and on
+#     empty, malformed or missing input (MASTER_PUSH and ANALYSIS_PUSH
+#     included);
 #     unit-tests-macos-arm64 abandoned or cancelled passes, with a warning, only when the
 #     jobs API (a fake gh) shows that no runner was acquired for it, or for
 #     the original of a copy carried over from an earlier attempt, and its
@@ -101,7 +114,7 @@
 #     uploads its LOGDIR only on failure, named per attempt; it runs no
 #     docker, image step or cache; all-jobs-passed.sh's NO_RUNNER_JOB is that
 #     job. Planted copies, each with one change, must fail their named check;
-#   - the workflow has 22 jobs.
+#   - the workflow has 23 jobs.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -310,7 +323,8 @@ done
 # The sanitizer jobs run their modes.
 wf="$ROOT/.github/workflows/yacoinbuildmultiplatform.yml"
 joined=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$wf")
-for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan warnings no-wallet unit-tests-gcc15 unit-tests-clang19; do
+for mode in unit-tests-asan unit-tests-tsan fuzz-corpus functional-tests-asan warnings no-wallet unit-tests-gcc15 unit-tests-clang19 \
+            static-analysis; do
     check "${wf#"$ROOT"/}: a docker run of the $mode mode" \
         grep -qE '^[[:space:]]*docker run .*"\$IMAGE_TAG"[[:space:]]+'"$mode"'[[:space:]]*$' <<< "$joined"
 done
@@ -369,12 +383,15 @@ needs_json() {
     echo "$out}"
 }
 # verdict <exit code> <case> <MASTER_PUSH> <NEEDS_JSON> [<line>]: the script
-# exits with <exit code> for these inputs (- leaves a variable unset) and
-# prints <line>; a failure prints an ::error:: line. The output stays in out.
+# exits with <exit code> for these inputs and ANALYSIS_PUSH=$analysis (false
+# unless a case sets it; - leaves a variable unset) and prints <line>; a
+# failure prints an ::error:: line. The output stays in out.
+analysis=false
 verdict() {
     local code="$1" what="$2" master="$3" needs="$4" line="${5:-}" status=0
     local cmd=(env -i PATH="$PATH")
     [[ "$master" == - ]] || cmd+=(MASTER_PUSH="$master")
+    [[ "$analysis" == - ]] || cmd+=(ANALYSIS_PUSH="$analysis")
     [[ "$needs" == - ]] || cmd+=(NEEDS_JSON="$needs")
     out=$("${cmd[@]}" "$passed" 2>&1) || status=$?
     check "all-jobs-passed.sh: $what: exit $code" test "$status" = "$code"
@@ -430,6 +447,27 @@ input_error "NEEDS_JSON empty" false '' "NEEDS_JSON is empty or unset"
 input_error "NEEDS_JSON unset" false - "NEEDS_JSON is empty or unset"
 input_error "MASTER_PUSH unset" - "$all_ok" "not true or false"
 input_error "MASTER_PUSH not true or false" yes "$all_ok" "not true or false"
+# static-analysis runs on pushes to master and to scratch/ branches only.
+verdict 0 "static-analysis skipped, not such a push" false \
+    "$(needs_json job-a=success static-analysis=skipped prune-caches=skipped)" \
+    "ok   static-analysis: skipped (not a push to master or to a scratch/ branch)"
+analysis=true
+verdict 0 "static-analysis success, push to a scratch/ branch" false \
+    "$(needs_json job-a=success static-analysis=success prune-caches=skipped)" "3 of 3 needed jobs passed"
+verdict 1 "static-analysis skipped, push to a scratch/ branch" false \
+    "$(needs_json job-a=success static-analysis=skipped prune-caches=skipped)" "FAIL static-analysis: skipped"
+verdict 1 "static-analysis skipped, push to master" true \
+    "$(needs_json job-a=success static-analysis=skipped prune-caches=success)" "FAIL static-analysis: skipped"
+analysis=false
+verdict 1 "static-analysis failure" false "$(needs_json job-a=success static-analysis=failure)" \
+    "FAIL static-analysis: failure"
+verdict 1 "another job skipped, not such a push" false "$(needs_json job-a=skipped static-analysis=skipped)" \
+    "FAIL job-a: skipped"
+analysis=-
+input_error "ANALYSIS_PUSH unset" false "$all_ok" "ANALYSIS_PUSH is '', not true or false"
+analysis=yes
+input_error "ANALYSIS_PUSH not true or false" false "$all_ok" "ANALYSIS_PUSH is 'yes', not true or false"
+analysis=false
 
 # The cancelled unit-tests-macos-arm64 without a runner. A fake gh answers
 # "gh api [--paginate] <path>" for the jobs of attempt <n> of run 7 of o/r
@@ -486,7 +524,7 @@ nr_case() { nr_n=$((nr_n + 1)); nr_dir="$work/no-runner-$nr_n"; mkdir -p "$nr_di
 nr_run() {
     local script="$1" needs="$2" a k
     shift 2
-    local -A nr_vars=([PATH]="$ghstub:$PATH" [GH_STUB_DIR]="$nr_dir" [MASTER_PUSH]=false [NEEDS_JSON]="$needs"
+    local -A nr_vars=([PATH]="$ghstub:$PATH" [GH_STUB_DIR]="$nr_dir" [MASTER_PUSH]=false [ANALYSIS_PUSH]=false [NEEDS_JSON]="$needs"
                       [GITHUB_REPOSITORY]=o/r [GITHUB_RUN_ID]=7 [GITHUB_RUN_ATTEMPT]=1 [GH_TOKEN]=x
                       [ALL_JOBS_PASSED_NO_BACKOFF]=1)
     for a in "$@"; do
@@ -1037,6 +1075,8 @@ cache_records() {
 depends_hash="\${{ hashFiles('depends/packages/*.mk', 'depends/patches/**', 'depends/Makefile', 'depends/funcs.mk', 'depends/hosts/*.mk', 'depends/builders/*.mk') }}"
 # The event that saves caches.
 master_push="github.event_name == 'push' && github.ref == 'refs/heads/master'"
+# The events static-analysis runs on.
+analysis_push="github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/scratch/'))"
 
 # The compiler jobs: each builds with one compiler and runs the mode of its
 # name.
@@ -1059,7 +1099,7 @@ cache_checks() {
     local build_jobs=(build-ubuntu-2204 build-low-difficulty build-windows build-macos build-macos-arm64 build-ubuntu-2204-arm64
                       "${compiler_jobs[@]}")
     local restore_jobs=(fuzz-corpus functional-tests-asan unit-tests-asan unit-tests-tsan coverage-unit coverage-functional-1
-                        coverage-functional-2)
+                        coverage-functional-2 static-analysis)
     # Jobs that restore the functional-tests depends entry and keep a ccache
     # entry of their own kind, named after the job.
     local own_ccache_jobs=(unit-tests)
@@ -1299,7 +1339,8 @@ image_checks() {
                 coverage-functional-1=debian.13 coverage-functional-2=debian.13 coverage-report=debian.13 \
                 build-ubuntu-2204=ubuntu.22.04 build-low-difficulty=ubuntu.22.04 warnings=ubuntu.22.04 \
                 build-windows=windows build-macos=macos build-macos-arm64=macos \
-                unit-tests-gcc15=ubuntu.26.04 unit-tests-clang19=debian.13 build-ubuntu-2204-arm64=ubuntu.22.04.arm64; do
+                unit-tests-gcc15=ubuntu.26.04 unit-tests-clang19=debian.13 build-ubuntu-2204-arm64=ubuntu.22.04.arm64 \
+                static-analysis=debian.13; do
         job=${want%%=*} image=${want#*=}
         check "$job: runs the $image image" test "$(job_text_of "$1" "$job" | sed -n 's/^      IMAGE: *//p')" = "$image"
     done
@@ -1360,6 +1401,7 @@ aggregate_job="  all-jobs-passed:
         env:
           NEEDS_JSON: \${{ toJSON(needs) }}
           MASTER_PUSH: \${{ $master_push }}
+          ANALYSIS_PUSH: \${{ $analysis_push }}
           GH_TOKEN: \${{ github.token }}
         run: ci/containers/all-jobs-passed.sh"
 layout="the workflow's jobs are plain keys at two spaces"
@@ -1552,6 +1594,59 @@ compiler_job_checks "$wf"
 
 # plant <check> <job> <sed script>: a copy of the workflow with the script
 # applied to one job's lines must fail <check>.
+# static-analysis: the job of the static-analysis mode.
+analysis_if="static-analysis runs only on a push to master or to a scratch/ branch"
+analysis_env="all-jobs-passed's ANALYSIS_PUSH is static-analysis's if:"
+analysis_run="static-analysis: one docker run, of the static-analysis mode with ccache off"
+analysis_block="static-analysis: the run: block of its analysis step is written as expected"
+analysis_timeout="static-analysis: the analysis step's timeout is above the mode's bounds, within the job's"
+analysis_cleanup="static-analysis: an always() step removes its container"
+analysis_upload="static-analysis uploads nothing and no upload path names it"
+# The run: block of the analysis step, as written.
+analysis_run_block='set +e
+mkdir -p "$ANALYSIS_CACHE"
+docker run --rm --init --name static-analysis -v "$GITHUB_WORKSPACE":/src -v "$ANALYSIS_CACHE":/cache \
+  -e CCACHE_DISABLE=1 "$IMAGE_TAG" static-analysis
+echo "== static-analysis: exit status $? (advisory) =="'
+# analysis_job_checks <workflow>
+analysis_job_checks() {
+    local text joined steps block step_min job_min build_bound tool_bound env_if
+    text=$(job_text_of "$1" static-analysis)
+    check "$analysis_if" test "$(sed -n 's/^    if: //p' <<< "$text")|$(sed -n 's/^    runs-on: //p' <<< "$text")" = \
+        "\${{ $analysis_push }}|ubuntu-latest"
+    env_if=$(job_text_of "$1" all-jobs-passed | sed -n 's/^          ANALYSIS_PUSH: //p')
+    check "$analysis_env" test -n "$env_if" -a "$env_if" = "$(sed -n 's/^    if: //p' <<< "$text")"
+    joined=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' <<< "$text")
+    check "$analysis_run" test "$(grep -cE '^[[:space:]]*docker run ' <<< "$joined")|$(grep -cE \
+        '^[[:space:]]*docker run .* -e CCACHE_DISABLE=1 "\$IMAGE_TAG"[[:space:]]+static-analysis[[:space:]]*$' <<< "$joined")" = "1|1"
+    # The steps, one record each: its timeout-minutes, its if: and its run:
+    # block without the indentation of the block (separated by \x1f).
+    steps=$(awk '
+        function out() { if (n) printf "%s\x1f%s\x1f%s\x1e", tm, cond, blk; n = 0; tm = cond = blk = ""; inrun = 0 }
+        /^      - / { out(); n = 1 }
+        /^        timeout-minutes: / { tm = $2 }
+        /^        if: / { c = $0; sub(/^        if: /, "", c); cond = c }
+        inrun && /^          / { l = substr($0, 11); blk = blk (blk == "" ? "" : "\n") l; next }
+        inrun { inrun = 0 }
+        /^        run: \|$/ { inrun = 1; next }
+        /^        run: / { r = $0; sub(/^        run: /, "", r); blk = r }
+        END { out() }' <<< "$text")
+    block=$(awk -v RS='\x1e' -F '\x1f' 'index($3, "static-analysis\n") || $3 ~ /static-analysis$/ { if ($3 ~ /\$IMAGE_TAG/) { print $3; exit } }' <<< "$steps")
+    check "$analysis_block" test "$block" = "$analysis_run_block"
+    step_min=$(awk -v RS='\x1e' -F '\x1f' '$3 ~ /\$IMAGE_TAG/ { print $1; exit }' <<< "$steps")
+    job_min=$(sed -n 's/^    timeout-minutes: //p' <<< "$text")
+    build_bound=$(sed -n 's/^analysis_build_bound=\([0-9]*\)$/\1/p' "$ROOT/ci/containers/entrypoint.sh")
+    tool_bound=$(sed -n 's/^analysis_bound="\${STATIC_ANALYSIS_TIMEOUT:-\([0-9]*\)}"$/\1/p' "$ROOT/ci/containers/entrypoint.sh")
+    # 10 minutes for the image, depends and configure before the bounds.
+    check "$analysis_timeout" test "${step_min:-0}" -ge $(( (${build_bound:-99999} + ${tool_bound:-99999}) / 60 + 10 )) \
+        -a "${job_min:-0}" -ge $(( ${step_min:-99999} + 5 ))
+    check "$analysis_cleanup" test "$(awk '/^      - / { n++ } /^        if: always\(\)$/ { a[n] = 1 }
+        /^          docker rm -f static-analysis / { d[n] = 1 } END { for (i in a) if (d[i]) print "yes" }' <<< "$text")" = yes
+    check "$analysis_upload" test -z "$(grep -F upload-artifact <<< "$text")$(awk '
+        /^  [A-Za-z0-9_-]+:$/ || /^      - / { up = 0 } /uses: actions\/upload-artifact@/ { up = 1 }
+        up && /static-analysis/' "$1")"
+}
+
 plant() {
     local want="$1" job="$2" script="$3" range copy="$work/planted.yml" out
     range=$(awk -v name="  $job:" '$0 == name { s = NR; next }
@@ -1561,7 +1656,7 @@ plant() {
     sed -e "$range{" -e "$script" -e "}" "$wf" > "$copy"
     if cmp -s "$wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
     out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy"
-          macos_test_checks "$copy"; compiler_job_checks "$copy") || true
+          macos_test_checks "$copy"; compiler_job_checks "$copy"; analysis_job_checks "$copy") || true
     check "planted copy of $job fails: $want" grep -qxF "FAIL  $want" <<< "$out"
 }
 plant "unit-tests: one image step, and it runs docker" unit-tests \
@@ -1752,9 +1847,25 @@ plant "unit-tests-gcc15: one docker run, of the unit-tests-gcc15 mode with ccach
     "s/-e CCACHE_MAXSIZE=250M /&-e CCACHE_DISABLE=1 /"
 plant "unit-tests-gcc15: uploads only when it fails" unit-tests-gcc15 "/^        if: failure()$/d"
 
+analysis_job_checks "$wf"
+plant "$analysis_block" static-analysis 's/^          set +e$/&\n          set -e/'
+plant "$analysis_block" static-analysis 's/"\$IMAGE_TAG" static-analysis$/& || exit 1/'
+plant "$analysis_run" static-analysis 's/"\$IMAGE_TAG" static-analysis$/"$IMAGE_TAG" compdb/'
+plant "$analysis_run" static-analysis 's/-e CCACHE_DISABLE=1 //'
+plant "$analysis_if" static-analysis "s/ || startsWith(github.ref, 'refs\/heads\/scratch\/')//"
+plant "$analysis_env" all-jobs-passed 's/^\(          ANALYSIS_PUSH:\) .*/\1 false/'
+plant "$analysis_timeout" static-analysis 's/^        timeout-minutes: 80$/        timeout-minutes: 30/'
+plant "$analysis_timeout" static-analysis 's/^    timeout-minutes: 90$/    timeout-minutes: 80/'
+plant "$analysis_cleanup" static-analysis '/^        if: always()$/,$d'
+plant "$analysis_upload" static-analysis \
+    's|^          docker rm -f static-analysis .*$|&\n      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0\n        with:\n          name: reports\n          path: build/docker-debian.13/static-analysis/reports/|'
+plant "static-analysis: saves no cache" static-analysis \
+    's|^          docker rm -f static-analysis .*$|&\n      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0\n        with:\n          path: x\n          key: static-analysis-ccache-x|'
+plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - static-analysis$/d"
+
 # A job added or removed is a deliberate change of this number.
 jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END { print n + 0 }' "$wf")
-check "${wf#"$ROOT"/}: 22 jobs ($jobs)" test "$jobs" = 22
+check "${wf#"$ROOT"/}: 23 jobs ($jobs)" test "$jobs" = 23
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
 for wf in "$ROOT"/.github/workflows/*.yml; do image_step_checks "$wf"; done

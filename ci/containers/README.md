@@ -53,8 +53,9 @@ the files it wrote back to the caller afterwards.
 ### Linux Builds
 - `Dockerfile.debian.13` - Debian 13 test environment: the test, sanitizer, coverage and fuzz modes and `unit-tests-clang19`, which CI runs here, with gcc
   and g++ 14.2 and gcc-multilib, clang 19.1.7 with libFuzzer, the sanitizer runtimes and LLVM 19 (`llvm-symbolizer`), Python 3.13,
-  ccache 4.11, bear 3.1.6 (the `compdb` mode), clangd 19.1.7 (`clangd-19`, for `clangd.sh`) and clang-format 19.1.7 (`clang-format-19`,
-  for the format step), all from the Debian snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name
+  ccache 4.11, bear 3.1.6 (the `compdb` mode), clangd 19.1.7 (`clangd-19`, for `clangd.sh`), clang-format 19.1.7 (`clang-format-19`,
+  for the format step), and clang-tidy 19.1.7 (`clang-tidy-19` and `run-clang-tidy-19`, package `clang-tidy-19` 1:19.1.7-3+b1) and
+  cppcheck 2.17.1 (package `cppcheck` 2.17.1-2) for the `static-analysis` mode, all from the Debian snapshot the Dockerfile names (`check.sh`'s smoke step checks that the image's apt sources name
   only that snapshot), and lcov 2.6 for the coverage modes (from the release tarball of
   [linux-test-project/lcov](https://github.com/linux-test-project/lcov/releases), checked against its SHA-256; Debian 13 ships
   2.3.1). It has no release build mode: the release programs keep the glibc 2.35 floor of the Ubuntu 22.04 image
@@ -135,6 +136,7 @@ machine. It takes an optional mode as its argument:
 | `warnings` | Prints the first line of `g++ --version`, builds the default targets (`yacoind`, `yacoin-cli`, `test_bitcoin`; mainnet consensus) with `-O1 -g` and configure's warning flags (C files are compiled without configure's warning flags) into `/src/build/docker-<image>/warnings/build.log` (`make --output-sync=target`, so the diagnostics of one compile stay together, also those ccache replays), then runs `contrib/devtools/warning-count.py` on that log with the recorded values of `contrib/devtools/warning-counts.json`: it prints the number of emitted lines and of unique locations (a file, line, column and class) of every warning class and every component, and fails when a class has more unique locations than its recorded value or none recorded, listing that class's locations. The mode also fails when the build fails (printing its error lines and the end of the log), makes no `yacoind`, `yacoin-cli` or `test_bitcoin`, or prints no warning while the recorded values total more than 0; a malformed values file stops it before the build. The tables in Markdown go to `/src/build/docker-<image>/warnings/warning-count.md`. Ubuntu 22.04 image only; the others refuse it |
 | `unit-tests-gcc15` | Builds depends with Qt and the image's gcc 15 (`x86_64_linux_CC="gcc -m64"`, `x86_64_linux_CXX="g++ -m64"`) into its own prefix, `/src/build/docker-<image>/depends-unit-tests-gcc15` (packages cached in `/cache/<image>/depends-built-unit-tests-gcc15`), configures out of tree with the release build's configure options and the tests (`--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache --with-gui=qt5`), builds `yacoind`, `yacoin-cli`, `test_bitcoin` and `yacoin-qt`, then runs all unit test suites in parallel (`contrib/devtools/run-unit-suites.sh`, logs in `/src/build/docker-<image>/unit-tests-gcc15/unit-test-logs`). Before depends it prints the first line of `--version` of the C and C++ compiler depends gets, after configure that of configure's `CC` and `CXX` (as the build's Makefile names them), and it stops unless each of the four is gcc 15. A failed suite or a missing program fails the mode. Ubuntu 26.04 image only; that image refuses every other mode |
 | `compdb` | Configures as `unit-tests` does (no GUI; `yacoind`, `yacoin-cli`, `test_bitcoin`, `bench_yacoin`) and builds the default targets under `bear`, which records the compile command of each file that make compiles, and not those of depends or configure, in `/src/build/docker-<image>/compdb/compile_commands.json`. After make succeeded, that file replaces `/src/compile_commands.json` (ignored by git) and the mode prints the number of its entries. A failed make fails the mode, and a make that compiled nothing stops it; either leaves `/src/compile_commands.json` as it was. For `clangd.sh`, see [Code intelligence](#code-intelligence). Debian 13 image only; the others refuse it |
+| `static-analysis` | Configures as `unit-tests` does and builds the default targets under `bear` (bounded to 1800 s) into `/src/build/docker-<image>/static-analysis/compile_commands.json` (it leaves `/src/compile_commands.json` as it is), prints how many of its entries the analysis reads, then runs clang-tidy and cppcheck over them and prints one count line per check and a total, and nothing else of their reports, which stay in `/src/build/docker-<image>/static-analysis/reports/`. It exits 0 whatever the tools find; a failed build fails it. See [Static analysis](#static-analysis). Debian 13 image only; the others refuse it |
 | `unit-tests-clang19` | `unit-tests-gcc15` with the image's clang 19 (`/usr/lib/llvm-19/bin` first on `PATH`, `x86_64_linux_CC="clang -m64"`, `x86_64_linux_CXX="clang++ -m64"`): depends without Qt (`NO_QT=1`) into `/src/build/docker-<image>/depends-unit-tests-clang19`, configure with `--without-gui` instead of `--with-gui=qt5`, no `yacoin-qt`; it stops unless each compiler is clang 19, and for a host other than `x86_64-pc-linux-gnu`. Debian 13 image only; the others refuse it |
 
 ```bash
@@ -146,13 +148,13 @@ docker run -v /path/to/yacoin:/src -e SANITIZE=undefined "$image" unit-tests-asa
 docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-asan  # one shard of CI's functional-tests-asan
 ```
 
-`run.sh` and `./dev.sh container` pass `SANITIZE` and `FTEST_SHARD` on to the container, e.g.
+`run.sh` and `./dev.sh container` pass `SANITIZE`, `FTEST_SHARD` and `STATIC_ANALYSIS_TIMEOUT` on to the container, e.g.
 `FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan`.
 
-- The test modes and `compdb` build out of tree in
+- The test modes, `compdb` and `static-analysis` build out of tree in
   `/src/build/docker-<image>/<mode>`, which is recreated on every run, and
   refuse a tree that was configured in place (run `make distclean` there).
-- The test modes and `compdb` install depends without Qt into their own
+- The test modes, `compdb` and `static-analysis` install depends without Qt into their own
   prefix, `/src/build/docker-<image>/depends`, apart from the release build modes
   (`build`, `build-low-difficulty`), which install into the usual
   `/src/depends/x86_64-pc-linux-gnu` and share their depends packages and
@@ -378,6 +380,42 @@ unchanged counts as existing code, and existing code is not reformatted.
   `.clang-format` with an unknown key, extra style files, and throw-away repositories whose changes it must pass or fail, with the range,
   the required lines and the note, and with `git ls-files -s` and `git status --porcelain` unchanged.
 
+## Static analysis
+
+`./dev.sh container static-analysis` runs clang-tidy and cppcheck over the compile commands of the Debian 13 image's build, configured as
+`unit-tests` is (the daemon, `yacoin-cli`, the unit tests and the benchmarks; no GUI). Both tools come from the test image's Debian
+snapshot, as its compilers do: `clang-tidy-19` 19.1.7 (through `run-clang-tidy-19`) and `cppcheck` 2.17.1.
+
+```bash
+./dev.sh container static-analysis                              # counts per check; full reports in build/docker-debian.13/static-analysis/reports/
+STATIC_ANALYSIS_TIMEOUT=3600 ./dev.sh container static-analysis # a longer bound for both tools, in seconds (default 2400)
+```
+
+- Files: the entries of the build's compilation database for files under `src/`, outside `src/leveldb/`, `src/secp256k1/`,
+  `src/univalue/`, `src/crypto/ctaes/` and `src/scrypt-jane/`; `contrib/devtools/static-analysis.py` writes the two databases the tools
+  read into `build/docker-debian.13/static-analysis/analysis/` (cppcheck's without the include paths of depends). A finding counts only in
+  those files and in headers under `src/` outside these directories and `src/tinyformat.h`, never in depends' headers or in headers the
+  build generates.
+- clang-tidy: the checks of `.clang-tidy` at the repository root, a subset of Bitcoin Core's `src/.clang-tidy` at v32.1:
+  `modernize-avoid-bind`, `modernize-deprecated-headers`, `modernize-use-default-member-init`, `modernize-use-emplace`,
+  `modernize-use-equals-default`, `modernize-use-nullptr`, `performance-for-range-copy`, `performance-inefficient-vector-operation`,
+  `performance-unnecessary-copy-initialization`, `readability-avoid-const-params-in-decls`, `readability-const-return-type` and
+  `readability-redundant-string-init`. clangd (`ci/containers/clangd.sh`) reads the same file and shows these checks in the editor.
+- cppcheck: `--project` with the options `static-analysis.py cppcheck-options` prints: the style, performance and portability classes,
+  the Boost macro definitions of `contrib/devtools/cppcheck-boost.cfg` and at most two valueflow iterations per file.
+- Output: one line per clang-tidy check (`clang-tidy <check> <count>`), per cppcheck id with a line of its own (`noExplicitConstructor`,
+  `cstyleCast`, `passedByValue`, `constParameterReference`, `useInitializationList`, `postfixOperator`) and for the other findings of
+  each counted cppcheck class (`cppcheck other-style`, `other-performance`, `other-portability`), then `clang-tidy failed` or
+  `cppcheck failed` for a tool that failed, then `total <count>`, the sum of the count lines. A finding that several files report through
+  one header counts once. The mode prints no text of the reports.
+- A tool failed when it exited with another status than 0, reached the bound, wrote no report, or reported a file it could not analyse
+  (a compile error of clang-tidy, a file cppcheck could not parse); the mode still exits 0. `STATIC_ANALYSIS_TIMEOUT` (seconds, at most 9
+  digits) bounds both tools together; a tool that reaches the bound, or has no time left to start, counts as failed. The build for the database has a bound of
+  1800 s of its own; past it, the mode stops with an `error: ` line.
+- Reports, in `build/docker-debian.13/static-analysis/reports/` (recreated with the build directory on every run): `clang-tidy.txt` and
+  `cppcheck.txt` (the findings), the tools' other output in `clang-tidy.err`, `cppcheck.out` and `cppcheck.err`, their exit statuses in
+  `clang-tidy.status` and `cppcheck.status`, and the count lines in `counts.txt`.
+
 ## GitHub Actions
 
 Every job of `.github/workflows/yacoinbuildmultiplatform.yml` that runs docker runs an image built from this directory. The local action
@@ -465,6 +503,17 @@ under AddressSanitizer, LeakSanitizer and UBSan. It replays the committed corpus
 fails (`fuzz-corpus-logs`, kept 14 days). `test-image-tag.sh` checks that it runs with ccache off, restores the `functional-tests`
 depends entry and saves none.
 
+The `static-analysis` job runs the mode of the same name of the Debian 13 image ([Static analysis](#static-analysis)): advisory static
+analysis; counts per check in CI, full reports locally. Its log shows the count lines (one per clang-tidy check, per cppcheck id with a
+line of its own, and for the other findings of each of the cppcheck classes style, performance and portability), the "failed" lines and
+the total, and nothing else of the tools' reports; it uploads nothing. It runs on pushes to `master` and to `scratch/` branches only, not
+on pull requests. Its analysis step cannot fail: its `run:` block turns off the shell's stop on errors and ends with a line that gives
+the mode's exit status, whatever the tools find or do. The step's timeout (80 minutes) is above the mode's bounds (30 minutes for the
+build, `STATIC_ANALYSIS_TIMEOUT`'s default of 40 minutes for the tools) and the job's (90 minutes) above the step's; an `always()` step
+removes the container. It restores the `functional-tests` depends entry, saves none and builds with ccache off. `test-image-tag.sh`
+checks the job's condition, its one docker run of the mode, its `run:` block as written, the timeouts against the bounds in
+`entrypoint.sh`, the clean-up step, that it uploads nothing and that no upload path names it; planted copies must fail.
+
 The `warnings` job runs the mode of the same name of the Ubuntu 22.04 image. Every CI build compiles with configure's warning flags, which
 `src/Makefile.am` adds to `AM_CXXFLAGS` whether or not `CXXFLAGS` is set (depends' `config.site` sets it): the C++ compiles of the node's
 sources and LevelDB get them; the UniValue and libsecp256k1 sub-builds keep their own flags; C files and the macOS Objective-C++ files get
@@ -495,7 +544,7 @@ request runs restore. On a tag push they start without a cache. The compiler job
 jobs with a cache step restore on every run. The coverage jobs (`coverage-unit`, `coverage-functional-1`, `coverage-functional-2`) and
 the sanitizer jobs (`unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functional-tests-asan`), every leg included, restore the
 `functional-tests-depends-…` entry (the same image, packages and prefix) and never save one; they build with ccache off, since their
-`-O0` or sanitizer objects never match the cached ones. `unit-tests` restores the newest ccache entry of its own kind on every run,
+`-O0` or sanitizer objects never match the cached ones; `static-analysis` restores that entry too, saves none and builds with ccache off. `unit-tests` restores the newest ccache entry of its own kind on every run,
 saves it only on a push to `master` when the key is missing, restores the `functional-tests` depends entry and saves none;
 `warnings` (Ubuntu 22.04 image) keeps a depends and a ccache entry of its own as the other saving jobs do, and uploads no artifact.
 `test-image-tag.sh` checks these keys, paths and conditions, that only the build and compiler jobs' restores set `lookup-only`,
@@ -509,12 +558,13 @@ tracefiles, and runs `contrib/devtools/coverage-check.py` with every function ex
 
 The last job, `all-jobs-passed`, needs every other job of the workflow and runs whatever their results are (`if: ${{ always() }}`).
 It passes only when every needed job's result is `success`; `prune-caches` may also be `skipped` when the run is not a push to `master`,
-and `unit-tests-macos-arm64` may be `abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled` when GitHub
+`static-analysis` when it is not a push to `master` or to a `scratch/` branch (`ANALYSIS_PUSH`, the expression of the job's `if:`,
+which `test-image-tag.sh` compares), and `unit-tests-macos-arm64` may be `abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled` when GitHub
 acquired no runner for it (in the jobs API the job is cancelled, has no runner and no steps, and its
 check run has GitHub's "not acquired" annotation; a job carried over from an earlier attempt is judged by its original), with a
 warning. Any other result (`failure`, `cancelled`, `abandoned`, `skipped` or any other value) fails it, so it is the one check that says whether
-the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`) and whether the run is a push to `master`
-through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
+the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`), whether the run is a push to `master`
+and whether it is a push to `master` or to a `scratch/` branch through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
 cancelled `unit-tests-macos-arm64` does it read the jobs of the run attempt and the job's annotations with `gh` (the job has `actions: read` and
 `checks: read`); a read that fails with a server error (HTTP 5xx), an i/o or TLS handshake timeout or a reset connection is tried
 again after 5, 15 and 30 seconds (4 tries in all), and any error that remains fails it; the error names the HTTP status or the kind
