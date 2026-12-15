@@ -46,7 +46,6 @@
 using std::list;
 using std::map;
 using std::max;
-using std::set;
 using std::string;
 using std::vector;
 
@@ -95,46 +94,6 @@ void SHA256Transform(void* pstate, void* pinput, const void* pinit) {
   SHA256_Update(&ctx, data, sizeof(data));
   for (int i = 0; i < 8; ++i) ((uint32_t*)pstate)[i] = ctx.h[i];
 }
-
-// Some explaining would be appreciated
-class COrphan {
- public:
-  CTransaction* ptx;
-  set<uint256> setDependsOn;
-  double dPriority;
-  double dFeePerKb;
-
-  COrphan(CTransaction* ptxIn) {
-    ptx = ptxIn;
-    dPriority = dFeePerKb = 0;
-  }
-
-  void print() const {
-    LogPrintf("COrphan(hash=%s, dPriority=%.1f, dFeePerKb=%.1f)\n",
-              ptx->GetHash().ToString().substr(0, 10), dPriority,
-              dFeePerKb);
-    BOOST_FOREACH (uint256 hash, setDependsOn)
-        LogPrintf("   setDependsOn %s\n", hash.ToString().substr(0, 10));
-  }
-};
-
-// We want to sort transactions by priority and fee, so:
-typedef boost::tuple<double, double, CTransaction*> TxPriority;
-class TxPriorityCompare {
-  bool byFee;
-
- public:
-  TxPriorityCompare(bool _byFee) : byFee(_byFee) {}
-  bool operator()(const TxPriority& a, const TxPriority& b) {
-    if (byFee) {
-      if (a.get<1>() == b.get<1>()) return a.get<0>() < b.get<0>();
-      return a.get<1>() < b.get<1>();
-    } else {
-      if (a.get<0>() == b.get<0>()) return a.get<1>() < b.get<1>();
-      return a.get<0>() < b.get<0>();
-    }
-  }
-};
 
 //_____________________________________________________________________________
 
