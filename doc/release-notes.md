@@ -170,3 +170,7 @@ Unreleased
   about it only with `--enable-option-checking`).
 - A gcc build for 64-bit ARM Linux (`aarch64-linux-gnu`, without the GUI) links `yacoind` and `test_bitcoin`; it failed
   on the call to `detect_cpu`.
+- Building needs a C++17 compiler: `configure` adds `-std=c++17` (or the compiler's equivalent switch) to the C++
+  compiler and stops if none of them works. depends passes `-std=c++17` to the C++ compiles of the Boost libraries and
+  of Berkeley DB's C++ interface. The oldest compilers the CI builds use are gcc 10.3 (MinGW-w64, Windows) and
+  clang 18.1.3 (macOS).

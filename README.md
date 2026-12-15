@@ -6,7 +6,7 @@
 
 YACoin (YAC) is a proof-of-work cryptocurrency. It started in 2013 as a rename of NovaCoin ([`COPYING`](COPYING)). This repository holds
 the YACoin node: the daemon `yacoind`, the RPC client `yacoin-cli` and the GUI wallet `yacoin-qt` ([`src/Makefile.am`](src/Makefile.am),
-[`src/Makefile.qt.include`](src/Makefile.qt.include)). The code base is C++11 ([`configure.ac`](configure.ac)) from the Bitcoin Core 0.15
+[`src/Makefile.qt.include`](src/Makefile.qt.include)). The code base is C++17 ([`configure.ac`](configure.ac)) from the Bitcoin Core 0.15
 era, built with autotools, with YACoin's own consensus rules.
 
 ## The chain
@@ -31,8 +31,8 @@ that height ([`src/kernel.cpp`](src/kernel.cpp)), and it has no staking code.
 
 [`dev.sh`](dev.sh) builds against the pinned libraries in `depends/`, never against system libraries. On x86_64 Linux, `depends/` builds
 with gcc 14, gcc 15 and clang 19, and so do YACoin's own sources without the GUI; with the GUI, depends and the sources build with
-gcc 15 (see [`doc/developer-build.md`](doc/developer-build.md)). The host build below is for gcc 15 or older; with another compiler, build in the CI
-images.
+gcc 15 (see [`doc/developer-build.md`](doc/developer-build.md)). The host build below needs a C++17 compiler and is for gcc 15 or older; with another
+compiler, build in the CI images.
 
 ### In the CI images (needs only Docker)
 
@@ -74,7 +74,7 @@ git clone . ../yacoin-linux-arm64-cross && ../yacoin-linux-arm64-cross/dev.sh co
 
 `ci/containers/run.sh --help` lists the options.
 
-### On the host (gcc 15 or older)
+### On the host (a C++17 compiler, gcc 15 or older)
 
 Install the host tools listed in [`doc/developer-build.md`](doc/developer-build.md), then:
 
