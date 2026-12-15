@@ -69,7 +69,7 @@ static const bool DEFAULT_PROXYRANDOMIZE = true;
 static const bool DEFAULT_DISABLE_SAFEMODE = false;
 static const bool DEFAULT_STOPAFTERBLOCKIMPORT = false;
 
-using namespace boost;
+namespace filesystem = boost::filesystem;
 
 using std::string;
 using std::max;

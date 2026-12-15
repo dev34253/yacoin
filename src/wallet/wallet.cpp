@@ -34,6 +34,7 @@
 #include "utilstrencodings.h"
 
 #include <assert.h>
+#include <optional>
 
 #include <boost/thread.hpp>
 
@@ -2794,7 +2795,7 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const int nConfMin
     nValueRet = 0;
 
     // List of values less than target
-    boost::optional<CInputCoin> coinLowestLarger;
+    std::optional<CInputCoin> coinLowestLarger;
     std::vector<CInputCoin> vValue;
     CAmount nTotalLower = 0;
 
@@ -2848,7 +2849,7 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const int nConfMin
     {
         if (!coinLowestLarger)
             return false;
-        setCoinsRet.insert(coinLowestLarger.get());
+        setCoinsRet.insert(*coinLowestLarger);
         nValueRet += coinLowestLarger->txout.nValue;
         return true;
     }
@@ -2868,7 +2869,7 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const int nConfMin
     if (coinLowestLarger &&
         ((nBest != nTargetValue && nBest < nTargetValue + MIN_CHANGE) || coinLowestLarger->txout.nValue <= nBest))
     {
-        setCoinsRet.insert(coinLowestLarger.get());
+        setCoinsRet.insert(*coinLowestLarger);
         nValueRet += coinLowestLarger->txout.nValue;
     }
     else {
@@ -3000,8 +3001,8 @@ bool CWallet::SelectTokensMinConf(const CAmount& nTargetValue,
   nValueRet = 0;
 
   // List of values less than target
-  boost::optional<CInputCoin> coinLowestLarger;
-  boost::optional<CAmount> coinLowestLargerAmount = boost::make_optional(false, CAmount());
+  std::optional<CInputCoin> coinLowestLarger;
+  std::optional<CAmount> coinLowestLargerAmount;
   std::vector<std::pair<CInputCoin, CAmount> > vValue;
   std::map<COutPoint, CAmount> mapValueAmount;
   CAmount nTotalLower = 0;
@@ -3086,8 +3087,8 @@ bool CWallet::SelectTokensMinConf(const CAmount& nTargetValue,
   {
       if (!coinLowestLarger || !coinLowestLargerAmount)
           return false;
-      setCoinsRet.insert(coinLowestLarger.get());
-      nValueRet += coinLowestLargerAmount.get();
+      setCoinsRet.insert(*coinLowestLarger);
+      nValueRet += *coinLowestLargerAmount;
       return true;
   }
 
@@ -3108,8 +3109,8 @@ bool CWallet::SelectTokensMinConf(const CAmount& nTargetValue,
   if (coinLowestLarger && coinLowestLargerAmount &&
       ((nBest != nTargetValue && nBest < nTargetValue + MIN_CHANGE) ||
               coinLowestLargerAmount <= nBest)) {
-    setCoinsRet.insert(coinLowestLarger.get());
-    nValueRet += coinLowestLargerAmount.get();
+      setCoinsRet.insert(*coinLowestLarger);
+      nValueRet += *coinLowestLargerAmount;
   } else {
     for (unsigned int i = 0; i < vValue.size(); i++)
       if (vfBest[i]) {

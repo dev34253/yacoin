@@ -19,6 +19,10 @@
 #include <stdexcept>
 #include <vector>
 
+#ifndef WIN32
+#include <pthread.h>
+#endif
+
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(util_tests, BasicTestingSetup)
@@ -754,6 +758,18 @@ BOOST_AUTO_TEST_CASE(strprintf_int64_format_macros)
 BOOST_AUTO_TEST_CASE(gettime)
 {
     BOOST_CHECK((GetTime() & ~0xFFFFFFFFLL) == 0);
+}
+
+BOOST_AUTO_TEST_CASE(util_getThreadId)
+{
+    // getThreadId() returns the calling thread's id; on POSIX systems that is pthread_self().
+    const unsigned long id = getThreadId();
+    BOOST_CHECK(id != 0);
+    BOOST_CHECK_EQUAL(getThreadId(), id);
+    BOOST_CHECK_EQUAL(getThreadId(), id);
+#ifndef WIN32
+    BOOST_CHECK_EQUAL(id, (unsigned long)pthread_self());
+#endif
 }
 
 BOOST_AUTO_TEST_CASE(test_ParseInt32)

@@ -30,7 +30,7 @@
 #include "shlwapi.h"
 #endif
 
-#include <boost/scoped_array.hpp>
+#include <memory>
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -618,7 +618,7 @@ bool SetStartOnSystemStartup(bool fAutoStart)
             strArgs += QString::fromStdString(strprintf(" -testnet=%d -regtest=%d", gArgs.GetBoolArg("-testnet", false), gArgs.GetBoolArg("-regtest", false)));
 
 #ifdef UNICODE
-            boost::scoped_array<TCHAR> args(new TCHAR[strArgs.length() + 1]);
+            std::unique_ptr<TCHAR[]> args(new TCHAR[strArgs.length() + 1]);
             // Convert the QString to TCHAR*
             strArgs.toWCharArray(args.get());
             // Add missing '\0'-termination to string
