@@ -17,6 +17,7 @@
 #include "utiltime.h"
 #include "threadsafety.h"
 
+#include <sstream>
 #include <stdarg.h>
 #include <stdexcept>
 
@@ -61,7 +62,6 @@
 #include <malloc.h>
 #endif
 
-#include <boost/lexical_cast.hpp>
 #include <boost/thread.hpp>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
@@ -71,7 +71,6 @@
 #include "ui_interface.h"
 #include <boost/filesystem.hpp>
 #include <boost/filesystem/fstream.hpp>
-#include <boost/foreach.hpp>
 #if !defined(WIN32) && !defined(ANDROID)
 #include <execinfo.h>
 #endif
@@ -1156,7 +1155,9 @@ bool NewThread(void(*pfn)(void*), void* parg)
 }
 
 unsigned long getThreadId(){
-    std::string threadId = boost::lexical_cast<std::string>(boost::this_thread::get_id());
+    std::ostringstream threadIdStream;
+    threadIdStream << boost::this_thread::get_id();
+    const std::string threadId = threadIdStream.str();
     unsigned long threadNumber = 0;
     sscanf(threadId.c_str(), "%lx", &threadNumber);
     return threadNumber;
