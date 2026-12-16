@@ -634,7 +634,9 @@ BOOST_AUTO_TEST_CASE(backup_wallet_file)
     const std::string name = "wallet_backup_test.dat";
     CWallet wallet(std::unique_ptr<CWalletDBWrapper>(new CWalletDBWrapper(&bitdb, name)));
     const fs::path source = GetDataDir() / fs::PathFromString(name);
-    { fs::ofstream(source) << "wallet"; }
+    {
+        fs::ofstream(source) << "wallet";
+    }
     const fs::path dest = pathTemp / "backup.dat";
     std::string content;
 
@@ -645,7 +647,9 @@ BOOST_AUTO_TEST_CASE(backup_wallet_file)
     BOOST_CHECK_EQUAL(content, "wallet");
 
     // Onto an existing file
-    { fs::ofstream(dest) << "old"; }
+    {
+        fs::ofstream(dest) << "old";
+    }
     BOOST_CHECK(wallet.BackupWallet(fs::PathToString(dest)));
     content.clear();
     fs::ifstream(dest) >> content;

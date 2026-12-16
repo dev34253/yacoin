@@ -809,7 +809,7 @@ BOOST_AUTO_TEST_CASE(verify_environment_wallet_file_name)
         BOOST_CHECK_EQUAL(err, "");
     }
     for (const std::string& name : {std::string("sub/wallet.dat"), std::string("../wallet.dat"),
-                                    fs::PathToString(dataDir / "wallet.dat"), std::string("sub/")}) {
+             fs::PathToString(dataDir / "wallet.dat"), std::string("sub/")}) {
         std::string err;
         BOOST_CHECK_MESSAGE(!CWalletDB::VerifyEnvironment(name, dataDir, err), name);
         BOOST_CHECK_MESSAGE(err.find("resides outside data directory") != std::string::npos, err);

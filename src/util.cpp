@@ -1046,8 +1046,7 @@ fs::path GetSpecialFolderPath(int nFolder, bool fCreate)
 {
     WCHAR pszPath[MAX_PATH] = L"";
 
-    if(SHGetSpecialFolderPathW(nullptr, pszPath, nFolder, fCreate))
-    {
+    if (SHGetSpecialFolderPathW(nullptr, pszPath, nFolder, fCreate)) {
         return fs::path(pszPath);
     }
 

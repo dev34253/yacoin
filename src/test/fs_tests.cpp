@@ -22,7 +22,8 @@
 
 #include <boost/test/unit_test.hpp>
 
-namespace {
+namespace
+{
 // "fs dir é中" as UTF-8: a space, a character of Latin-1 and one outside it
 const std::string NAME_UTF8 = "fs dir \xc3\xa9\xe4\xb8\xad";
 
@@ -31,7 +32,8 @@ std::string ReadAll(FILE* file)
     std::string out;
     char buf[64];
     size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), file)) > 0) out.append(buf, n);
+    while ((n = fread(buf, 1, sizeof(buf), file)) > 0)
+        out.append(buf, n);
     return out;
 }
 
@@ -50,16 +52,24 @@ struct NonAsciiDir {
 
 // Detects whether an expression compiles (a deleted function does not).
 template <typename, template <typename> class, typename = void>
-struct Compiles : std::false_type {};
+struct Compiles : std::false_type {
+};
 template <typename T, template <typename> class Expr>
-struct Compiles<T, Expr, std::void_t<Expr<T>>> : std::true_type {};
+struct Compiles<T, Expr, std::void_t<Expr<T>>> : std::true_type {
+};
 
-template <typename S> using AppendTo = decltype(std::declval<fs::path&>() /= std::declval<S>());
-template <typename S> using Join = decltype(std::declval<const fs::path&>() / std::declval<S>());
-template <typename S> using Concat = decltype(std::declval<const fs::path&>() + std::declval<S>());
-template <typename S> using AppendCall = decltype(std::declval<fs::path&>().append(std::declval<S>()));
-template <typename P> using StringMethod = decltype(std::declval<const P&>().string());
-template <typename P> using Format = decltype(tinyformat::formatValue(std::declval<std::ostream&>(), "", "", 0, std::declval<const P&>()));
+template <typename S>
+using AppendTo = decltype(std::declval<fs::path&>() /= std::declval<S>());
+template <typename S>
+using Join = decltype(std::declval<const fs::path&>() / std::declval<S>());
+template <typename S>
+using Concat = decltype(std::declval<const fs::path&>() + std::declval<S>());
+template <typename S>
+using AppendCall = decltype(std::declval<fs::path&>().append(std::declval<S>()));
+template <typename P>
+using StringMethod = decltype(std::declval<const P&>().string());
+template <typename P>
+using Format = decltype(tinyformat::formatValue(std::declval<std::ostream&>(), "", "", 0, std::declval<const P&>()));
 
 // An fs::path is not built from, assigned, appended or joined with a std::string, and has no string().
 static_assert(!std::is_constructible<fs::path, std::string>::value, "fs::path(std::string)");
@@ -182,8 +192,12 @@ BOOST_AUTO_TEST_CASE(directories_and_rename)
 
     const fs::path src = tmp.dir / "src.txt";
     const fs::path dest = tmp.dir / fs::PathFromString(NAME_UTF8 + ".txt");
-    { fs::ofstream(src) << "new"; }
-    { fs::ofstream(dest) << "old"; }
+    {
+        fs::ofstream(src) << "new";
+    }
+    {
+        fs::ofstream(dest) << "old";
+    }
     BOOST_CHECK(RenameOver(src, dest));
     BOOST_CHECK(!fs::exists(src));
     std::string s;
@@ -199,8 +213,12 @@ BOOST_AUTO_TEST_CASE(copy_over_existing_file)
     NonAsciiDir tmp;
     const fs::path src = tmp.dir / "src.dat";
     const fs::path dest = tmp.dir / fs::PathFromString(NAME_UTF8 + ".bak");
-    { fs::ofstream(src) << "new"; }
-    { fs::ofstream(dest) << "old"; }
+    {
+        fs::ofstream(src) << "new";
+    }
+    {
+        fs::ofstream(dest) << "old";
+    }
     BOOST_CHECK(fs::copy_file(src, dest, fs::copy_options::overwrite_existing));
     std::string s;
     fs::ifstream(dest) >> s;

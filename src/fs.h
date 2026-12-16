@@ -16,7 +16,8 @@
 #include <utility>
 
 /** Filesystem operations and types */
-namespace fs {
+namespace fs
+{
 
 using namespace std::filesystem;
 
@@ -33,14 +34,34 @@ public:
 
     // Allow path objects arguments for compatibility.
     path(std::filesystem::path path) : std::filesystem::path::path(std::move(path)) {}
-    path& operator=(std::filesystem::path path) { std::filesystem::path::operator=(std::move(path)); return *this; }
-    path& operator/=(std::filesystem::path path) { std::filesystem::path::operator/=(std::move(path)); return *this; }
+    path& operator=(std::filesystem::path path)
+    {
+        std::filesystem::path::operator=(std::move(path));
+        return *this;
+    }
+    path& operator/=(std::filesystem::path path)
+    {
+        std::filesystem::path::operator/=(std::move(path));
+        return *this;
+    }
 
     // Allow literal string arguments, which are safe as long as the literals are ASCII.
     path(const char* c) : std::filesystem::path(c) {}
-    path& operator=(const char* c) { std::filesystem::path::operator=(c); return *this; }
-    path& operator/=(const char* c) { std::filesystem::path::operator/=(c); return *this; }
-    path& append(const char* c) { std::filesystem::path::append(c); return *this; }
+    path& operator=(const char* c)
+    {
+        std::filesystem::path::operator=(c);
+        return *this;
+    }
+    path& operator/=(const char* c)
+    {
+        std::filesystem::path::operator/=(c);
+        return *this;
+    }
+    path& append(const char* c)
+    {
+        std::filesystem::path::append(c);
+        return *this;
+    }
 
     // Disallow std::string arguments to avoid locale-dependent decoding on windows.
     path(std::string) = delete;
@@ -53,7 +74,11 @@ public:
 
     // Required for path overloads in <fstream>.
     // See https://gcc.gnu.org/git/?p=gcc.git;a=commit;h=96e0367ead5d8dcac3bec2865582e76e2fbab190
-    path& make_preferred() { std::filesystem::path::make_preferred(); return *this; }
+    path& make_preferred()
+    {
+        std::filesystem::path::make_preferred();
+        return *this;
+    }
     path filename() const { return std::filesystem::path::filename(); }
 };
 
@@ -100,8 +125,10 @@ static inline path operator+(path p1, path::value_type p2)
 }
 
 // Disallow unsafe path append operations.
-template<typename T> static inline path operator/(path p1, T p2) = delete;
-template<typename T> static inline path operator+(path p1, T p2) = delete;
+template <typename T>
+static inline path operator/(path p1, T p2) = delete;
+template <typename T>
+static inline path operator+(path p1, T p2) = delete;
 
 /**
  * Copies a file, as std::filesystem::copy_file; with copy_options::overwrite_existing
@@ -164,9 +191,12 @@ namespace fsbridge {
 
 // Disallow path operator<< formatting in tinyformat to avoid locale-dependent
 // encoding on windows.
-namespace tinyformat {
-template<> inline void formatValue(std::ostream&, const char*, const char*, int, const std::filesystem::path&) = delete;
-template<> inline void formatValue(std::ostream&, const char*, const char*, int, const fs::path&) = delete;
+namespace tinyformat
+{
+template <>
+inline void formatValue(std::ostream&, const char*, const char*, int, const std::filesystem::path&) = delete;
+template <>
+inline void formatValue(std::ostream&, const char*, const char*, int, const fs::path&) = delete;
 } // namespace tinyformat
 
 #endif // BITCOIN_FS_H

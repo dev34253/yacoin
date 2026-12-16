@@ -8,7 +8,8 @@
 #include <windows.h>
 #endif
 
-namespace fs {
+namespace fs
+{
 
 #ifdef WIN32
 path PathFromString(const std::string& string)

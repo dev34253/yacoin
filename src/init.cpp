@@ -1145,19 +1145,18 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
 
     // Upgrading to v1.5.0; hard-link the old blknnnn.dat files into /blocks/
     fs::path blocksDir = GetDataDir() / "blocks";
-    if (!fs::exists(blocksDir))
-    {
+    if (!fs::exists(blocksDir)) {
         fs::create_directories(blocksDir);
         bool linked = false;
         for (unsigned int i = 1; i < 10000; i++) {
             fs::path source = GetDataDir() / fs::PathFromString(strprintf("blk%04u.dat", i));
             if (!fs::exists(source)) break;
-            fs::path dest = blocksDir / fs::PathFromString(strprintf("blk%05u.dat", i-1));
+            fs::path dest = blocksDir / fs::PathFromString(strprintf("blk%05u.dat", i - 1));
             try {
                 fs::create_hard_link(source, dest);
                 LogPrintf("Hardlinked %s -> %s\n", fs::PathToString(source), fs::PathToString(dest));
                 linked = true;
-            } catch (fs::filesystem_error & e) {
+            } catch (fs::filesystem_error& e) {
                 // Note: hardlink creation failing is not a disaster, it just means
                 // blocks will get re-downloaded from peers.
                 LogPrintf("Error hardlinking blk%04u.dat : %s\n", i, e.what());

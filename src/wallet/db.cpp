@@ -267,8 +267,7 @@ bool CDB::VerifyEnvironment(const std::string& walletFile, const fs::path& dataD
     LogPrintf("Using wallet %s\n", walletFile);
 
     // Wallet file must be a plain filename without a directory
-    if (walletFile != fs::PathToString(fs::PathFromString(walletFile).filename()))
-    {
+    if (walletFile != fs::PathToString(fs::PathFromString(walletFile).filename())) {
         errorStr = strprintf(_("Wallet %s resides outside data directory %s"), walletFile, fs::PathToString(dataDir));
         return false;
     }
@@ -297,8 +296,7 @@ bool CDB::VerifyEnvironment(const std::string& walletFile, const fs::path& dataD
 
 bool CDB::VerifyDatabaseFile(const std::string& walletFile, const fs::path& dataDir, std::string& warningStr, std::string& errorStr, CDBEnv::recoverFunc_type recoverFunc)
 {
-    if (fs::exists(dataDir / fs::PathFromString(walletFile)))
-    {
+    if (fs::exists(dataDir / fs::PathFromString(walletFile))) {
         std::string backup_filename;
         CDBEnv::VerifyResult r = bitdb.Verify(walletFile, recoverFunc, backup_filename);
         if (r == CDBEnv::RECOVER_OK)
@@ -307,7 +305,7 @@ bool CDB::VerifyDatabaseFile(const std::string& walletFile, const fs::path& data
                                      " Original %s saved as %s in %s; if"
                                      " your balance or transactions are incorrect you should"
                                      " restore from a backup."),
-                                   walletFile, backup_filename, fs::quoted(fs::PathToString(dataDir)));
+                walletFile, backup_filename, fs::quoted(fs::PathToString(dataDir)));
         }
         if (r == CDBEnv::RECOVER_FAIL)
         {
