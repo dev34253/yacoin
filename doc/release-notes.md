@@ -62,6 +62,12 @@ Unreleased
   versions are not supported.
 - Windows: the binaries are built for Windows 10 or later (64-bit); earlier Windows versions are not supported.
 - macOS: the binaries need macOS 11 or later; earlier macOS versions are not supported.
+- Windows: paths, command-line arguments and the configuration file are read as UTF-8, so the data directory and the
+  paths given in options, RPC calls and the GUI may contain any Unicode character; text that is not valid UTF-8 is
+  read in the system code page, as before. Paths in the debug log and in RPC replies are written in UTF-8, and the
+  console uses UTF-8.
+- The texts of file system errors in start-up errors, RPC errors and the debug log are those of the C++ standard
+  library, for example `filesystem error: cannot create directories: Not a directory [<path>]`.
 - Linux: `backupwallet` and the GUI's *Backup Wallet* onto an existing file give that file the wallet file's
   permissions; when that file belongs to another user and the node can write to it but not change its permissions, the
   backup is written but the call fails. Onto an existing target that is neither a regular file nor a directory (such as
