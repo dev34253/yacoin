@@ -1084,6 +1084,15 @@ BOOST_FIXTURE_TEST_CASE(util_GetConfigFile, UtilDataDirSetup)
     BOOST_CHECK(GetConfigFile(fs::PathToString(abs)) == abs);
 }
 
+BOOST_FIXTURE_TEST_CASE(util_GetDataDir_empty_datadir, UtilDataDirSetup)
+{
+    // An empty -datadir names no directory
+    gArgs.ForceSetArg("-datadir", "");
+    ClearDatadirCache();
+    BOOST_CHECK(GetDataDir(false).empty());
+    BOOST_CHECK(GetDataDir(true).empty());
+}
+
 BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_syntax, UtilDataDirSetup)
 {
     const fs::path conf = pathTemp / "syntax.conf";

@@ -31,9 +31,13 @@ the other checks on the framework's regtest node.
 - -conf (relative and absolute), the command line winning over the
   file, the first of two values in a file winning, sections, and a
   negated option in the file and on the command line.
+- A data directory whose name has a space and characters outside ASCII: the
+  node starts there with its chain and wallet, and dumpwallet writes a file
+  named likewise into it.
 """
 
 import os
+import shutil
 from contextlib import contextmanager
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -79,6 +83,7 @@ class ConfArgsTest(BitcoinTestFramework):
         self.test_warnings()
         self.test_options()
         self.test_config_files()
+        self.test_non_ascii_datadir()
 
     def start_main_node(self, extra_args=None):
         self.main_node.start(extra_args)
@@ -264,6 +269,35 @@ class ConfArgsTest(BitcoinTestFramework):
         self.log.info("A negated option on the command line")
         self.start_node(0, ['-nowalletbroadcast'])
         assert_raises_rpc_error(-4, BROADCAST_DISABLED, node.resendwallettransactions)
+
+    def test_non_ascii_datadir(self):
+        node = self.nodes[0]
+        self.log.info("A data directory whose name has a space and characters outside ASCII")
+        old = node.datadir
+        new = os.path.join(os.path.dirname(old), 'node0 \u00e9\u4e2d')
+        count = node.getblockcount()
+        self.stop_node(0)
+        shutil.copytree(old, new)
+        saved = (node.args, node.stdout_dir, node.stderr_dir)
+        node.datadir = node.cli.datadir = new
+        node.args = [('-datadir=' + new) if a.startswith('-datadir=') else a for a in saved[0]]
+        node.stdout_dir, node.stderr_dir = os.path.join(new, 'stdout'), os.path.join(new, 'stderr')
+        try:
+            self.start_node(0)
+            assert_equal(node.getblockcount(), count)
+            dump = os.path.join(new, 'dump \u00e9\u4e2d.txt')
+            node.dumpwallet(dump)
+            assert os.path.isfile(dump)
+            self.stop_node(0)
+            with open(node.chain_path('debug.log'), encoding='utf-8') as f:
+                log = f.read()
+            assert 'Using data directory %s\n' % node.chain_path() in log
+            assert 'Done loading' in log
+            for name in ('.lock', 'wallet.dat', 'blocks', 'chainstate', 'db.log'):
+                assert os.path.exists(node.chain_path(name)), name
+        finally:
+            node.datadir = node.cli.datadir = old
+            node.args, node.stdout_dir, node.stderr_dir = saved
 
 
 if __name__ == '__main__':

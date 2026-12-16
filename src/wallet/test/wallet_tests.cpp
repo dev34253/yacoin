@@ -628,4 +628,37 @@ BOOST_FIXTURE_TEST_CASE(ListCoins, ListCoinsTestingSetup)
     BOOST_CHECK_EQUAL(list.begin()->second.size(), 3);
 }
 
+BOOST_AUTO_TEST_CASE(backup_wallet_file)
+{
+    // The mock database environment keeps no file: one stands at the wallet file's place.
+    const std::string name = "wallet_backup_test.dat";
+    CWallet wallet(std::unique_ptr<CWalletDBWrapper>(new CWalletDBWrapper(&bitdb, name)));
+    const fs::path source = GetDataDir() / fs::PathFromString(name);
+    { fs::ofstream(source) << "wallet"; }
+    const fs::path dest = pathTemp / "backup.dat";
+    std::string content;
+
+    // Onto a path that does not exist yet
+    BOOST_REQUIRE(!fs::exists(dest));
+    BOOST_CHECK(wallet.BackupWallet(fs::PathToString(dest)));
+    fs::ifstream(dest) >> content;
+    BOOST_CHECK_EQUAL(content, "wallet");
+
+    // Onto an existing file
+    { fs::ofstream(dest) << "old"; }
+    BOOST_CHECK(wallet.BackupWallet(fs::PathToString(dest)));
+    content.clear();
+    fs::ifstream(dest) >> content;
+    BOOST_CHECK_EQUAL(content, "wallet");
+
+    // Into a directory, under the wallet file's name
+    const fs::path dir = pathTemp / "backups";
+    fs::create_directories(dir);
+    BOOST_CHECK(wallet.BackupWallet(fs::PathToString(dir)));
+    BOOST_CHECK(fs::exists(dir / fs::PathFromString(name)));
+
+    // Not onto the wallet file itself
+    BOOST_CHECK(!wallet.BackupWallet(fs::PathToString(source)));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
