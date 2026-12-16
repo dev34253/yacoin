@@ -10,7 +10,6 @@
 #include "amount.h"
 //#include "tinyformat.h"
 #include "tokentypes.h"
-#include "LibBoolEE.h"
 
 #include <string>
 #include <set>
@@ -100,8 +99,6 @@ public:
         mapReissuedTokenData.clear();
     }
 };
-
-std::string GetUserErrorString(const ErrorReport& report);
 
 class CTokensCache : public CTokens
 {

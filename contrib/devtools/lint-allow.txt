@@ -1,5 +1,4 @@
 # One exception per line: file and rule. An entry whose file does not exist fails the lint step.
-src/LibBoolEE.h include-guard
 src/checkpoints.h include-guard
 src/kernel.h include-guard
 src/pbkdf2.h include-guard
