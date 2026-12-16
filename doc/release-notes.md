@@ -70,7 +70,7 @@ Unreleased
   library, for example `filesystem error: cannot create directories: Not a directory [<path>]`.
 - Linux: `backupwallet` and the GUI's *Backup Wallet* onto an existing file give that file the wallet file's
   permissions; when that file belongs to another user and the node can write to it but not change its permissions, the
-  backup is written but the call fails. Onto an existing target that is neither a regular file nor a directory (such as
+  call fails and that file is left empty. Onto an existing target that is neither a regular file nor a directory (such as
   `/dev/null` or a named pipe) they fail. A backup into a directory works as before.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
