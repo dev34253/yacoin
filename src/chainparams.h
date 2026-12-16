@@ -85,7 +85,6 @@ public:
     const CCheckpointData& Checkpoints() const { return checkpointData; }
     const MapModifierCheckpoints& StakeModifierCheckpoints() const { return mapStakeModifierCheckpoints; }
     const ChainTxData& TxData() const { return chainTxData; }
-    void UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout);
     void UpdateActivationHeight(Consensus::ActivationRule rule, int nHeight);
 protected:
     CChainParams() {}
@@ -126,11 +125,6 @@ const CChainParams &Params();
  * @throws std::runtime_error when the chain is not supported.
  */
 void SelectParams(const std::string& chain);
-
-/**
- * Allows modifying the Version Bits regtest parameters.
- */
-void UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout);
 
 /**
  * Sets the activation height of a rule in the selected parameters (-testactivationheight).
