@@ -51,6 +51,7 @@
 #endif
 
 #include <io.h> /* for _commit */
+#include <shellapi.h>
 #include <shlobj.h>
 #endif
 
@@ -69,8 +70,6 @@
 
 #include "sync.h"
 #include "ui_interface.h"
-#include <boost/filesystem.hpp>
-#include <boost/filesystem/fstream.hpp>
 #if !defined(WIN32) && !defined(ANDROID)
 #include <execinfo.h>
 #endif
@@ -562,7 +561,7 @@ bool fServer = false;
 bool fTestNet = false;
 
 std::string GetDebugLogPathName(){
-    return (GetDataDir() / "debug.log").string();
+    return fs::PathToString(GetDataDir() / "debug.log");
 }
 
 void ParseString(const string& str, char c, vector<string>& v)
@@ -718,7 +717,8 @@ const fs::path &GetDataDir(bool fNetSpecific)
         return path;
 
     if (gArgs.IsArgSet("-datadir")) {
-        path = fs::system_complete(gArgs.GetArg("-datadir", ""));
+        path = fs::PathFromString(gArgs.GetArg("-datadir", ""));
+        if (!path.empty()) path = fs::absolute(path);
         if (!fs::is_directory(path)) {
             path = "";
             return path;
@@ -726,8 +726,8 @@ const fs::path &GetDataDir(bool fNetSpecific)
     } else {
         path = GetDefaultDataDir();
     }
-    if (fNetSpecific)
-        path /= BaseParams().DataDir();
+    if (fNetSpecific && !BaseParams().DataDir().empty())
+        path /= fs::PathFromString(BaseParams().DataDir());
 
     fs::create_directories(path);
 
@@ -795,7 +795,7 @@ string randomStrGen(int length) {
 
 fs::path GetConfigFile(const std::string& confPath)
 {
-    fs::path pathConfigFile(confPath);
+    fs::path pathConfigFile = fs::PathFromString(confPath);
     if (!pathConfigFile.is_absolute())
         pathConfigFile = GetDataDir(false) / pathConfigFile;
 
@@ -839,7 +839,7 @@ void createConf()
     srand(time(NULL));
 
     ofstream pConf;
-    pConf.open(GetConfigFile(gArgs.GetArg("-conf", YACOIN_CONF_FILENAME)).generic_string().c_str());
+    pConf.open(GetConfigFile(gArgs.GetArg("-conf", YACOIN_CONF_FILENAME)));
     pConf << "rpcuser=user\nrpcpassword="
             + randomStrGen(15)
             + "\nrpcport=7687"
@@ -856,7 +856,7 @@ void createConf()
 #ifndef WIN32
 fs::path GetPidFile()
 {
-    fs::path pathPidFile(gArgs.GetArg("-pid", YACOIN_PID_FILENAME));
+    fs::path pathPidFile = fs::PathFromString(gArgs.GetArg("-pid", YACOIN_PID_FILENAME));
     if (!pathPidFile.is_absolute())
     {
         bool
@@ -882,10 +882,10 @@ void CreatePidFile(const fs::path &path, pid_t pid)
 bool RenameOver(fs::path src, fs::path dest)
 {
 #ifdef WIN32
-    return MoveFileExA(src.string().c_str(), dest.string().c_str(),
+    return MoveFileExW(src.wstring().c_str(), dest.wstring().c_str(),
                        MOVEFILE_REPLACE_EXISTING) != 0;
 #else
-    int rc = std::rename(src.string().c_str(), dest.string().c_str());
+    int rc = std::rename(src.c_str(), dest.c_str());
     return (rc == 0);
 #endif /* WIN32 */
 }
@@ -1044,21 +1044,25 @@ void ShrinkDebugFile()
 #ifdef WIN32
 fs::path GetSpecialFolderPath(int nFolder, bool fCreate)
 {
-    char pszPath[MAX_PATH] = "";
+    WCHAR pszPath[MAX_PATH] = L"";
 
-    if(SHGetSpecialFolderPathA(nullptr, pszPath, nFolder, fCreate))
+    if(SHGetSpecialFolderPathW(nullptr, pszPath, nFolder, fCreate))
     {
         return fs::path(pszPath);
     }
 
-    LogPrintf("SHGetSpecialFolderPathA() failed, could not obtain requested path.\n");
+    LogPrintf("SHGetSpecialFolderPathW() failed, could not obtain requested path.\n");
     return fs::path("");
 }
 #endif
 
 void runCommand(const std::string& strCommand)
 {
+#ifndef WIN32
     int nErr = ::system(strCommand.c_str());
+#else
+    int nErr = ::_wsystem(fsbridge::Utf8OrAnsiToWide(strCommand).c_str());
+#endif
     if (nErr)
         LogPrintf("runCommand error: system(%s) returned %d\n", strCommand, nErr);
 }
@@ -1099,13 +1103,11 @@ void SetupEnvironment()
     } catch (const std::runtime_error&) {
         setenv("LC_ALL", "C", 1);
     }
+#elif defined(WIN32)
+    // The console reads and writes UTF-8
+    SetConsoleCP(CP_UTF8);
+    SetConsoleOutputCP(CP_UTF8);
 #endif
-    // The path locale is lazy initialized and to avoid deinitialization errors
-    // in multithreading environments, it is set explicitly by the main thread.
-    // A dummy locale is used to extract the internal default locale, used by
-    // fs::path, which is then used to explicitly imbue the path.
-    std::locale loc = fs::path::imbue(std::locale::classic());
-    fs::path::imbue(loc);
 }
 
 bool SetupNetworking()
@@ -1204,3 +1206,30 @@ unsigned long long getTotalSystemMemory( void )
     return pages * page_size;
 #endif
 }
+
+#ifdef WIN32
+WinCmdLineArgs::WinCmdLineArgs()
+{
+    wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    argv = new char*[argc];
+    args.resize(argc);
+    for (int i = 0; i < argc; i++) {
+        const int wlen = static_cast<int>(wcslen(wargv[i]));
+        const int len = WideCharToMultiByte(CP_UTF8, 0, wargv[i], wlen, nullptr, 0, nullptr, nullptr);
+        args[i].resize(len);
+        WideCharToMultiByte(CP_UTF8, 0, wargv[i], wlen, args[i].data(), len, nullptr, nullptr);
+        argv[i] = args[i].data();
+    }
+    LocalFree(wargv);
+}
+
+WinCmdLineArgs::~WinCmdLineArgs()
+{
+    delete[] argv;
+}
+
+std::pair<int, char**> WinCmdLineArgs::get()
+{
+    return std::make_pair(argc, argv);
+}
+#endif

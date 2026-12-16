@@ -1057,9 +1057,9 @@ struct UtilDataDirSetup : public BasicTestingSetup {
 
     UtilDataDirSetup()
     {
-        pathTemp = fs::system_complete(TestTempPath("test_bitcoin_util"));
+        pathTemp = fs::absolute(TestTempPath("test_bitcoin_util"));
         fs::create_directories(pathTemp);
-        gArgs.ForceSetArg("-datadir", pathTemp.string());
+        gArgs.ForceSetArg("-datadir", fs::PathToString(pathTemp));
         ClearDatadirCache();
     }
 
@@ -1067,10 +1067,10 @@ struct UtilDataDirSetup : public BasicTestingSetup {
     {
         // Leave both datadir caches filled: an empty cache would make the next GetDataDir()
         // recompute from whatever args are restored (possibly $HOME).
-        gArgs.ForceSetArg("-datadir", pathTemp.string());
+        gArgs.ForceSetArg("-datadir", fs::PathToString(pathTemp));
         GetDataDir(false);
         GetDataDir(true);
-        boost::system::error_code ec;
+        std::error_code ec;
         fs::remove_all(pathTemp, ec);
     }
 };
@@ -1081,7 +1081,7 @@ BOOST_FIXTURE_TEST_CASE(util_GetConfigFile, UtilDataDirSetup)
     // Relative names resolve against the datadir, absolute paths are used as they are
     BOOST_CHECK(GetConfigFile("x.conf") == pathTemp / "x.conf");
     const fs::path abs = pathTemp / "sub" / "a.conf";
-    BOOST_CHECK(GetConfigFile(abs.string()) == abs);
+    BOOST_CHECK(GetConfigFile(fs::PathToString(abs)) == abs);
 }
 
 BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_syntax, UtilDataDirSetup)
@@ -1112,7 +1112,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_syntax, UtilDataDirSetup)
         "[sect]\n"
         "inner=1\n");
     TestArgsManager testArgs;
-    testArgs.ReadConfigFile(conf.string());
+    testArgs.ReadConfigFile(fs::PathToString(conf));
 
     // Current behaviour: in the file the first value wins (on the command line the last one
     // does); every value (also from -nofoo) is kept in order
@@ -1158,7 +1158,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_cmdline_wins, UtilDataDirSetup)
     TestArgsManager testArgs;
     const char* argv[] = {"prog", "-foo=cmd", "-nobar", "-baz=1"};
     testArgs.ParseParameters(4, argv);
-    testArgs.ReadConfigFile(conf.string());
+    testArgs.ReadConfigFile(fs::PathToString(conf));
 
     // Command line values win, but the file values are still appended after them
     BOOST_CHECK_EQUAL(testArgs.GetArg("-foo", ""), "cmd");
@@ -1176,7 +1176,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_empty, UtilDataDirSetup)
     for (const std::string& body : {std::string(), std::string("# only a comment\n\n   \n")}) {
         WriteFile(conf, body);
         TestArgsManager testArgs;
-        testArgs.ReadConfigFile(conf.string());
+        testArgs.ReadConfigFile(fs::PathToString(conf));
         BOOST_CHECK(testArgs.GetMapArgs().empty());
         BOOST_CHECK(testArgs.GetMapMultiArgs().empty());
         // An existing (even empty) file is not replaced by a generated one
@@ -1195,7 +1195,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_invalid_line, UtilDataDirSetup)
     const fs::path conf = pathTemp / "invalid.conf";
     WriteFile(conf, "a=1\njustakey\nb=2\n");
     TestArgsManager testArgs;
-    BOOST_CHECK_EXCEPTION(testArgs.ReadConfigFile(conf.string()),
+    BOOST_CHECK_EXCEPTION(testArgs.ReadConfigFile(fs::PathToString(conf)),
                           std::runtime_error, MentionsJustakey);
     // Parsing stops at the bad line (yacoind aborts startup on the exception)
     BOOST_CHECK_EQUAL(testArgs.GetArg("-a", ""), "1");
@@ -1204,7 +1204,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_invalid_line, UtilDataDirSetup)
     // A line with an empty name is rejected as well
     WriteFile(conf, "=v\n");
     TestArgsManager testArgs2;
-    BOOST_CHECK_THROW(testArgs2.ReadConfigFile(conf.string()), std::runtime_error);
+    BOOST_CHECK_THROW(testArgs2.ReadConfigFile(fs::PathToString(conf)), std::runtime_error);
     BOOST_CHECK(testArgs2.GetMapArgs().empty());
 }
 
@@ -1213,7 +1213,7 @@ static std::string ReadConfigText(TestArgsManager& args, const fs::path& conf, c
 {
     WriteFile(conf, body);
     try {
-        args.ReadConfigFile(conf.string());
+        args.ReadConfigFile(fs::PathToString(conf));
     } catch (const std::exception& e) {
         return e.what();
     }
@@ -1360,20 +1360,20 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_creates_default, UtilDataDirSetup)
     const fs::path dir2 = pathTemp / "other";
     fs::create_directories(dir2);
     BOOST_CHECK(GetDataDir(false) == pathTemp);
-    gArgs.ForceSetArg("-datadir", dir2.string());
+    gArgs.ForceSetArg("-datadir", fs::PathToString(dir2));
     gArgs.ForceSetArg("-conf", "missingdir/x.conf");
     TestArgsManager testArgs3;
     testArgs3.ReadConfigFile("missingdir/x.conf");
     BOOST_CHECK(testArgs3.GetMapArgs().empty());
     BOOST_CHECK(!fs::exists(pathTemp / "missingdir"));
     BOOST_CHECK(GetDataDir(false) == pathTemp);
-    gArgs.ForceSetArg("-datadir", pathTemp.string());
+    gArgs.ForceSetArg("-datadir", fs::PathToString(pathTemp));
 
     // createConf writes to the file named by gArgs -conf
     gArgs.ForceSetArg("-conf", "custom.conf");
     createConf();
     TestArgsManager testArgs5;
-    testArgs5.ReadConfigFile((pathTemp / "custom.conf").string());
+    testArgs5.ReadConfigFile(fs::PathToString(pathTemp / "custom.conf"));
     BOOST_CHECK_EQUAL(testArgs5.GetArg("-rpcuser", ""), "user");
     BOOST_CHECK_EQUAL(testArgs5.GetArg("-rpcallowip", ""), "127.0.0.1");
     BOOST_CHECK_EQUAL(testArgs5.GetMapArgs().size(), 8U);
@@ -1384,12 +1384,12 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_datadir, UtilDataDirSetup)
     const fs::path dir2 = pathTemp / "other";
     fs::create_directories(dir2);
     const fs::path conf = pathTemp / YACOIN_CONF_FILENAME;
-    WriteFile(conf, "datadir=" + dir2.string() + "\n");
+    WriteFile(conf, "datadir=" + fs::PathToString(dir2) + "\n");
 
     // -datadir on the command line wins over the file
     BOOST_CHECK(GetDataDir(false) == pathTemp);
     gArgs.ReadConfigFile(YACOIN_CONF_FILENAME);
-    BOOST_CHECK_EQUAL(gArgs.GetArg("-datadir", ""), pathTemp.string());
+    BOOST_CHECK_EQUAL(gArgs.GetArg("-datadir", ""), fs::PathToString(pathTemp));
     BOOST_CHECK(GetDataDir(false) == pathTemp);
 
     // Without it, the file's datadir takes effect at once: reading the file clears the
@@ -1398,15 +1398,15 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_datadir, UtilDataDirSetup)
     // is checked right before each read.
     ArgGuard noDatadir("-datadir");
     BOOST_REQUIRE(GetDataDir(false) == pathTemp); // still cached
-    gArgs.ReadConfigFile(conf.string());
+    gArgs.ReadConfigFile(fs::PathToString(conf));
     BOOST_CHECK(GetDataDir(false) == dir2);
     BOOST_CHECK(GetDataDir(true) == dir2);
 
     // A datadir that doesn't exist gives an empty path
-    WriteFile(conf, "datadir=" + (pathTemp / "missing").string() + "\n");
+    WriteFile(conf, "datadir=" + fs::PathToString(pathTemp / "missing") + "\n");
     ArgGuard noDatadirAgain("-datadir");
     BOOST_REQUIRE(GetDataDir(false) == dir2);
-    gArgs.ReadConfigFile(conf.string());
+    gArgs.ReadConfigFile(fs::PathToString(conf));
     BOOST_CHECK(GetDataDir(false).empty());
     BOOST_CHECK(!fs::exists(pathTemp / "missing"));
 }
@@ -1518,7 +1518,7 @@ BOOST_FIXTURE_TEST_CASE(util_LogPrintStr_timestamps, LogStateSetup)
 BOOST_FIXTURE_TEST_CASE(util_ShrinkDebugFile, UtilDataDirSetup)
 {
     const fs::path log = pathTemp / "debug.log";
-    BOOST_CHECK_EQUAL(GetDebugLogPathName(), log.string());
+    BOOST_CHECK_EQUAL(GetDebugLogPathName(), fs::PathToString(log));
 
     // No debug.log: nothing happens and none is created
     ShrinkDebugFile();

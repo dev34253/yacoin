@@ -7,10 +7,16 @@
 #include "rpc/client.h"
 #include "util.h"
 
+#include <tuple>
+
 static const int CONTINUE_EXECUTION=-1;
 
 int main(int argc, char* argv[])
 {
+#ifdef WIN32
+    WinCmdLineArgs winArgs;
+    std::tie(argc, argv) = winArgs.get();
+#endif
     SetupEnvironment();
     if (!SetupNetworking()) {
         fprintf(stderr, "Error: Initializing networking failed\n");

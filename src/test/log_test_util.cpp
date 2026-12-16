@@ -78,7 +78,7 @@ ConsoleLogging::~ConsoleLogging()
 LogCapture::LogCapture(const fs::path& path) : m_path(path)
 {
     BOOST_REQUIRE(fPrintToConsole);
-    m_saved = RedirectStdout(path.string().c_str());
+    m_saved = RedirectStdout(fs::PathToString(path).c_str());
 }
 
 LogCapture::~LogCapture() { Restore(); }
@@ -86,7 +86,7 @@ LogCapture::~LogCapture() { Restore(); }
 std::string LogCapture::Stop()
 {
     Restore();
-    std::ifstream in(m_path.string());
+    std::ifstream in(fs::PathToString(m_path));
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();

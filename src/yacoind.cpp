@@ -24,6 +24,7 @@
 
 #include <boost/thread.hpp>
 #include <stdio.h>
+#include <tuple>
 
 /* Introduction text for doxygen: */
 
@@ -205,6 +206,10 @@ extern void noui_connect();
 extern ::int64_t nUpTimeStart;
 int main(int argc, char* argv[])
 {
+#ifdef WIN32
+    WinCmdLineArgs winArgs;
+    std::tie(argc, argv) = winArgs.get();
+#endif
     SetupEnvironment();
     nUpTimeStart = GetTime();
 
