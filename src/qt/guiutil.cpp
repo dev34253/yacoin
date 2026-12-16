@@ -673,7 +673,7 @@ fs::path static GetAutostartFilePath()
     std::string chain = ChainNameFromCommandLine();
     if (chain == CBaseChainParams::MAIN)
         return GetAutostartDir() / "yacoin.desktop";
-    return GetAutostartDir() / strprintf("yacoin-%s.lnk", chain);
+    return GetAutostartDir() / fs::PathFromString(strprintf("yacoin-%s.lnk", chain));
 }
 
 bool GetStartOnSystemStartup()
