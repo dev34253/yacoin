@@ -109,7 +109,7 @@ bool Contains(const std::string& str, const std::string& part)
 #ifndef WIN32
 std::string ReadFile(const fs::path& path)
 {
-    std::ifstream in(path.string());
+    std::ifstream in(fs::PathToString(path));
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();
@@ -155,7 +155,7 @@ ChildResult RunInChild(const std::function<int()>& body, const fs::path& stderrF
 #ifdef __linux__
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 #endif
-        int fd = open(stderrFile.string().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int fd = open(fs::PathToString(stderrFile).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) {
             dup2(fd, STDERR_FILENO);
             close(fd);
@@ -569,7 +569,7 @@ struct RestartSetup : public ConsoleLogging, public TestChain100Setup, public To
         BOOST_CHECK(pblocktree->Write(std::make_pair('c', uint256S("0x01")), 1));
     }
 
-    fs::path DataFile(const std::string& name) const { return GetDataDir() / name; }
+    fs::path DataFile(const std::string& name) const { return GetDataDir() / fs::PathFromString(name); }
 
     /** LoadBlockRewardAndHighestDiff's log output */
     std::string RewardLog() const
@@ -1054,9 +1054,9 @@ BOOST_AUTO_TEST_CASE(load_block_index_rejects_corrupt_or_missing_data)
 
     // A block file is missing
     const fs::path blk = GetBlockPosFilename(CDiskBlockPos(0, 0), "blk");
-    fs::rename(blk, blk.string() + ".bak");
+    fs::rename(blk, blk + ".bak");
     BOOST_CHECK(!LoadIndexOnly());
-    fs::rename(blk.string() + ".bak", blk);
+    fs::rename(blk + ".bak", blk);
     BOOST_REQUIRE(Reload());
     BOOST_CHECK(Tip()->GetBlockHash() == hashTip);
     pTip = Tip();
@@ -1549,7 +1549,7 @@ BOOST_AUTO_TEST_CASE(load_genesis_block)
 
     // The blocks directory is a regular file, so it can't be created
     fresh();
-    std::ofstream(blocks.string()).put('x');
+    std::ofstream(fs::PathToString(blocks)).put('x');
     BOOST_CHECK(!load());
     BOOST_CHECK(!Known(hashGenesis));
 
@@ -1558,7 +1558,7 @@ BOOST_AUTO_TEST_CASE(load_genesis_block)
     // Linux), so the write position can't be told
     fresh();
     fs::create_directories(blocks);
-    BOOST_REQUIRE_EQUAL(mkfifo(blk.string().c_str(), 0600), 0);
+    BOOST_REQUIRE_EQUAL(mkfifo(fs::PathToString(blk).c_str(), 0600), 0);
     BOOST_CHECK(!load());
     BOOST_CHECK(!Known(hashGenesis));
 #endif
@@ -2181,7 +2181,7 @@ BOOST_AUTO_TEST_CASE(load_mempool_edge_cases)
 #ifdef __linux__
     const fs::path fullDevice("/dev/full");
     if (!fs::exists(fullDevice)) {
-        BOOST_TEST_MESSAGE(fullDevice.string() + " does not exist; the failed write is not tested");
+        BOOST_TEST_MESSAGE(fs::PathToString(fullDevice) + " does not exist; the failed write is not tested");
     } else {
         // Writing the temporary file fails (a full device) once more than the stdio buffer has been
         // written: the error is logged, and mempool.dat keeps the earlier dump

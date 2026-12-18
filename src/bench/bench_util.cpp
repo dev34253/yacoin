@@ -28,7 +28,7 @@ fs::path g_datadir;
 
 void RemoveDataDir()
 {
-    boost::system::error_code ec;
+    std::error_code ec;
     fs::remove_all(g_datadir, ec);
 }
 } // namespace
@@ -39,7 +39,7 @@ const fs::path& BenchDataDir()
         g_datadir = fs::temp_directory_path() / strprintf("yacoin_bench_%s", GetRandHash().ToString().substr(0, 16));
         fs::create_directories(g_datadir);
         std::atexit(RemoveDataDir);
-        gArgs.ForceSetArg("-datadir", g_datadir.string());
+        gArgs.ForceSetArg("-datadir", fs::PathToString(g_datadir));
         ClearDatadirCache();
     }
     return g_datadir;

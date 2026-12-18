@@ -20,7 +20,6 @@
 #endif
 
 #include <boost/thread.hpp>
-#include <boost/version.hpp>
 
 namespace {
 //! Make sure database has a unique fileid within the environment. If it
@@ -107,17 +106,17 @@ bool CDBEnv::Open(const fs::path& pathIn)
 
     boost::this_thread::interruption_point();
 
-    strPath = pathIn.string();
+    strPath = fs::PathToString(pathIn);
     fs::path pathLogDir = pathIn / "database";
     TryCreateDirectories(pathLogDir);
     fs::path pathErrorFile = pathIn / "db.log";
-    LogPrintf("CDBEnv::Open: LogDir=%s ErrorFile=%s\n", pathLogDir.string(), pathErrorFile.string());
+    LogPrintf("CDBEnv::Open: LogDir=%s ErrorFile=%s\n", fs::PathToString(pathLogDir), fs::PathToString(pathErrorFile));
 
     unsigned int nEnvFlags = 0;
     if (gArgs.GetBoolArg("-privdb", DEFAULT_WALLET_PRIVDB))
         nEnvFlags |= DB_PRIVATE;
 
-    dbenv->set_lg_dir(pathLogDir.string().c_str());
+    dbenv->set_lg_dir(fs::PathToString(pathLogDir).c_str());
     dbenv->set_cachesize(0, 0x100000, 1); // 1 MiB should be enough for just the wallet
     dbenv->set_lg_bsize(0x10000);
     dbenv->set_lg_max(1048576);
@@ -268,9 +267,8 @@ bool CDB::VerifyEnvironment(const std::string& walletFile, const fs::path& dataD
     LogPrintf("Using wallet %s\n", walletFile);
 
     // Wallet file must be a plain filename without a directory
-    if (walletFile != fs::path(walletFile).filename().string())
-    {
-        errorStr = strprintf(_("Wallet %s resides outside data directory %s"), walletFile, dataDir.string());
+    if (walletFile != fs::PathToString(fs::PathFromString(walletFile).filename())) {
+        errorStr = strprintf(_("Wallet %s resides outside data directory %s"), walletFile, fs::PathToString(dataDir));
         return false;
     }
 
@@ -278,10 +276,10 @@ bool CDB::VerifyEnvironment(const std::string& walletFile, const fs::path& dataD
     {
         // try moving the database env out of the way
         fs::path pathDatabase = dataDir / "database";
-        fs::path pathDatabaseBak = dataDir / strprintf("database.%d.bak", GetTime());
+        fs::path pathDatabaseBak = dataDir / fs::PathFromString(strprintf("database.%d.bak", GetTime()));
         try {
             fs::rename(pathDatabase, pathDatabaseBak);
-            LogPrintf("Moved old %s to %s. Retrying.\n", pathDatabase.string(), pathDatabaseBak.string());
+            LogPrintf("Moved old %s to %s. Retrying.\n", fs::PathToString(pathDatabase), fs::PathToString(pathDatabaseBak));
         } catch (const fs::filesystem_error&) {
             // failure is ok (well, not really, but it's not worse than what we started with)
         }
@@ -289,7 +287,7 @@ bool CDB::VerifyEnvironment(const std::string& walletFile, const fs::path& dataD
         // try again
         if (!bitdb.Open(dataDir)) {
             // if it still fails, it probably means we can't even create the database env
-            errorStr = strprintf(_("Error initializing wallet database environment %s!"), GetDataDir());
+            errorStr = strprintf(_("Error initializing wallet database environment %s!"), fs::quoted(fs::PathToString(GetDataDir())));
             return false;
         }
     }
@@ -298,8 +296,7 @@ bool CDB::VerifyEnvironment(const std::string& walletFile, const fs::path& dataD
 
 bool CDB::VerifyDatabaseFile(const std::string& walletFile, const fs::path& dataDir, std::string& warningStr, std::string& errorStr, CDBEnv::recoverFunc_type recoverFunc)
 {
-    if (fs::exists(dataDir / walletFile))
-    {
+    if (fs::exists(dataDir / fs::PathFromString(walletFile))) {
         std::string backup_filename;
         CDBEnv::VerifyResult r = bitdb.Verify(walletFile, recoverFunc, backup_filename);
         if (r == CDBEnv::RECOVER_OK)
@@ -308,7 +305,7 @@ bool CDB::VerifyDatabaseFile(const std::string& walletFile, const fs::path& data
                                      " Original %s saved as %s in %s; if"
                                      " your balance or transactions are incorrect you should"
                                      " restore from a backup."),
-                                   walletFile, backup_filename, dataDir);
+                walletFile, backup_filename, fs::quoted(fs::PathToString(dataDir)));
         }
         if (r == CDBEnv::RECOVER_FAIL)
         {
@@ -631,7 +628,7 @@ void CDBEnv::Flush(bool fShutdown)
                 dbenv->log_archive(&listp, DB_ARCH_REMOVE);
                 Close();
                 if (!fMockDb)
-                    fs::remove_all(fs::path(strPath) / "database");
+                    fs::remove_all(fs::PathFromString(strPath) / "database");
             }
         }
     }
@@ -702,27 +699,22 @@ bool CWalletDBWrapper::Backup(const std::string& strDest)
                 env->mapFileUseCount.erase(strFile);
 
                 // Copy wallet file
-                fs::path pathSrc = GetDataDir() / strFile;
-                fs::path pathDest(strDest);
+                fs::path pathSrc = GetDataDir() / fs::PathFromString(strFile);
+                fs::path pathDest = fs::PathFromString(strDest);
                 if (fs::is_directory(pathDest))
-                    pathDest /= strFile;
+                    pathDest /= fs::PathFromString(strFile);
 
                 try {
-                    if (fs::equivalent(pathSrc, pathDest)) {
-                        LogPrintf("cannot backup to wallet source file %s\n", pathDest.string());
+                    if (fs::exists(pathDest) && fs::equivalent(pathSrc, pathDest)) {
+                        LogPrintf("cannot backup to wallet source file %s\n", fs::PathToString(pathDest));
                         return false;
                     }
 
-                    // copy_options exists from Boost 1.74 on; older releases need the spelling of the else branch.
-#if BOOST_VERSION >= 107400
                     fs::copy_file(pathSrc, pathDest, fs::copy_options::overwrite_existing);
-#else
-                    fs::copy_file(pathSrc, pathDest, fs::copy_option::overwrite_if_exists);
-#endif
-                    LogPrintf("copied %s to %s\n", strFile, pathDest.string());
+                    LogPrintf("copied %s to %s\n", strFile, fs::PathToString(pathDest));
                     return true;
                 } catch (const fs::filesystem_error& e) {
-                    LogPrintf("error copying %s to %s - %s\n", strFile, pathDest.string(), e.what());
+                    LogPrintf("error copying %s to %s - %s\n", strFile, fs::PathToString(pathDest), e.what());
                     return false;
                 }
             }

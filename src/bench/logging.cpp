@@ -49,7 +49,7 @@ fs::path DebugLogPath()
 /** The size of debug.log, 0 if there is none */
 uintmax_t DebugLogSize()
 {
-    boost::system::error_code ec;
+    std::error_code ec;
     const uintmax_t nSize = fs::file_size(DebugLogPath(), ec);
     return ec ? 0 : nSize;
 }
@@ -61,7 +61,7 @@ void OpenBenchDebugLog()
     if (fOpen) return;
     benchmark::Require(!fs::exists(DebugLogPath()), "debug.log exists before it is opened");
     OpenDebugLog();
-    benchmark::Require(fs::exists(DebugLogPath()), "cannot open " + DebugLogPath().string());
+    benchmark::Require(fs::exists(DebugLogPath()), "cannot open " + fs::PathToString(DebugLogPath()));
     fOpen = true;
 }
 } // namespace

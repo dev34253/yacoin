@@ -30,7 +30,6 @@
 #include <fstream>
 
 #include <boost/version.hpp>
-#include <boost/filesystem.hpp>
 
 #include <boost/variant/get.hpp>
 
@@ -827,7 +826,7 @@ bool DumpWallet(CWallet* pwallet, const string& strDest)
 
       // open outputfile as a stream
       ofstream file;
-      file.open(strDest.c_str());
+      file.open(fs::PathFromString(strDest));
       if (!file.is_open())
          return false;
 
@@ -923,7 +922,7 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
    {
        // Open wallet file
        std::ifstream file;
-       file.open(strLocation, std::ios::in | std::ios::ate);
+       file.open(fs::PathFromString(strLocation), std::ios::in | std::ios::ate);
        if (!file.is_open())
            return false;
 
