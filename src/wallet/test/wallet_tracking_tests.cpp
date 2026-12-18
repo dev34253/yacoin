@@ -730,11 +730,11 @@ BOOST_AUTO_TEST_CASE(dump_and_import_through_the_wallet)
 {
     const fs::path path = pathTemp / "wallet_tracking_dump.txt";
     LOCK2(cs_main, wallet->cs_wallet);
-    BOOST_CHECK(wallet->DumpWallet(path.string()));
+    BOOST_CHECK(wallet->DumpWallet(fs::PathToString(path)));
 
     std::unique_ptr<CWallet> restored = NewMockWallet("wallet_chain_restored.dat");
     LOCK(restored->cs_wallet);
-    BOOST_CHECK(restored->ImportWallet(path.string()));
+    BOOST_CHECK(restored->ImportWallet(fs::PathToString(path)));
     CKey keyOut;
     BOOST_CHECK(restored->GetKey(key.GetPubKey().GetID(), keyOut));
     BOOST_CHECK(keyOut == key);

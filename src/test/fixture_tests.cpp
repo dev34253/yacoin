@@ -60,7 +60,7 @@ BOOST_AUTO_TEST_CASE(temp_directory_names_the_process)
     const unsigned long nProcessId = getpid();
 #endif
     TestingSetup setup;
-    const std::string name = setup.pathTemp.filename().string();
+    const std::string name = fs::PathToString(setup.pathTemp.filename());
     const std::string prefix = strprintf("test_bitcoin_%lu_", nProcessId);
     BOOST_CHECK_MESSAGE(name.compare(0, prefix.size(), prefix) == 0, name);
 }

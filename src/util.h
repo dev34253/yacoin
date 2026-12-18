@@ -35,6 +35,7 @@
 #include <map>
 #include <stdint.h>
 #include <string>
+#include <utility>
 #include <vector>
 #include <inttypes.h>
 
@@ -42,8 +43,6 @@
 
 #ifndef Q_MOC_RUN
 #include <boost/thread.hpp>
-#include <boost/filesystem.hpp>
-#include <boost/filesystem/path.hpp>
 #include <boost/date_time/gregorian/gregorian_types.hpp>
 #include <boost/date_time/posix_time/posix_time_types.hpp>
 #endif
@@ -210,6 +209,22 @@ fs::path GetSpecialFolderPath(int nFolder, bool fCreate = true);
 void OpenDebugLog();
 void ShrinkDebugFile();
 void runCommand(const std::string& strCommand);
+
+#ifdef WIN32
+/** The command-line arguments of the process, converted from the wide command line to UTF-8. */
+class WinCmdLineArgs
+{
+public:
+    WinCmdLineArgs();
+    ~WinCmdLineArgs();
+    std::pair<int, char**> get();
+
+private:
+    int argc;
+    char** argv;
+    std::vector<std::string> args;
+};
+#endif
 
 inline bool IsSwitchChar(char c)
 {
