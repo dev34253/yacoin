@@ -64,7 +64,7 @@ case $host in
   ;;
 esac
 dnl Require C++17 compiler (no GNU extensions)
-AX_CXX_COMPILE_STDCXX([17], [noext], [mandatory])
+AX_CXX_COMPILE_STDCXX([20], [noext], [mandatory])
 dnl A C++ compiler that builds 32-bit code is refused too.
 AC_LANG_PUSH([C++])
 AC_MSG_CHECKING([size of void *])
