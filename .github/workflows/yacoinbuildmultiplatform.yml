@@ -1,8 +1,7 @@
 name: Yacoin multi platform build
 
-# Probe of job-level continue-on-error: five macOS jobs that hold their
-# runners for 25 minutes, two more macOS jobs with continue-on-error that
-# wait behind them, and a job that prints the needs context and passes.
+# Probe of job-level continue-on-error: a job with continue-on-error that
+# runs out of time, and a job that prints the needs context and passes.
 on:
   push:
     branches: ['scratch/**']
@@ -11,45 +10,19 @@ permissions:
   contents: read
 
 jobs:
-  hold-1:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - run: sleep 1500
-  hold-2:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - run: sleep 1500
-  hold-3:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - run: sleep 1500
-  hold-4:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - run: sleep 1500
-  hold-5:
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - run: sleep 1500
-  waits-1:
-    runs-on: macos-26
-    continue-on-error: true
+  passes:
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - run: uname -sm
-  waits-2:
-    runs-on: macos-26
+      - run: echo passes
+  times-out:
+    runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 5
+    timeout-minutes: 1
     steps:
-      - run: uname -sm
+      - run: sleep 150
   needs-results:
-    needs: [waits-1, waits-2]
+    needs: [passes, times-out]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
