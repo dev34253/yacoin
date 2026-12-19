@@ -1,8 +1,7 @@
 name: Yacoin multi platform build
 
-# Probe of job-level continue-on-error: three jobs with continue-on-error in
-# one concurrency group, so the pending one is cancelled before it gets a
-# runner, and a job that prints the needs context and passes.
+# Control for the probe of job-level continue-on-error: a job without it that
+# runs out of time, and a job that prints the needs context and passes.
 on:
   push:
     branches: ['scratch/**']
@@ -16,29 +15,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: echo passes
-  group-1:
+  times-out:
     runs-on: ubuntu-latest
-    continue-on-error: true
-    concurrency: probe-group-${{ github.run_id }}
-    timeout-minutes: 5
+    timeout-minutes: 1
     steps:
-      - run: sleep 60
-  group-2:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    concurrency: probe-group-${{ github.run_id }}
-    timeout-minutes: 5
-    steps:
-      - run: sleep 60
-  group-3:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    concurrency: probe-group-${{ github.run_id }}
-    timeout-minutes: 5
-    steps:
-      - run: sleep 60
+      - run: sleep 150
   needs-results:
-    needs: [passes, group-1, group-2, group-3]
+    needs: [passes, times-out]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
