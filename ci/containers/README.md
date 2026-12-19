@@ -478,14 +478,17 @@ image runs on an arm64 runner, and that the job uploads its unit test logs once,
 programs that job uploads in the same run: `macos-arm64-tests.sh` here, with macOS's `/bin/bash` (3.2), runs `yacoind
 -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`, one
 suite per CPU at a time) and fails when any of them fails; its logs (`build/macos-arm64/unit-test-logs`) are uploaded
-only then. Sometimes no arm64 macOS runner takes the job: GitHub cancels it after 15 minutes or more with the annotation
-"The job was not acquired by Runner of type hosted even after multiple attempts", and the run ends as failed.
-`all-jobs-passed` then passes with a warning naming the job; the tests did not run in that attempt. "Re-run failed jobs"
+only then. The job has `continue-on-error: true`, so a run in which GitHub acquires no runner for it can pass;
+`all-jobs-passed` reads that job's conclusion from the jobs API and fails when the job ran and failed. Sometimes
+no arm64 macOS runner takes the job: GitHub cancels it after 15 minutes or more with the annotation "The job was
+not acquired by Runner of type hosted even after multiple attempts", and the run can pass. `all-jobs-passed`
+then passes with a warning naming the job; the tests did not run in that attempt. "Re-run failed jobs"
 runs them (it needs write access to the repository; a contributor from a fork asks a maintainer). `test-image-tag.sh`
 checks that the job needs `build-macos-arm64` only, runs on `macos-26` without an `if:`, with `contents: read` only,
 downloads exactly the three programs of this run, which `build-macos-arm64` uploads, runs the script on them in one step
 as the check writes it and uploads that step's log directory only on failure, and that it runs no docker, image or
-cache; it tests the script on fake programs.
+cache, and that its job-level `continue-on-error: true` is the one `continue-on-error` of the workflow; it tests the
+script on fake programs.
 
 The functional tests run in two jobs of the Debian 13 image on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
 same name) under AddressSanitizer, LeakSanitizer and UBSan. The scripts listed in `test/functional/regtest-excluded-scripts` run in
@@ -558,19 +561,26 @@ tracefiles, and runs `contrib/devtools/coverage-check.py` with every function ex
 
 The last job, `all-jobs-passed`, needs every other job of the workflow and runs whatever their results are (`if: ${{ always() }}`).
 It passes only when every needed job's result is `success`; `prune-caches` may also be `skipped` when the run is not a push to `master`,
-`static-analysis` when it is not a push to `master` or to a `scratch/` branch (`ANALYSIS_PUSH`, the expression of the job's `if:`,
-which `test-image-tag.sh` compares), and `unit-tests-macos-arm64` may be `abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled` when GitHub
-acquired no runner for it (in the jobs API the job is cancelled, has no runner and no steps, and its
-check run has GitHub's "not acquired" annotation; a job carried over from an earlier attempt is judged by its original), with a
-warning. Any other result (`failure`, `cancelled`, `abandoned`, `skipped` or any other value) fails it, so it is the one check that says whether
-the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`), whether the run is a push to `master`
-and whether it is a push to `master` or to a `scratch/` branch through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
-cancelled `unit-tests-macos-arm64` does it read the jobs of the run attempt and the job's annotations with `gh` (the job has `actions: read` and
-`checks: read`); a read that fails with a server error (HTTP 5xx), an i/o or TLS handshake timeout or a reset connection is tried
-again after 5, 15 and 30 seconds (4 tries in all), and any error that remains fails it; the error names the HTTP status or the kind
-of error, and the number of tries when the read was tried again. `test-image-tag.sh` tests the script with planted results and a
-fake `gh` (so running it locally needs jq), with planted copies of the script that must fail, and
-checks that the workflow's jobs are plain keys at two spaces with `jobs:` as the last top-level key, that the workflow uses no
-`continue-on-error`, and that `all-jobs-passed` needs every other job, runs always and is written as the check expects; planted copies
-of the workflow (a job left out of `needs`, a job added without an entry, a misspelt entry, another `if:`, a commented or quoted job
-key, among others) must fail.
+and `static-analysis` when it is not a push to `master` or to a `scratch/` branch (`ANALYSIS_PUSH`, the expression of the job's `if:`,
+which `test-image-tag.sh` compares). Any other result (`failure`, `cancelled`, `abandoned`, `skipped` or any other value) fails it,
+except as below for `unit-tests-macos-arm64`, so it is the one check that says whether the needed jobs passed. `unit-tests-macos-arm64` has `continue-on-error: true`, so a run
+in which GitHub acquires no runner for it can pass; `all-jobs-passed` reads that job's conclusion from the jobs API and fails when
+the job ran and failed. Its result in `needs` is `success` also when it failed, so for that job, with the result `success`,
+`abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled`, the jobs API of the run attempt decides: the
+conclusion `success` passes when the result is `success`; a job for which GitHub acquired no runner (in the jobs API it is
+cancelled, has no runner and no steps, and its check run has GitHub's "not acquired" annotation; a job carried over from an
+earlier attempt is judged by its original) passes with a warning; anything else fails, and the job's line names the conclusion
+(`jobs API: <conclusion>`). While the job's status in the API is not `completed`, the jobs are read again after 5, 15 and 30
+seconds (4 reads in all). `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`), whether the run is a push to
+`master` and whether it is a push to `master` or to a `scratch/` branch through `env:`, prints each job's result and decides,
+using jq; it fails on empty or malformed input too. Only for `unit-tests-macos-arm64` does it read the jobs of the run attempt
+(and, for a job without a runner, its annotations) with `gh` (the job has `actions: read` and `checks: read`); a read that fails
+with a server error (HTTP 5xx), an i/o or TLS handshake timeout or a reset connection is tried again after 5, 15 and 30 seconds
+(4 tries in all), and any error that remains fails it; the error names the HTTP status or the kind of error, and the number of
+tries when the read was tried again. `test-image-tag.sh` tests the script with planted results and a fake `gh` (so running it
+locally needs jq), with planted copies of the script that must fail, and checks that the workflow's jobs are plain keys at two
+spaces with `jobs:` as the last top-level key, that the one `continue-on-error` of the workflow (full-line comments aside) is the
+job-level `continue-on-error: true` of `unit-tests-macos-arm64`, the script's `NO_RUNNER_JOB`, and that `all-jobs-passed` needs
+every other job, runs always and is written as the check expects; planted copies of the workflow (a job left out of `needs`, a
+job added without an entry, a misspelt entry, another `if:`, a commented or quoted job key, a `continue-on-error` removed,
+changed, moved to a step or added to another job, among others) must fail.
