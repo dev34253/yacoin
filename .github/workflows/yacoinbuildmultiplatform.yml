@@ -1,7 +1,8 @@
 name: Yacoin multi platform build
 
-# Probe of job-level continue-on-error: six macOS jobs that may or may not
-# get a runner, and a job that prints the needs context and passes.
+# Probe of job-level continue-on-error: five macOS jobs that hold their
+# runners for 25 minutes, two more macOS jobs with continue-on-error that
+# wait behind them, and a job that prints the needs context and passes.
 on:
   push:
     branches: ['scratch/**']
@@ -10,49 +11,45 @@ permissions:
   contents: read
 
 jobs:
-  passes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  hold-1:
+    runs-on: macos-26
+    timeout-minutes: 30
     steps:
-      - run: echo passes
-  macos-26-a:
+      - run: sleep 1500
+  hold-2:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - run: sleep 1500
+  hold-3:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - run: sleep 1500
+  hold-4:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - run: sleep 1500
+  hold-5:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - run: sleep 1500
+  waits-1:
     runs-on: macos-26
     continue-on-error: true
     timeout-minutes: 5
     steps:
       - run: uname -sm
-  macos-26-b:
+  waits-2:
     runs-on: macos-26
-    continue-on-error: true
-    timeout-minutes: 5
-    steps:
-      - run: uname -sm
-  macos-26-c:
-    runs-on: macos-26
-    continue-on-error: true
-    timeout-minutes: 5
-    steps:
-      - run: uname -sm
-  macos-15-a:
-    runs-on: macos-15
-    continue-on-error: true
-    timeout-minutes: 5
-    steps:
-      - run: uname -sm
-  macos-15-b:
-    runs-on: macos-15
-    continue-on-error: true
-    timeout-minutes: 5
-    steps:
-      - run: uname -sm
-  macos-latest-a:
-    runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 5
     steps:
       - run: uname -sm
   needs-results:
-    needs: [passes, macos-26-a, macos-26-b, macos-26-c, macos-15-a, macos-15-b, macos-latest-a]
+    needs: [waits-1, waits-2]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
