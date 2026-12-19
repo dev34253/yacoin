@@ -324,7 +324,6 @@ BOOST_AUTO_TEST_CASE(calculate_next_work_floor_from_active_chain_other_branch)
     KNOWN_FAILURE_EQUAL("MG-022", Bits(nBits), Bits(ScaledBits(NBITS_EASY, 3, 1)), Bits(ScaledBits(NBITS_HARD, 3, 1)));
 }
 
-static const ::int64_t ONE_DAY = 24 * 60 * 60;
 // Easiest proof-of-stake target: ~uint256(0) >> 30
 static const unsigned int NBITS_POS_LIMIT = 0x1d03ffff;
 
@@ -334,56 +333,6 @@ static CBlockIndex* AddStake(SyntheticChain& chain, CBlockIndex* pprev, ::int64_
     CBlockIndex* pindex = chain.Add(pprev, nTime, nBits);
     pindex->SetProofOfStake();
     return pindex;
-}
-
-/* ComputeMinWork: the base target doubled, then doubled once more per started
- * day, capped at powLimit */
-BOOST_AUTO_TEST_CASE(compute_min_work)
-{
-    const CBigNum& bnLimit = Params().GetConsensus().powLimit;
-    const unsigned int nLimitBits = bnLimit.GetCompact();
-    const unsigned int nBase = (bnLimit / 1024).GetCompact();
-
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, 0), ScaledBits(nBase, 2, 1));
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, -ONE_DAY), ScaledBits(nBase, 2, 1));
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, 1), ScaledBits(nBase, 4, 1));
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, ONE_DAY), ScaledBits(nBase, 4, 1));
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, ONE_DAY + 1), ScaledBits(nBase, 8, 1));
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, 2 * ONE_DAY), ScaledBits(nBase, 8, 1));
-    // Nine days: 2^10 times the base, still below powLimit
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, 9 * ONE_DAY), ScaledBits(nBase, 1024, 1));
-    // Ten days and more: capped at powLimit
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, 10 * ONE_DAY), nLimitBits);
-    BOOST_CHECK_EQUAL(ComputeMinWork(nBase, 365 * ONE_DAY), nLimitBits);
-
-    // A base at the limit stays at the limit
-    BOOST_CHECK_EQUAL(ComputeMinWork(nLimitBits, 0), nLimitBits);
-    BOOST_CHECK_EQUAL(ComputeMinWork(nLimitBits, ONE_DAY), nLimitBits);
-
-    BOOST_CHECK_EQUAL(ComputeMinWork(NBITS_HARD, 0), 0x1c1ffffeU);
-    BOOST_CHECK_EQUAL(ComputeMinWork(NBITS_HARD, ONE_DAY), 0x1c3ffffcU);
-#ifndef LOW_DIFFICULTY_FOR_DEVELOPMENT
-    BOOST_CHECK_EQUAL(nLimitBits, 0x1e0fffffU);
-#endif
-}
-
-/* ComputeMinStake: as ComputeMinWork, capped at the proof-of-stake limit
- * whatever the block time */
-BOOST_AUTO_TEST_CASE(compute_min_stake)
-{
-    for (unsigned int nBlockTime : {0U, 1700000000U, 0xffffffffU}) {
-        // A base above the limit
-        BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_EASY, 0, nBlockTime), NBITS_POS_LIMIT);
-        BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_EASY, 30 * ONE_DAY, nBlockTime), NBITS_POS_LIMIT);
-        // At the limit
-        BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_POS_LIMIT, ONE_DAY, nBlockTime), NBITS_POS_LIMIT);
-        // Below the limit: doubles per day until it reaches it
-        BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_HARD, 0, nBlockTime), ScaledBits(NBITS_HARD, 2, 1));
-        BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_HARD, ONE_DAY, nBlockTime), ScaledBits(NBITS_HARD, 4, 1));
-        BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_HARD, 2 * ONE_DAY, nBlockTime), ScaledBits(NBITS_HARD, 8, 1));
-        BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_HARD, 30 * ONE_DAY, nBlockTime), NBITS_POS_LIMIT);
-    }
-    BOOST_CHECK_EQUAL(ComputeMinStake(NBITS_HARD, 0, 0), 0x1c1ffffeU);
 }
 
 /* GetLastBlockIndex walks back to the last block of the asked type; with no
