@@ -222,7 +222,7 @@ BOOST_AUTO_TEST_CASE(cookie_file_authenticates)
     const fs::path cookiePath = GetDataDir() / "httprpc_tests.cookie";
     BOOST_REQUIRE(StartServer({"-rpccookiefile=httprpc_tests.cookie"}));
     BOOST_REQUIRE(fs::exists(cookiePath));
-    std::ifstream file(cookiePath.string().c_str());
+    std::ifstream file(fs::PathToString(cookiePath).c_str());
     std::string cookie;
     std::getline(file, cookie);
     BOOST_CHECK_EQUAL(Post(GETBLOCKCOUNT, "/", cookie).status, HTTP_OK);
@@ -232,7 +232,7 @@ BOOST_AUTO_TEST_CASE(cookie_file_authenticates)
 BOOST_AUTO_TEST_CASE(cookie_in_missing_directory_fails_the_start)
 {
     const fs::path cookiePath = GetDataDir() / "missing-directory" / "httprpc_tests.cookie";
-    SetHTTPTestArgs({"-rpcport=0", "-rpccookiefile=" + cookiePath.string()});
+    SetHTTPTestArgs({"-rpcport=0", "-rpccookiefile=" + fs::PathToString(cookiePath)});
     BOOST_REQUIRE(server.Init());
     BOOST_CHECK(!server.StartJSONRPC());
     BOOST_CHECK(!fs::exists(cookiePath));

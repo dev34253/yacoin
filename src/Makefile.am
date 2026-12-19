@@ -313,9 +313,7 @@ libyacoin_consensus_a_SOURCES = \
   uint256.h \
   utilstrencodings.cpp \
   utilstrencodings.h \
-  version.h \
-  LibBoolEE.cpp \
-  LibBoolEE.h
+  version.h
 
 # common: shared between yacoind, and yacoin-qt and non-server tools
 libyacoin_common_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES)

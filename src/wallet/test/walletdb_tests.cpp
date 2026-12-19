@@ -106,7 +106,7 @@ std::string LabelOf(const CWallet& wallet, const CTxDestination& dest)
 
 std::vector<std::string> ReadLines(const fs::path& path)
 {
-    std::ifstream file(path.string());
+    std::ifstream file(fs::PathToString(path));
     std::vector<std::string> vLines;
     std::string line;
     while (std::getline(file, line))
@@ -809,7 +809,7 @@ BOOST_AUTO_TEST_CASE(verify_environment_wallet_file_name)
         BOOST_CHECK_EQUAL(err, "");
     }
     for (const std::string& name : {std::string("sub/wallet.dat"), std::string("../wallet.dat"),
-                                    (dataDir / "wallet.dat").string(), std::string("sub/")}) {
+             fs::PathToString(dataDir / "wallet.dat"), std::string("sub/")}) {
         std::string err;
         BOOST_CHECK_MESSAGE(!CWalletDB::VerifyEnvironment(name, dataDir, err), name);
         BOOST_CHECK_MESSAGE(err.find("resides outside data directory") != std::string::npos, err);
@@ -893,7 +893,7 @@ BOOST_FIXTURE_TEST_CASE(dump_wallet, TestChain100Setup)
     BOOST_CHECK(wallet.AddCScript(uncompressedScript));
 
     const fs::path path = pathTemp / "walletdb_dump.txt";
-    BOOST_CHECK(DumpWallet(&wallet, path.string()));
+    BOOST_CHECK(DumpWallet(&wallet, fs::PathToString(path)));
     const std::vector<std::string> vLines = ReadLines(path);
 
     auto Wif = [](const CKey& key) { return CBitcoinSecret(key).ToString(); };
@@ -949,7 +949,7 @@ BOOST_FIXTURE_TEST_CASE(dump_wallet, TestChain100Setup)
     BOOST_CHECK(Position(Line(reserve, "reserve=1", "")) < Position(Line(change, "change=1", "")));
 
     // A path that cannot be opened.
-    BOOST_CHECK(!DumpWallet(&wallet, (pathTemp / "no-such-directory" / "dump.txt").string()));
+    BOOST_CHECK(!DumpWallet(&wallet, fs::PathToString(pathTemp / "no-such-directory" / "dump.txt")));
 }
 
 BOOST_FIXTURE_TEST_CASE(dump_wallet_master_key_not_held, TestChain100Setup)
@@ -962,7 +962,7 @@ BOOST_FIXTURE_TEST_CASE(dump_wallet_master_key_not_held, TestChain100Setup)
     chain.masterKeyID = NewKey().GetPubKey().GetID();
     BOOST_CHECK(wallet.SetHDChain(chain, true));
     const fs::path path = pathTemp / "walletdb_dump_no_master.txt";
-    BOOST_CHECK(DumpWallet(&wallet, path.string()));
+    BOOST_CHECK(DumpWallet(&wallet, fs::PathToString(path)));
     for (const std::string& line : ReadLines(path))
         BOOST_CHECK(line.find("extended private masterkey") == std::string::npos);
 }
@@ -985,7 +985,7 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_sections, TestChain100Setup)
 
     const fs::path path = pathTemp / "walletdb_import.txt";
     {
-        std::ofstream file(path.string());
+        std::ofstream file(fs::PathToString(path));
         file << "# a comment\n\n";
         file << "@ P2PKH\n";
         file << Wif(labelled) << " 2017-07-14T02:40:00Z label=first%20label # addr=x\n";
@@ -1000,7 +1000,7 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_sections, TestChain100Setup)
         file << Wif(labelled) << " type=CSV_P2SH_timelock label=second redeemscript=" << Hex(csvScript) << "\n";
         file << Wif(labelled) << " type=CSV_P2SH_timelock label=third redeemscript=" << Hex(csvScript) << "\n";
     }
-    BOOST_CHECK(ImportWallet(&wallet, path.string()));
+    BOOST_CHECK(ImportWallet(&wallet, fs::PathToString(path)));
 
     // P2PKH section: keys with their birth times; a label unless the line says change=1 or
     // reserve=1; a line without a tag gets an empty label. A key that is present is skipped.
@@ -1025,7 +1025,7 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_sections, TestChain100Setup)
     BOOST_CHECK_EQUAL(LabelOf(wallet, CScriptID(csvScript)), "second");
 
     // A file that cannot be opened.
-    BOOST_CHECK(!ImportWallet(&wallet, (pathTemp / "walletdb_missing.txt").string()));
+    BOOST_CHECK(!ImportWallet(&wallet, fs::PathToString(pathTemp / "walletdb_missing.txt")));
 }
 
 BOOST_FIXTURE_TEST_CASE(import_wallet_locked, TestChain100Setup)
@@ -1039,10 +1039,10 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_locked, TestChain100Setup)
     const CKey key = NewKey();
     const fs::path path = pathTemp / "walletdb_import_locked.txt";
     {
-        std::ofstream file(path.string());
+        std::ofstream file(fs::PathToString(path));
         file << "@\n" << CBitcoinSecret(key).ToString() << " 2017-07-14T02:40:00Z label=x\n";
     }
-    BOOST_CHECK(!ImportWallet(&wallet, path.string()));
+    BOOST_CHECK(!ImportWallet(&wallet, fs::PathToString(path)));
     BOOST_CHECK(!wallet.HaveKey(key.GetPubKey().GetID()));
     BOOST_CHECK_EQUAL(LabelOf(wallet, key.GetPubKey().GetID()), "(no entry)");
 }
@@ -1061,12 +1061,12 @@ BOOST_FIXTURE_TEST_CASE(dump_import_round_trip, TestChain100Setup)
         BOOST_CHECK(source.AddKeyPubKey(key, key.GetPubKey()));
         BOOST_CHECK(source.SetAddressBook(key.GetPubKey().GetID(), "round trip", "receive"));
         BOOST_CHECK(source.AddCScript(script));
-        BOOST_CHECK(DumpWallet(&source, path.string()));
+        BOOST_CHECK(DumpWallet(&source, fs::PathToString(path)));
     }
 
     CWallet restored;
     LOCK(restored.cs_wallet);
-    BOOST_CHECK(ImportWallet(&restored, path.string()));
+    BOOST_CHECK(ImportWallet(&restored, fs::PathToString(path)));
     CKey keyOut;
     BOOST_CHECK(restored.GetKey(key.GetPubKey().GetID(), keyOut));
     BOOST_CHECK(keyOut == key);

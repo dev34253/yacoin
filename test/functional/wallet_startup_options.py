@@ -332,7 +332,7 @@ class WalletStartupOptionsTest(BitcoinTestFramework):
             else:
                 self.stop_node(0)
         self.known_failure("raw exception for a database file (YslI5Qz7 item 5)", no_raw_exception,
-                           expected='EXCEPTION: N5boost10filesystem16filesystem_errorE')
+                           expected=re.compile(r'EXCEPTION: \S*filesystem_error'))
         os.remove(self.wallet_path('database'))
 
         self.log.info("A damaged database environment is moved aside")

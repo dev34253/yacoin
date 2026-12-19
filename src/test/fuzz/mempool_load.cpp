@@ -28,7 +28,7 @@ FUZZ_TARGET_INIT(mempool_load, InitFuzzNode)
     bool fWritten = file != nullptr && (buffer.empty() || fwrite(buffer.data(), 1, buffer.size(), file) == buffer.size());
     if (file != nullptr && fclose(file) != 0) fWritten = false;
     if (!fWritten) {
-        std::cerr << "error: cannot write " << path.string() << std::endl;
+        std::cerr << "error: cannot write " << fs::PathToString(path) << std::endl;
         std::abort();
     }
     (void)LoadMempool();

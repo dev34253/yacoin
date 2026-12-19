@@ -225,6 +225,8 @@ class WalletDumpTest(BitcoinTestFramework):
 
         # Overwriting should fail
         assert_raises_rpc_error(-8, "already exists", lambda: node0.dumpwallet(wallet_enc_dump))
+        # An empty name is the node's current directory, which exists
+        assert_raises_rpc_error(-8, "already exists", node0.dumpwallet, "")
 
         self.test_dump_keyless_scripts()
 

@@ -796,7 +796,7 @@ BOOST_AUTO_TEST_CASE(read_block_from_disk)
     // A position past the start of a file that can't seek, a FIFO (which, opened for
     // reading and writing, doesn't block on Linux)
     const fs::path fifo = GetBlockPosFilename(CDiskBlockPos(97, 0), "blk");
-    BOOST_REQUIRE_EQUAL(mkfifo(fifo.string().c_str(), 0600), 0);
+    BOOST_REQUIRE_EQUAL(mkfifo(fs::PathToString(fifo).c_str(), 0600), 0);
     BOOST_CHECK(!ReadBlockFromDisk(block, CDiskBlockPos(97, 8), params));
     fs::remove(fifo);
 #endif

@@ -403,19 +403,29 @@ bool WalletModel::changePassphrase(const SecureString &oldPass, const SecureStri
     return retval;
 }
 
+/** A file name as the wallet functions take it: UTF-8 on Windows, the local 8-bit encoding elsewhere. */
+static std::string WalletFileName(const QString& filename)
+{
+#ifdef WIN32
+    return fs::PathToString(GUIUtil::qstringToBoostPath(filename));
+#else
+    return std::string(filename.toLocal8Bit().constData());
+#endif
+}
+
 bool WalletModel::backupWallet(const QString &filename)
 {
-    return wallet->BackupWallet(filename.toLocal8Bit().data());
+    return wallet->BackupWallet(WalletFileName(filename));
 }
 
 bool WalletModel::dumpWallet(const QString &filename)
 {
-    return wallet->DumpWallet(filename.toLocal8Bit().data());
+    return wallet->DumpWallet(WalletFileName(filename));
 }
 
 bool WalletModel::importWallet(const QString &filename)
 {
-    return wallet->ImportWallet(filename.toLocal8Bit().data());
+    return wallet->ImportWallet(WalletFileName(filename));
 }
 
 // Handlers for core signals
