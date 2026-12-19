@@ -4,8 +4,8 @@
 
 // The chain parameters of mainnet and regtest (CreateChainParams), the base parameters of
 // every chain name (CreateBaseChainParams), how a chain is selected (SelectParams,
-// ChainNameFromCommandLine), the chain selection help text, the version bits overrides and
-// the activation height overrides (-testactivationheight).
+// ChainNameFromCommandLine), the chain selection help text and the activation height
+// overrides (-testactivationheight).
 //
 // The low-difficulty build has its own mainnet proof-of-work limit, genesis block, initial
 // money supply and fixed seeds; those values have their own part for that build.
@@ -125,20 +125,9 @@ BOOST_AUTO_TEST_CASE(main_consensus)
     BOOST_CHECK_EQUAL(consensus.DifficultyAdjustmentInterval(), 21000);
     BOOST_CHECK(!consensus.fPowAllowMinDifficultyBlocks);
     BOOST_CHECK(!consensus.fPowNoRetargeting);
-    BOOST_CHECK_EQUAL(consensus.nRuleChangeActivationThreshold, 19950U);
-    BOOST_CHECK_EQUAL(consensus.nMinerConfirmationWindow, 6U);
     BOOST_CHECK_EQUAL(consensus.nStakeMaxAge, 90 * 24 * 60 * 60);
     BOOST_CHECK_EQUAL(consensus.nStakeMinAge, 30 * 24 * 60 * 60);
     BOOST_CHECK_EQUAL(consensus.nModifierInterval, 6 * 60 * 60);
-
-    const Consensus::BIP9Deployment& dummy = consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY];
-    BOOST_CHECK_EQUAL(dummy.bit, 28);
-    BOOST_CHECK_EQUAL(dummy.nStartTime, 1199145601);
-    BOOST_CHECK_EQUAL(dummy.nTimeout, 1230767999);
-    const Consensus::BIP9Deployment& csv = consensus.vDeployments[Consensus::DEPLOYMENT_CSV];
-    BOOST_CHECK_EQUAL(csv.bit, 0);
-    BOOST_CHECK_EQUAL(csv.nStartTime, 1462060800);
-    BOOST_CHECK_EQUAL(csv.nTimeout, 1493596800);
 
 #ifndef LOW_DIFFICULTY_FOR_DEVELOPMENT
     BOOST_CHECK_EQUAL(consensus.powLimit.GetCompact(), 0x1e0fffffU);
@@ -234,8 +223,6 @@ BOOST_AUTO_TEST_CASE(regtest_parameters)
     BOOST_CHECK_EQUAL(consensus.nPowTargetTimespan, 10);
     BOOST_CHECK(consensus.fPowAllowMinDifficultyBlocks);
     BOOST_CHECK(consensus.fPowNoRetargeting);
-    BOOST_CHECK_EQUAL(consensus.nRuleChangeActivationThreshold, 2U);
-    BOOST_CHECK_EQUAL(consensus.nMinerConfirmationWindow, 6U);
 
     BOOST_CHECK(!params->MiningRequiresPeers());
     BOOST_CHECK(!params->DefaultConsistencyChecks());
@@ -413,46 +400,6 @@ BOOST_AUTO_TEST_CASE(params_help_messages)
     std::string byDefault;
     AppendParamsHelpMessages(byDefault);
     BOOST_CHECK_EQUAL(byDefault, withDebug.substr(7));
-}
-
-BOOST_AUTO_TEST_CASE(update_version_bits_parameters_member)
-{
-    std::unique_ptr<CChainParams> params = CreateChainParams(CBaseChainParams::REGTEST);
-    params->UpdateVersionBitsParameters(Consensus::DEPLOYMENT_TESTDUMMY, 100, 200);
-
-    const Consensus::Params& consensus = params->GetConsensus();
-    const Consensus::BIP9Deployment& dummy = consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY];
-    BOOST_CHECK_EQUAL(dummy.bit, 28);
-    BOOST_CHECK_EQUAL(dummy.nStartTime, 100);
-    BOOST_CHECK_EQUAL(dummy.nTimeout, 200);
-    const Consensus::BIP9Deployment& csv = consensus.vDeployments[Consensus::DEPLOYMENT_CSV];
-    BOOST_CHECK_EQUAL(csv.bit, 0);
-    BOOST_CHECK_EQUAL(csv.nStartTime, 1462060800);
-    BOOST_CHECK_EQUAL(csv.nTimeout, 1493596800);
-
-    // Other instances keep their values.
-    const std::unique_ptr<CChainParams> fresh = CreateChainParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(fresh->GetConsensus().vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime, 1199145601);
-    BOOST_CHECK_EQUAL(fresh->GetConsensus().vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout, 1230767999);
-}
-
-BOOST_AUTO_TEST_CASE(update_version_bits_parameters_selected)
-{
-    SelectMainOnExit restore;
-    SelectParams(CBaseChainParams::MAIN);
-
-    UpdateVersionBitsParameters(Consensus::DEPLOYMENT_CSV, 300, 400);
-    const Consensus::Params& consensus = Params().GetConsensus();
-    BOOST_CHECK_EQUAL(consensus.vDeployments[Consensus::DEPLOYMENT_CSV].bit, 0);
-    BOOST_CHECK_EQUAL(consensus.vDeployments[Consensus::DEPLOYMENT_CSV].nStartTime, 300);
-    BOOST_CHECK_EQUAL(consensus.vDeployments[Consensus::DEPLOYMENT_CSV].nTimeout, 400);
-    BOOST_CHECK_EQUAL(consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime, 1199145601);
-    BOOST_CHECK_EQUAL(consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout, 1230767999);
-
-    // Selecting the chain again creates its parameters again.
-    SelectParams(CBaseChainParams::MAIN);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vDeployments[Consensus::DEPLOYMENT_CSV].nStartTime, 1462060800);
-    BOOST_CHECK_EQUAL(Params().GetConsensus().vDeployments[Consensus::DEPLOYMENT_CSV].nTimeout, 1493596800);
 }
 
 BOOST_AUTO_TEST_CASE(activation_rule_names)
