@@ -1,8 +1,7 @@
 name: Yacoin multi platform build
 
-# Probe of job-level continue-on-error: three macOS arm64 jobs that may or
-# may not get a runner, one Linux job that fails, and a job that prints the
-# needs context and passes.
+# Probe of job-level continue-on-error: six macOS jobs that may or may not
+# get a runner, and a job that prints the needs context and passes.
 on:
   push:
     branches: ['scratch/**']
@@ -16,32 +15,44 @@ jobs:
     timeout-minutes: 5
     steps:
       - run: echo passes
-  fails-allowed:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 5
-    steps:
-      - run: exit 1
-  mac-1:
+  macos-26-a:
     runs-on: macos-26
     continue-on-error: true
     timeout-minutes: 5
     steps:
       - run: uname -sm
-  mac-2:
+  macos-26-b:
     runs-on: macos-26
     continue-on-error: true
     timeout-minutes: 5
     steps:
       - run: uname -sm
-  mac-3:
+  macos-26-c:
     runs-on: macos-26
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - run: uname -sm
+  macos-15-a:
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - run: uname -sm
+  macos-15-b:
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - run: uname -sm
+  macos-latest-a:
+    runs-on: macos-latest
     continue-on-error: true
     timeout-minutes: 5
     steps:
       - run: uname -sm
   needs-results:
-    needs: [passes, fails-allowed, mac-1, mac-2, mac-3]
+    needs: [passes, macos-26-a, macos-26-b, macos-26-c, macos-15-a, macos-15-b, macos-latest-a]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
