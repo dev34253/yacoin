@@ -91,6 +91,7 @@ BASE_SCRIPTS = [
     'feature_defaultport.py',  # 10
     'wallet_encryption.py',  # 9
     'feature_signals.py',  # 9
+    'feature_pre101_blockindex.py',  # 8
     'feature_timelock.py',  # 8
     'feature_addressindex.py',  # 8
     'feature_reindex.py',  # 8
