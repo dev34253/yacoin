@@ -19,30 +19,42 @@
 # Exit status 0 when every needed job passed; 1 when one did not, and when
 # an input is missing, empty or not as described (needs jq).
 #
-# NO_RUNNER_JOB also passes when GitHub acquired no runner for it, with a
-# ::warning:: line and "ok   <job>: <result> (no runner acquired)". GitHub
-# gives such a job the result "abandoned" in the needs context and the
-# conclusion "cancelled" in the jobs API; the script checks a job whose
-# result is abandoned or cancelled. Only for that job and those results does
-# the script read the GitHub API, with gh (GH_TOKEN, and GITHUB_REPOSITORY, GITHUB_RUN_ID and
-# GITHUB_RUN_ATTEMPT as the runner sets them). The jobs of this run attempt
-# must hold exactly one job of that name, cancelled, without a runner and
-# without steps, whose started_at equals its created_at. When its
-# completed_at is not earlier than its started_at, it is the original. When
-# completed_at is earlier, it is a copy carried over from an earlier attempt
-# (a copy keeps its original's completed_at and has no annotations), and the
-# original is the one job of an earlier attempt with the same name and
-# completed_at that is an original as above. The original's check run must
-# have an annotation that starts with NOT_ACQUIRED. Anything else, a missing
-# variable or gh, or a failed API call fails the job as any other result
-# but success.
+# NO_RUNNER_JOB is the one job of the workflow with continue-on-error: true,
+# so a run in which GitHub acquires no runner for it can pass; its result in
+# the needs context is success also when it ran and failed. For that job,
+# when its result is success, cancelled or abandoned, the jobs API decides,
+# read with gh (GH_TOKEN, and GITHUB_REPOSITORY, GITHUB_RUN_ID and
+# GITHUB_RUN_ATTEMPT as the runner sets them); the script reads the GitHub
+# API for no other job and no other result. The jobs of this run attempt
+# must hold exactly one job of that name; while its status is not
+# completed, they are read again after 5, 15 and 30 seconds, 4 reads in
+# all. The job passes, with "ok   <job>: <result> (jobs API: <conclusion>)",
+# when its conclusion is success and its result is success. It also passes
+# when GitHub acquired no runner for it, with a ::warning:: line and
+# "ok   <job>: <result> (jobs API: cancelled, no runner acquired)": GitHub
+# gives such a job the conclusion "cancelled" in the jobs API, and the job
+# is cancelled, without a runner and without steps, and its started_at
+# equals its created_at. When its completed_at is not earlier than its
+# started_at, it is the original. When completed_at is earlier, it is a copy
+# carried over from an earlier attempt (a copy keeps its original's
+# completed_at and has no annotations), and the original is the one job of
+# an earlier attempt with the same name and completed_at that is an original
+# as above. The original's check run must have an annotation that starts
+# with NOT_ACQUIRED. Anything else fails the job, with "FAIL <job>:
+# <result> (jobs API: <conclusion>)" when the API showed one job of that name
+# ("status <status>" when it did not complete), and "FAIL <job>: <result>"
+# when it did not (a missing variable or gh, a failed API call); an
+# ::error:: line before it says why.
 #
 # A GitHub API read that fails with a server error (HTTP 5xx), a timeout or
 # a reset connection is tried again after 5, 15 and 30 seconds, 4 tries in
 # all; any other failure is not. When it still fails, the error names the
 # HTTP status, the timeout or reset connection, or gh's exit status, and the
-# number of tries when it was tried again.
-# ALL_JOBS_PASSED_NO_BACKOFF=1, for the tests, tries again without waiting.
+# number of tries when it was tried again. A read that still fails (a rate
+# limit, HTTP 403 or 429, is not tried again) fails NO_RUNNER_JOB, also in a
+# run in which it passed.
+# ALL_JOBS_PASSED_NO_BACKOFF=1, for the tests, reads and tries again without
+# waiting.
 set -euo pipefail
 
 NO_RUNNER_JOB=unit-tests-macos-arm64
@@ -126,24 +138,49 @@ jobs_of() {
     jobs=$(jq -s '[.[].jobs[]]' <<< "$api_out") || { api_why="not the jobs API's JSON"; return 1; }
 }
 
-# not_acquired <job>: succeeds when GitHub acquired no runner for <job> in
-# this run attempt (see the header); otherwise prints why not and fails.
-not_acquired() {
-    local v jobs facts kind id completed originals a
+# attempt_job <job>: sets job_json to the one job of that name among the
+# jobs of this run attempt and api_seen to its conclusion. While its status
+# is not completed, the jobs are read again after the next of API_DELAYS, 4
+# reads in all. On failure prints why, sets api_seen to "status <status>"
+# when the job did not complete, and fails.
+attempt_job() {
+    local v try=1 status
     for v in GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GH_TOKEN; do
-        [[ -n "${!v:-}" ]] || { echo "::error::$1: cannot check for a runner: $v is empty or unset"; return 1; }
+        [[ -n "${!v:-}" ]] || { echo "::error::$1: cannot read the jobs API: $v is empty or unset"; return 1; }
     done
     [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] ||
-        { echo "::error::$1: cannot check for a runner: GITHUB_RUN_ATTEMPT is '$GITHUB_RUN_ATTEMPT'"; return 1; }
-    command -v gh > /dev/null || { echo "::error::$1: cannot check for a runner: gh is not installed"; return 1; }
-    jobs_of "$GITHUB_RUN_ATTEMPT" || { echo "::error::$1: cannot read the jobs of this run attempt ($api_why)"; return 1; }
+        { echo "::error::$1: cannot read the jobs API: GITHUB_RUN_ATTEMPT is '$GITHUB_RUN_ATTEMPT'"; return 1; }
+    command -v gh > /dev/null || { echo "::error::$1: cannot read the jobs API: gh is not installed"; return 1; }
+    while :; do
+        jobs_of "$GITHUB_RUN_ATTEMPT" || { echo "::error::$1: cannot read the jobs of this run attempt ($api_why)"; return 1; }
+        job_json=$(jq -c --arg n "$1" '[.[] | select(.name == $n)]
+            | if length != 1 then error("\(length) jobs of that name in this run attempt") else .[0] end' <<< "$jobs" 2>&1) ||
+            { echo "::error::$1: ${job_json//$'\n'/ }"; return 1; }
+        status=$(jq -r '.status' <<< "$job_json")
+        if [[ "$status" == completed ]]; then
+            api_seen=$(jq -r '.conclusion' <<< "$job_json")
+            return 0
+        fi
+        (( try <= ${#API_DELAYS[@]} )) || {
+            api_seen="status $status"
+            echo "::error::$1: not completed in the jobs API after $try reads (status $status)"
+            return 1
+        }
+        [[ "${ALL_JOBS_PASSED_NO_BACKOFF:-}" == 1 ]] || sleep "${API_DELAYS[try - 1]}"
+        try=$((try + 1))
+    done
+}
+
+# not_acquired <job>: succeeds when job_json, the job of this run attempt,
+# shows that GitHub acquired no runner for <job> (see the header); otherwise
+# prints why not and fails.
+not_acquired() {
+    local facts kind id completed originals a
     # "original" or "copy", then the job's id and completed_at.
-    facts=$(jq -r --arg n "$1" "$JQ_NO_RUNNER"'
-        [.[] | select(.name == $n)]
-        | if length != 1 then error("\(length) jobs of that name in this run attempt")
-          elif (.[0] | no_runner | not) then error("it ran, was not cancelled, or did not start when it was created")
-          elif (.[0] | original) then .[0] | "original\t\(.id)\t\(.completed_at)"
-          else .[0] | "copy\t\(.id)\t\(.completed_at)" end' <<< "$jobs" 2>&1) ||
+    facts=$(jq -r "$JQ_NO_RUNNER"'
+        if (no_runner | not) then error("it ran, was not cancelled, or did not start when it was created")
+        elif original then "original\t\(.id)\t\(.completed_at)"
+        else "copy\t\(.id)\t\(.completed_at)" end' <<< "$job_json" 2>&1) ||
         { echo "::error::$1: cancelled, but ${facts//$'\n'/ }"; return 1; }
     IFS=$'\t' read -r kind id completed <<< "$facts"
     if [[ "$kind" == copy ]]; then
@@ -165,19 +202,46 @@ not_acquired() {
         { echo "::error::$1: cancelled, but job $id has no annotation '$NOT_ACQUIRED', or they are not the API's JSON"; return 1; }
 }
 
+# api_passed <job> <result>: succeeds when the jobs API shows that <job>
+# succeeded and <result>, its result in needs, is success, or when GitHub
+# acquired no runner for it (no_runner is then true); sets api_seen as
+# attempt_job does. Otherwise prints why not and fails.
+api_passed() {
+    no_runner=false
+    attempt_job "$1" || return 1
+    if [[ "$api_seen" == success && "$2" == success ]]; then return 0; fi
+    if jq -e "$JQ_NO_RUNNER"' no_runner' <<< "$job_json" > /dev/null; then
+        not_acquired "$1" || return 1
+        no_runner=true
+        return 0
+    fi
+    echo "::error::$1: $2 in needs, $api_seen in the jobs API"
+    return 1
+}
+
 total=0
 failed=()
 while IFS=$'\t' read -r job result; do
     total=$((total + 1))
-    if [[ "$result" == success ]]; then
+    if [[ "$job" == "$NO_RUNNER_JOB" && ( "$result" == success || "$result" == cancelled || "$result" == abandoned ) ]]; then
+        api_seen=""
+        if api_passed "$job" "$result"; then
+            if [[ "$no_runner" == true ]]; then
+                echo "::warning::$job: no runner acquired; its tests did not run in this run attempt"
+                echo "ok   $job: $result (jobs API: $api_seen, no runner acquired)"
+            else
+                echo "ok   $job: $result (jobs API: $api_seen)"
+            fi
+        else
+            echo "FAIL $job: $result${api_seen:+ (jobs API: $api_seen)}"
+            failed+=("$job")
+        fi
+    elif [[ "$result" == success ]]; then
         echo "ok   $job: $result"
     elif [[ "$job" == prune-caches && "$result" == skipped && "$MASTER_PUSH" == false ]]; then
         echo "ok   $job: $result (not a push to master)"
     elif [[ "$job" == "$ANALYSIS_JOB" && "$result" == skipped && "$ANALYSIS_PUSH" == false ]]; then
         echo "ok   $job: $result (not a push to master or to a scratch/ branch)"
-    elif [[ "$job" == "$NO_RUNNER_JOB" && ( "$result" == cancelled || "$result" == abandoned ) ]] && not_acquired "$job"; then
-        echo "::warning::$job: no runner acquired; its tests did not run in this run attempt"
-        echo "ok   $job: $result (no runner acquired)"
     else
         echo "FAIL $job: $result"
         failed+=("$job")
