@@ -15,14 +15,6 @@
 
 namespace Consensus {
 
-enum DeploymentPos
-{
-    DEPLOYMENT_TESTDUMMY,
-    DEPLOYMENT_CSV, // Deployment of BIP68, BIP112, and BIP113.
-    // NOTE: Also add new deployments to VersionBitsDeploymentInfo in versionbits.cpp
-    MAX_VERSION_BITS_DEPLOYMENTS
-};
-
 /**
  * The consensus rules that activate at a block height: an index into
  * Params::nActivationHeight.
@@ -39,18 +31,6 @@ enum ActivationRule
 };
 
 /**
- * Struct for each individual consensus rule change using BIP9.
- */
-struct BIP9Deployment {
-    /** Bit position to select the particular bit in nVersion. */
-    int bit;
-    /** Start MedianTime for version bits miner confirmation. Can be a date in the past */
-    int64_t nStartTime;
-    /** Timeout/expiry MedianTime for the deployment attempt. */
-    int64_t nTimeout;
-};
-
-/**
  * Parameters that influence chain consensus.
  */
 struct Params {
@@ -64,14 +44,6 @@ struct Params {
     /** Block height at which each rule of ActivationRule activates */
     int nActivationHeight[MAX_ACTIVATION_RULES];
     int ActivationHeight(ActivationRule rule) const { return nActivationHeight[rule]; }
-    /**
-     * Minimum blocks including miner confirmation of the total of 2016 blocks in a retargeting period,
-     * (nPowTargetTimespan / nPowTargetSpacing) which is also used for BIP9 deployments.
-     * Examples: 1916 for 95%, 1512 for testchains.
-     */
-    uint32_t nRuleChangeActivationThreshold;
-    uint32_t nMinerConfirmationWindow;
-    BIP9Deployment vDeployments[MAX_VERSION_BITS_DEPLOYMENTS];
     /** Proof of work parameters */
     CBigNum powLimit;
     int64_t initialMoneySupply;

@@ -38,7 +38,6 @@
 #include "protocol.h"
 #include "utilmoneystr.h"
 #include "coins.h"
-#include "LibBoolEE.h"
 
 #define SIX_MONTHS 15780000 // Six months worth of seconds
 
@@ -3249,24 +3248,4 @@ bool ContextualCheckUniqueToken(CTokensCache* tokenCache, const CNewToken& uniqu
         return false;
 
     return true;
-}
-
-std::string GetUserErrorString(const ErrorReport& report)
-{
-    switch (report.type) {
-        case ErrorReport::ErrorType::NotSetError: return _("Error not set");
-        case ErrorReport::ErrorType::InvalidQualifierName: return _("Invalid Qualifier Name: ") + report.vecUserData[0];
-        case ErrorReport::ErrorType::EmptyString: return _("Verifier string is empty");
-        case ErrorReport::ErrorType::LengthToLarge: return _("Length is to large. Please use a smaller length");
-        case ErrorReport::ErrorType::InvalidSubExpressionFormula: return _("Invalid expressions in verifier string: ") + report.vecUserData[0];
-        case ErrorReport::ErrorType::InvalidSyntax: return _("Invalid syntax: ") + report.vecUserData[0];
-        case ErrorReport::ErrorType::TokenDoesntExist: return _("Token doesn't exist: ") + report.vecUserData[0];
-        case ErrorReport::ErrorType::FailedToVerifyAgainstAddress: return _("This address doesn't contain the correct tags to pass the verifier string check: ") + report.vecUserData[0];
-        case ErrorReport::ErrorType::EmptySubExpression: return _("The verifier string has two operators without a tag between them");
-        case ErrorReport::ErrorType::UnknownOperator: return _("The symbol: '") + report.vecUserData[0] + _("' is not a valid character in the expression: ") + report.vecUserData[1];
-        case ErrorReport::ErrorType::ParenthesisParity: return _("Every '(' must have a corresponding ')' in the expression: ") + report.vecUserData[0];
-        case ErrorReport::ErrorType::VariableNotFound: return _("Variable is not allow in the expression: '") + report.vecUserData[0] + "'";;
-        default:
-            return _("Error not set");
-    }
 }
