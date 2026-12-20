@@ -11,6 +11,8 @@ import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import time
@@ -28,21 +30,25 @@ PRODUCT_PATHSPEC = ["src", ":(exclude)src/test", ":(exclude)src/wallet/test", ":
 OUTCOMES = ("identical", "different", "incomplete-build", "incomplete-other")
 KINDS = ("full replay",)
 GIT_TIMEOUT = 600
+UNPIN_ATTEMPTS = 60
 
 # What the build-and-replay step gets: the pull request number, the head,
 # the merge base with master (None without one), master, the git mirror,
 # the run's directory, the configuration, the reference folder's verified
-# {path: sha256} and a log function.
-Request = collections.namedtuple("Request", "number head base master git_dir run_dir config reference log")
+# {path: sha256}, a log function, the ref that pins the head in the mirror
+# and a dict that goes into the report as "build".
+Request = collections.namedtuple("Request", "number head base master git_dir run_dir config reference log head_ref "
+                                 "record")
 # What it returns: the outcome (OUTCOMES), the kind of replay (KINDS), the
 # commit whose replayed program the head's program equals (None for a
-# replay of the head) and a text that is printed and kept in the report.
-Result = collections.namedtuple("Result", "outcome kind compared_with detail")
+# replay of the head) and a text that is printed and kept in the report;
+# then the commit built (None only with incomplete-other).
+Result = collections.namedtuple("Result", "outcome kind compared_with detail commit")
 
 
 class Unimplemented:
     def run(self, request):
-        return Result("incomplete-other", None, None, "build and replay are not implemented")
+        return Result("incomplete-other", None, None, "build and replay are not implemented", None)
 
 
 def log(msg):
@@ -60,8 +66,39 @@ def say(text):
             pass
 
 
-def invalid(result):
-    """Why result is not a valid Result, or None."""
+def handle_signals():
+    """SIGTERM and SIGHUP end the command as SystemExit(128 + the signal),
+    so its clean-up runs; a second one during it is ignored."""
+    def handler(signum, frame):
+        for s in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, handler)
+
+
+def remove_tree(path):
+    """Removes the directory tree path, also files in read-only
+    directories and directories it cannot read or enter; a path still
+    denied after one retry raises."""
+    retried = set()
+
+    def retry(func, p, exc):
+        if not isinstance(exc[1], PermissionError) or p in retried:
+            raise exc[1]
+        retried.add(p)
+        os.chmod(os.path.dirname(p), stat.S_IRWXU)
+        if func in (os.unlink, os.rmdir):
+            return func(p)
+        os.chmod(p, stat.S_IRWXU)
+        shutil.rmtree(p, onerror=retry)
+
+    shutil.rmtree(path, onerror=retry)
+
+
+def invalid(result, head):
+    """Why result is not a valid Result for the head, or None."""
     if not isinstance(result, Result):
         return "not a Result"
     if result.outcome not in OUTCOMES:
@@ -73,12 +110,14 @@ def invalid(result):
         return "compared_with is not a commit id"
     if not isinstance(result.detail, str):
         return "detail is not text"
+    if result.commit != head and (result.commit is not None or result.outcome != "incomplete-other"):
+        return "it names another commit than the head"
     return None
 
 
 def status_for(result, head):
     """(state, description) of the replay status for result, or None."""
-    if invalid(result) or result.outcome == "incomplete-other":
+    if invalid(result, head) or result.outcome == "incomplete-other":
         return None
     if result.outcome != "identical":
         return ("failure", "not identical")
@@ -127,12 +166,12 @@ def command_identity():
             "clean": None if status is None else status == "", "sha256": files_digest(here)}
 
 
-def git(git_dir, *args, ok=(0,)):
+def git(git_dir, *args, ok=(0,), input=None):
     """git on the mirror, without the user's or the system's configuration."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=git_dir, GIT_TERMINAL_PROMPT="0")
     p = subprocess.run(["git", "--git-dir", git_dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + list(args),
-                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                       env=env, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
                        timeout=GIT_TIMEOUT)
     if p.returncode not in ok:
         raise Refused("git %s: exit status %d: %s" % (args[0], p.returncode, (p.stderr.strip().splitlines() or [""])[-1]))
@@ -144,6 +183,7 @@ class Run:
         self.number, self.backend, self.config, self.sleep = number, backend, config, sleep
         self.client = github.Client(config.api_url, config.token, sleep=sleep, timeout=timeout)
         self.git_dir = os.path.join(config.state_dir, "git")
+        self.run_dir, self.pins = None, None
         self.rep = {"format": 1, "number": number, "start_time": utc_now(), "end_time": None, "step": "start",
                     "config": {k: v for k, v in config._asdict().items() if k != "token"},
                     "outcome": None, "reason": None, "status": None, "exit_status": None}
@@ -187,7 +227,9 @@ class Run:
         reference = prconfig.check_reference(c.reference_dir, c.reference_sums_sha256)
         rep["reference"] = {"files": len(reference)}
         self.step("build and replay")
-        result = self.build_and_replay(Request(n, head, base, master, self.git_dir, self.run_dir, c, reference, log))
+        rep["build"] = {}
+        result = self.build_and_replay(Request(n, head, base, master, self.git_dir, self.run_dir, c, reference, log,
+                                               self.head_ref, rep["build"]))
         self.step("re-check")
         rep["recheck"] = self.client.pull(n)
         if rep["recheck"]["head"] != head:
@@ -227,6 +269,10 @@ class Run:
             rep["git"] = {"remote": c.git_remote, "master": master, "head": fetched, "merge_base": None}
             if fetched != head:
                 raise Refused("the head moved: GitHub names %s, the fetched pull request %s" % (head, fetched))
+            self.head_ref = "refs/replay/%s/head" % os.path.basename(self.run_dir)
+            self.pins = {self.head_ref: head, self.head_ref[:-4] + "master": master}
+            git(self.git_dir, "update-ref", "--stdin",
+                input="".join("create %s %s\n" % p for p in sorted(self.pins.items())))
             p = git(self.git_dir, "merge-base", master, head, ok=(0, 1))
             base = rep["git"]["merge_base"] = p.stdout.strip() if p.returncode == 0 else None
             rep["product_tree"] = None if base is None else [f for f in git(
@@ -237,11 +283,15 @@ class Run:
     def build_and_replay(self, request):
         try:
             result = self.backend.run(request)
+        except Refused:
+            raise
         except Exception as e:
-            result = Result("incomplete-other", None, None, "the build-and-replay step ended with %s" % type(e).__name__)
-        why = invalid(result)
+            result = Result("incomplete-other", None, None, "the build-and-replay step ended with %s" % type(e).__name__,
+                            None)
+        why = invalid(result, request.head)
         if why:
-            result = Result("incomplete-other", None, None, "the build-and-replay step's result is not valid: " + why)
+            result = Result("incomplete-other", None, None, "the build-and-replay step's result is not valid: " + why,
+                            None)
         self.rep["result"] = dict(result._asdict())
         self.rep["outcome"] = result.outcome
         say(result.outcome + (": " + result.detail if result.detail else ""))
@@ -286,6 +336,38 @@ class Run:
         say("status: %s, %s" % (state, description))
         return code
 
+    def clean_up(self):
+        """Removes the run's source tree and the pins."""
+        src = self.run_dir and os.path.join(self.run_dir, "src")
+        try:
+            if src and os.path.lexists(src):
+                remove_tree(src)
+        except OSError as e:
+            log("cannot remove %s: %s" % (src, e.strerror))
+        if not self.pins:
+            return
+        self.rep["pins"] = "not removed"
+        try:
+            with open(os.path.join(self.config.state_dir, "slots", "git.lock"), "a") as lock:
+                for attempt in range(UNPIN_ATTEMPTS):
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        self.sleep(1)
+                else:
+                    raise Refused("slots/git.lock is held")
+                pinned = git(self.git_dir, "for-each-ref", "--format=%(refname) %(objectname)",
+                             os.path.dirname(self.head_ref) + "/").stdout.split("\n")
+                git(self.git_dir, "update-ref", "--stdin", input="".join(
+                    "delete %s %s\n" % p for p in sorted(self.pins.items()) if "%s %s" % p in pinned))
+                if not git(self.git_dir, "for-each-ref", os.path.dirname(self.head_ref) + "/").stdout:
+                    self.rep["pins"] = "removed"
+        except (Refused, OSError, subprocess.SubprocessError) as e:
+            log("removing the pins: %s" % type(e).__name__)
+        if self.rep["pins"] != "removed":
+            log("the pins under %s/ are not removed" % os.path.dirname(self.head_ref))
+
 
 def main(number, backend, config, *, sleep=time.sleep, timeout=github.TIMEOUT):
     """Runs the pull request number with backend as the build-and-replay
@@ -309,9 +391,17 @@ def main(number, backend, config, *, sleep=time.sleep, timeout=github.TIMEOUT):
             [f.filename, f.lineno, f.name] for f in traceback.extract_tb(e.__traceback__)]})
         log("error at %s: %s" % (run.rep["step"], type(e).__name__))
         code = 4
+    except SystemExit as e:
+        code = e.code
+        run.rep.update(outcome="interrupted", reason="signal %d" % (code - 128))
+        log("interrupted at %s: signal %d" % (run.rep["step"], code - 128))
+        raise
     finally:
+        for s in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
         if code is None:
             run.rep["outcome"] = "interrupted"
+        run.clean_up()
         run.rep.update(end_time=utc_now(), exit_status=code)
         try:
             run.save()
