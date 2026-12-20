@@ -46,11 +46,6 @@ Request = collections.namedtuple("Request", "number head base master git_dir run
 Result = collections.namedtuple("Result", "outcome kind compared_with detail commit")
 
 
-class Unimplemented:
-    def run(self, request):
-        return Result("incomplete-other", None, None, "build and replay are not implemented", None)
-
-
 def log(msg):
     print("replay-pr: %s" % msg, file=sys.stderr, flush=True)
 
@@ -166,12 +161,18 @@ def command_identity():
             "clean": None if status is None else status == "", "sha256": files_digest(here)}
 
 
+def git_env(home):
+    """The environment of git without the user's or the system's
+    configuration."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=home, GIT_TERMINAL_PROMPT="0")
+    return env
+
+
 def git(git_dir, *args, ok=(0,), input=None):
     """git on the mirror, without the user's or the system's configuration."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=git_dir, GIT_TERMINAL_PROMPT="0")
     p = subprocess.run(["git", "--git-dir", git_dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + list(args),
-                       env=env, input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                       env=git_env(git_dir), input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
                        timeout=GIT_TIMEOUT)
     if p.returncode not in ok:
         raise Refused("git %s: exit status %d: %s" % (args[0], p.returncode, (p.stderr.strip().splitlines() or [""])[-1]))
