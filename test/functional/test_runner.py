@@ -89,6 +89,7 @@ BASE_SCRIPTS = [
     'tool_replay.py',  # 12
     'feature_config_args.py',  # 11
     'feature_defaultport.py',  # 10
+    'tool_replay_pr.py',  # 10
     'wallet_encryption.py',  # 9
     'feature_signals.py',  # 9
     'feature_timelock.py',  # 8
@@ -225,6 +226,7 @@ NON_SCRIPTS = [
     # These are python files that live in the functional tests directory, but are not test scripts.
     "combine_logs.py",
     "create_cache.py",
+    "replay_pr_driver.py",
     "test_runner.py",
 ]
 

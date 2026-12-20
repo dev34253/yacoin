@@ -1,21 +1,33 @@
-"""Tests of the configuration and the run slots of the pull request replay
-command (contrib/replay/replaylib/prconfig.py), with a test token.
+"""Tests of the modules of contrib/replay/replay-pr.py: the configuration
+and the run slots (replaylib/prconfig.py), the GitHub client and the
+checks of its answers (replaylib/github.py), and the status rule
+(replaylib/pr.py).
+
+The answers are synthetic: made-up commit ids, run ids and a test token.
 
 Run: python3 -I -m unittest discover -s contrib/devtools/test
 """
 
+import http.client
+import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
+import urllib.error
 
 import replay_testutil  # noqa: F401  (puts contrib/replay on the path)
-from replaylib import prconfig
+from replaylib import github, pr, prconfig
 
 TOKEN = "test-token-5f3a9c"
+HEAD = "a1" * 20
+OTHER = "b2" * 20
+REPO = "dev34253/yacoin"
 
 class TempDirTest(unittest.TestCase):
     def setUp(self):
@@ -216,6 +228,269 @@ class SlotTest(TempDirTest):
         children[0].stdout.close()
         children[1].stdin.close()
         children[1].stdout.close()
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, body, status=200):
+        super().__init__(json.dumps(body).encode() if not isinstance(body, bytes) else body)
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+class FakeOpener:
+    """Answers each open() with the next item: an exception to raise, an
+    HTTP status (an HTTPError for 3xx-5xx) or a body."""
+
+    def __init__(self, *items):
+        self.items = list(items)
+        self.requests = []
+
+    def open(self, req, timeout=None):
+        self.requests.append((req, timeout))
+        item = self.items.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        if isinstance(item, int):
+            raise urllib.error.HTTPError(req.full_url, item, "status %d" % item, {}, io.BytesIO(b"{}"))
+        return FakeResponse(item)
+
+
+class ClientTest(unittest.TestCase):
+    def client(self, *items):
+        self.sleeps = []
+        self.opener = FakeOpener(*items)
+        return github.Client("http://127.0.0.1:1", TOKEN, opener=self.opener, sleep=self.sleeps.append, timeout=7)
+
+    def unavailable(self, client, attempts):
+        with self.assertRaises(github.Unavailable) as cm:
+            client.request("GET", "/x")
+        self.assertNotIn(TOKEN, str(cm.exception))
+        self.assertEqual(len(self.opener.requests), attempts)
+        return str(cm.exception)
+
+    def test_success_and_headers(self):
+        c = self.client({"a": 1})
+        self.assertEqual(c.request("GET", "/repos/x"), {"a": 1})
+        req, timeout = self.opener.requests[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:1/repos/x")
+        self.assertEqual(req.get_header("Authorization"), "Bearer " + TOKEN)
+        self.assertEqual(timeout, 7)
+        self.assertEqual(self.sleeps, [])
+
+    def test_post(self):
+        c = self.client({"id": 5})
+        self.assertEqual(c.request("POST", "/s", {"state": "success"}), {"id": 5})
+        req = self.opener.requests[0][0]
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(json.loads(req.data.decode()), {"state": "success"})
+
+    def test_retried(self):
+        for err in (502, 500, 503, socket.timeout("timed out"), urllib.error.URLError(ConnectionRefusedError(111, "x")),
+                    ConnectionResetError(104, "reset"), http.client.IncompleteRead(b"x"), http.client.RemoteDisconnected("x")):
+            c = self.client(err, err, {"ok": True})
+            self.assertEqual(c.request("GET", "/x"), {"ok": True}, err)
+            self.assertEqual(len(self.opener.requests), 3)
+            self.assertEqual(self.sleeps, list(github.WAITS))
+        self.assertEqual(github.ATTEMPTS, 3)
+        self.assertEqual(github.WAITS, (5, 15))
+
+    def test_bound(self):
+        c = self.client(502, 502, 502, {"never": 1})
+        self.assertIn("502", self.unavailable(c, 3))
+        self.assertEqual(self.sleeps, [5, 15])
+        c = self.client(socket.timeout("t"), socket.timeout("t"), socket.timeout("t"))
+        self.unavailable(c, 3)
+
+    def test_not_retried(self):
+        for status in (404, 403, 429, 401, 301, 302, 304):
+            c = self.client(status, {"never": 1})
+            with self.assertRaises(prconfig.Refused) as cm:
+                c.request("GET", "/x")
+            self.assertNotIsInstance(cm.exception, github.Unavailable)
+            self.assertIn(str(status), str(cm.exception))
+            self.assertEqual(len(self.opener.requests), 1)
+            self.assertEqual(self.sleeps, [])
+        c = self.client(b"not json", {"never": 1})
+        with self.assertRaises(prconfig.Refused):
+            c.request("GET", "/x")
+        self.assertEqual(len(self.opener.requests), 1)
+
+    def test_other_exception_not_retried(self):
+        c = github.Client("http://127.0.0.1:1", TOKEN, opener=FakeOpener(ValueError("Invalid header value " + TOKEN)),
+                          sleep=lambda s: None)
+        with self.assertRaises(ValueError):
+            c.request("GET", "/x")
+        self.assertEqual(len(c.opener.requests), 1)
+
+    def test_real_opener(self):
+        proxy = "http://127.0.0.1:9"
+        with unittest.mock.patch.dict(os.environ, {"http_proxy": proxy, "https_proxy": proxy, "HTTP_PROXY": proxy,
+                                                   "HTTPS_PROXY": proxy}):
+            opener = github.make_opener()
+        names = [type(h).__name__ for h in opener.handlers]
+        self.assertNotIn("HTTPRedirectHandler", names)
+        proxies = [h for h in opener.handlers if type(h).__name__ == "ProxyHandler"]
+        self.assertEqual([h.proxies for h in proxies if h.proxies], [])
+
+
+def pull_answer(**kw):
+    answer = {"state": "open", "merged": False,
+              "base": {"ref": "master", "sha": OTHER, "repo": {"full_name": REPO}},
+              "head": {"ref": "branch", "sha": HEAD, "repo": {"full_name": REPO}}}
+    for path, value in kw.items():
+        obj = answer
+        keys = path.split("__")
+        for k in keys[:-1]:
+            obj = obj[k]
+        obj[keys[-1]] = value
+    return answer
+
+
+def run_entry(run_id=1, status="completed", conclusion="success", app="github-actions"):
+    return {"id": run_id, "status": status, "conclusion": conclusion, "completed_at": "2026-01-01T00:00:00Z",
+            "head_sha": HEAD, "app": {"slug": app}, "details_url": "https://example.invalid/run"}
+
+
+class AnswerTest(unittest.TestCase):
+    def test_pull(self):
+        p = github.check_pull(pull_answer(), 7)
+        self.assertEqual(p["head"], HEAD)
+        self.assertEqual(p["base_sha"], OTHER)
+        for kw, want in (({"state": "closed"}, "closed"), ({"base__ref": "dev"}, "dev"),
+                         ({"base__repo__full_name": "other/yacoin"}, "other/yacoin"),
+                         ({"head__repo__full_name": "fork/yacoin"}, "fork/yacoin"),
+                         ({"head__repo": None}, "head.repo"), ({"head__sha": HEAD.upper()}, "head.sha"),
+                         ({"head__sha": HEAD[:39]}, "head.sha"), ({"state": 5}, "state"), ({"base": []}, "base")):
+            with self.assertRaises(prconfig.Refused, msg=kw) as cm:
+                github.check_pull(pull_answer(**kw), 7)
+            self.assertIn(want, str(cm.exception))
+        with self.assertRaises(prconfig.Refused):
+            github.check_pull([], 7)
+
+    def test_check_runs(self):
+        def answer(*runs, total=None):
+            return {"total_count": len(runs) if total is None else total, "check_runs": list(runs)}
+
+        self.assertEqual([r["id"] for r in github.check_runs(answer(run_entry()))], [1])
+        self.assertEqual([r["id"] for r in github.check_runs(answer(run_entry(1), run_entry(2, app="other",
+                                                                                   conclusion="failure")))], [1])
+        for bad, want in ((answer(), "no all-jobs-passed"), (answer(run_entry(app="other")), "no all-jobs-passed"),
+                          (answer(run_entry(conclusion="failure")), "failure"),
+                          (answer(run_entry(status="in_progress", conclusion=None)), "in_progress"),
+                          (answer(run_entry(1), run_entry(2, conclusion="failure")), "failure"),
+                          (answer(run_entry(), total=2), "total_count"), ({"check_runs": []}, "total_count"),
+                          (answer(run_entry(conclusion=7)), "conclusion")):
+            with self.assertRaises(prconfig.Refused, msg=want) as cm:
+                github.check_runs(bad)
+            self.assertIn(want, str(cm.exception))
+
+    def test_latest_replay(self):
+        def answer(*statuses, total=None):
+            return {"state": "pending", "sha": HEAD, "total_count": len(statuses) if total is None else total,
+                    "statuses": list(statuses)}
+
+        def status(state, sid=10, context="replay"):
+            return {"context": context, "state": state, "id": sid, "description": "d",
+                    "created_at": "2026-01-01T00:00:00Z"}
+
+        self.assertIsNone(github.latest_replay(answer()))
+        self.assertIsNone(github.latest_replay(answer(status("failure", context="other"))))
+        self.assertEqual(github.latest_replay(answer(status("success", 11))), {"state": "success", "id": 11,
+                                                                               "description": "d"})
+        with self.assertRaises(prconfig.Refused):
+            github.latest_replay(answer(status("success"), total=2))
+        with self.assertRaises(prconfig.Refused):
+            github.latest_replay({"statuses": []})
+        for state in ("failure", "error"):
+            self.assertTrue(github.blocks(github.latest_replay(answer(status(state)))))
+        for state in ("success", "pending"):
+            self.assertFalse(github.blocks(github.latest_replay(answer(status(state)))))
+        self.assertFalse(github.blocks(None))
+
+    def test_newer_failure(self):
+        def status(state, sid, context="replay"):
+            return {"context": context, "state": state, "id": sid}
+
+        self.assertFalse(github.newer_failure([status("success", 30), status("failure", 10)], 10))
+        self.assertTrue(github.newer_failure([status("success", 30), status("failure", 20)], 10))
+        self.assertTrue(github.newer_failure([status("error", 20)], None))
+        self.assertFalse(github.newer_failure([status("failure", 20, "other")], None))
+        self.assertFalse(github.newer_failure([status("pending", 20)], 10))
+        with self.assertRaises(prconfig.Refused):
+            github.newer_failure({"x": 1}, None)
+
+
+class StatusRuleTest(unittest.TestCase):
+    def test_table(self):
+        R = pr.Result
+        self.assertEqual(pr.status_for(R("identical", "full replay", None, ""), HEAD),
+                         ("success", "full replay of %s: identical" % HEAD[:8]))
+        self.assertEqual(pr.status_for(R("identical", "full replay", OTHER, ""), HEAD),
+                         ("success", "full replay replaced by a program comparison with %s: identical" % OTHER[:8]))
+        for outcome in ("different", "incomplete-build"):
+            self.assertEqual(pr.status_for(R(outcome, "full replay", None, "x"), HEAD), ("failure", "not identical"))
+        self.assertIsNone(pr.status_for(R("incomplete-other", "full replay", None, "x"), HEAD))
+        self.assertIsNone(pr.status_for(R("incomplete-other", None, None, "x"), HEAD))
+        self.assertEqual(pr.OUTCOMES, ("identical", "different", "incomplete-build", "incomplete-other"))
+        self.assertEqual(pr.KINDS, ("full replay",))
+        for outcome in pr.OUTCOMES:
+            for compared in (None, OTHER):
+                st = pr.status_for(R(outcome, "full replay", compared, ""), HEAD)
+                if st:
+                    self.assertLessEqual(len(st[1]), 140)
+
+    def test_invalid(self):
+        R = pr.Result
+        self.assertIsNone(pr.invalid(R("identical", "full replay", None, "")))
+        for bad in (R("same", "full replay", None, ""), R("identical", "snapshot replay", None, ""),
+                    R("identical", None, None, ""), R("identical", "full replay", OTHER[:8], ""),
+                    R("identical", "full replay", OTHER.upper(), ""), R("different", "full replay", None, 5),
+                    "identical"):
+            self.assertTrue(pr.invalid(bad), bad)
+            if isinstance(bad, pr.Result):
+                self.assertIsNone(pr.status_for(bad, HEAD))
+
+    def test_unimplemented(self):
+        r = pr.Unimplemented().run(None)
+        self.assertEqual(r.outcome, "incomplete-other")
+        self.assertIn("not implemented", r.detail)
+        self.assertIsNone(pr.status_for(r, HEAD))
+
+
+class ArgsTest(unittest.TestCase):
+    def test_number(self):
+        self.assertEqual(pr.parse_args(["187"]), 187)
+        self.assertEqual(pr.parse_args(["9999999"]), 9999999)
+        for bad in ([], ["0"], ["-1"], ["+5"], ["07"], ["1e3"], ["10000000"], ["1", "2"], ["--x", "1"], ["abc"]):
+            with self.assertRaises(SystemExit, msg=bad) as cm:
+                with open(os.devnull, "w") as devnull:
+                    old, sys.stderr = sys.stderr, devnull
+                    try:
+                        pr.parse_args(bad)
+                    finally:
+                        sys.stderr = old
+            self.assertEqual(cm.exception.code, 2)
+
+
+class IdentityTest(TempDirTest):
+    def test_digest(self):
+        self.write("cmd/a.py", b"one")
+        self.write("cmd/lib/b.py", b"two")
+        self.write("cmd/lib/__pycache__/b.pyc", b"cache")
+        d1 = pr.files_digest(self.path("cmd"))
+        self.write("cmd/lib/__pycache__/b.pyc", b"other cache")
+        self.assertEqual(pr.files_digest(self.path("cmd")), d1)
+        os.rename(self.path("cmd", "lib", "b.py"), self.path("cmd", "lib", "c.py"))
+        d2 = pr.files_digest(self.path("cmd"))
+        self.assertNotEqual(d2, d1)
+        self.write("cmd/lib/c.py", b"twO")
+        self.assertNotEqual(pr.files_digest(self.path("cmd")), d2)
+        self.assertEqual(len(d1), 64)
 
 
 if __name__ == "__main__":
