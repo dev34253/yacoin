@@ -55,8 +55,10 @@ const CBaseChainParams& BaseParams();
 void SelectBaseParams(const std::string& chain);
 
 /**
- * Looks for -regtest, -testnet and returns the appropriate BIP70 chain name.
- * @return CBaseChainParams::MAX_NETWORK_TYPES if an invalid combination is given. CBaseChainParams::MAIN by default.
+ * Looks for -regtest and -testnet and returns the appropriate BIP70 chain name:
+ * CBaseChainParams::REGTEST when -regtest is on, CBaseChainParams::TESTNET when
+ * -testnet is on, CBaseChainParams::MAIN when neither is on.
+ * @throws std::runtime_error if both -regtest and -testnet are on.
  */
 std::string ChainNameFromCommandLine();
 

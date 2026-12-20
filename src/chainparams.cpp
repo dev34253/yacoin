@@ -54,12 +54,6 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
     return CreateGenesisBlock(pszTimestamp, nTime, nNonce, nBits, nVersion);
 }
 
-void CChainParams::UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout)
-{
-    consensus.vDeployments[d].nStartTime = nStartTime;
-    consensus.vDeployments[d].nTimeout = nTimeout;
-}
-
 void CChainParams::UpdateActivationHeight(Consensus::ActivationRule rule, int nHeight)
 {
     consensus.nActivationHeight[rule] = nHeight;
@@ -98,11 +92,6 @@ public:
         consensus.nPowTargetSpacing = 1 * 60; // 1 minutes
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.fPowNoRetargeting = false;
-        consensus.nRuleChangeActivationThreshold = 19950; // 95% of 21000
-        consensus.nMinerConfirmationWindow = 6; // similar to COINBASE_MATURITY_AFTER_HARDFORK
-        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
-        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = 1199145601; // January 1, 2008
-        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = 1230767999; // December 31, 2008
 
         consensus.nStakeMaxAge = 60 * 60 * 24 * 90; // 90 days as full weight
         consensus.nStakeMinAge = 60 * 60 * 24 * 30; // minimum age for coin age
@@ -115,11 +104,6 @@ public:
         consensus.nTokenFeeLockAmount = 10 * COIN; // 10 YAC
         consensus.nTokenFeeLockDuration = 10; // 10 blocks
 #endif
-
-        // Deployment of BIP68, BIP112, and BIP113.
-        consensus.vDeployments[Consensus::DEPLOYMENT_CSV].bit = 0;
-        consensus.vDeployments[Consensus::DEPLOYMENT_CSV].nStartTime = 1462060800; // May 1st, 2016
-        consensus.vDeployments[Consensus::DEPLOYMENT_CSV].nTimeout = 1493596800; // May 1st, 2017
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -303,11 +287,6 @@ public:
         consensus.nPowTargetSpacing = 1 * 60; // 1 minutes
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.fPowNoRetargeting = true;
-        consensus.nRuleChangeActivationThreshold = 2;
-        consensus.nMinerConfirmationWindow = 6; // similar to COINBASE_MATURITY_AFTER_HARDFORK
-        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
-        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = 1199145601; // January 1, 2008
-        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = 1230767999; // December 31, 2008
 
         consensus.nStakeMaxAge = 60 * 60 * 24 * 90; // 90 days as full weight
         consensus.nStakeMinAge = 60 * 60 * 24 * 30; // minimum age for coin age
@@ -315,11 +294,6 @@ public:
 
         consensus.nTokenFeeLockAmount = 10 * COIN; // 10 YAC
         consensus.nTokenFeeLockDuration = 10; // 10 blocks
-
-        // Deployment of BIP68, BIP112, and BIP113.
-        consensus.vDeployments[Consensus::DEPLOYMENT_CSV].bit = 0;
-        consensus.vDeployments[Consensus::DEPLOYMENT_CSV].nStartTime = 1462060800; // May 1st, 2016
-        consensus.vDeployments[Consensus::DEPLOYMENT_CSV].nTimeout = 1493596800; // May 1st, 2017
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -401,11 +375,6 @@ void SelectParams(const std::string& network)
 {
     SelectBaseParams(network);
     globalChainParams = CreateChainParams(network);
-}
-
-void UpdateVersionBitsParameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout)
-{
-    globalChainParams->UpdateVersionBitsParameters(d, nStartTime, nTimeout);
 }
 
 void UpdateActivationHeight(Consensus::ActivationRule rule, int nHeight)
