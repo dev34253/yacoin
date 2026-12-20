@@ -11,7 +11,8 @@ CONFIG is a configuration file of replay-pr.py; its api_url must be an
 http:// loopback address, otherwise the driver exits with status 2 before
 it sends anything. STUB_JSON holds the result the stub returns (outcome,
 kind, compared_with, detail, and commit, the request's head when it is
-not given), or {"raise": true} for a stub that raises; with "sleep": N
+not given), {"backend": "build"} for the build backend of replay-pr.py in
+place of the stub, or {"raise": true} for a stub that raises; with "sleep": N
 and "marker": PATH the stub creates PATH and then sleeps N seconds; with
 "error_after": true the status rule raises after the stub returned; with
 "move_pin": true it moves the head's pin to master; with "hold_lock":
@@ -34,7 +35,7 @@ import time
 SRC = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 sys.path.insert(0, os.path.join(SRC, "contrib", "replay"))
 
-from replaylib import pr, prconfig  # noqa: E402
+from replaylib import build, pr, prconfig  # noqa: E402
 
 
 class Stub:
@@ -97,7 +98,8 @@ def main(argv):
         result = json.load(f)
     sleeps = []
     pr.handle_signals()
-    code = pr.main(pr.parse_args([number]), Stub(result, calls), config, sleep=sleeps.append, timeout=1)
+    backend = build.Backend() if result.get("backend") == "build" else Stub(result, calls)
+    code = pr.main(pr.parse_args([number]), backend, config, sleep=sleeps.append, timeout=1)
     with open(calls + ".sleeps", "w") as f:
         json.dump(sleeps, f)
     return code

@@ -358,8 +358,8 @@ contrib/replay/replay-pr.py NUMBER
 ```
 
 Takes the pull request `NUMBER` of `dev34253/yacoin`, derives everything else from its configuration, the GitHub API and
-git, and sets the commit status `replay` of the pull request's head by the rule below. Its build-and-replay step reports
-"not implemented" and sets no status. It needs `git` besides the requirements above.
+git, and sets the commit status `replay` of the pull request's head by the rule below. It needs `git` and Docker or
+Podman besides the requirements above.
 
 The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.config/yacoin-replay/config.json` when
 `XDG_CONFIG_HOME` is not an absolute path), a JSON object with these keys:
@@ -399,9 +399,9 @@ refuses the run before anything is sent. Otherwise the command writes its report
 5. checks the reference folder and refuses when `SHA256SUMS` has another SHA-256, a line is malformed, lists a path
    twice or a path that is absolute or leaves the folder, a listed file is missing or differs, a regular file is not
    listed, or the folder holds anything other than regular files and directories;
-6. runs the build-and-replay step: its result is `identical`, `different`, `incomplete-build` (incomplete because
-   of the build) or `incomplete-other`, with a text that is printed and kept in the report, and the commit it built;
-   a result for another commit than the head is `incomplete-other`;
+6. runs the build-and-replay step (below): its result is `identical`, `different`, `incomplete-build` or
+   `incomplete-other`, with a text that is printed and kept in the report, and the commit it built; a result for
+   another commit than the head is `incomplete-other`;
 7. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
    fails now or the head moved;
 8. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
@@ -419,6 +419,37 @@ program's SHA-256), `commit` (40 lowercase hex digits), `kind`, `result` and `re
 reference folder starts with an empty list. An entry with the kind `full replay` and the result `identical` is a
 candidate; the other entries are not used and their files are not read.
 
+The **build-and-replay step** builds the head's `yacoind` and compares it with the candidates:
+
+1. clones the pinned head from `STATE/git` into `RUN/src` without tags (`RUN` is the run's directory);
+2. builds the image `yacoin-replay-build:debian.13-<the first 12 hex digits of the Dockerfile's SHA-256>` from the
+   head's `ci/containers/Dockerfile.debian.13` with the context `ci/containers`, with the network;
+3. runs each of these steps in a container of that image (`run --rm --pull never --cpus 4 --security-opt
+   no-new-privileges`, `RUN/src` mounted at
+   `/src`, `HOME=/tmp`, under `nice -n 19`), all but the depends download with `--network none`: the first lines of
+   `gcc --version`, `g++ --version` and `ld --version`; `make -C depends HOST=x86_64-pc-linux-gnu NO_QT=1
+   download-one`; `make -C depends HOST=x86_64-pc-linux-gnu NO_QT=1`; `./autogen.sh`;
+   `CONFIG_SITE=/src/depends/x86_64-pc-linux-gnu/share/config.site ./configure --prefix=/ --disable-tests
+   CFLAGS="-pipe -O2" CXXFLAGS="-pipe -O2"`; `make -j4`. With `docker` the container runs as the command's user and
+   group (`--user`), with `podman` as the command's user through `--userns keep-id`;
+4. copies `src/yacoind` to `RUN/yacoind` and `config.log` to `RUN/build/config.log` when each is a regular file inside
+   `RUN/src`, and removes `RUN/src` (also when a step fails);
+5. finds in the program, from the file itself, the 20 bytes of the GNU build ID (the section `.note.gnu.build-id`),
+   the one version string `v<n>.<n>.<n>.<n>-<12 hex digits>`, whose digits must be the head's and not be followed by
+   `-dirty`, and the one date string `YYYY-MM-DD HH:MM:SS +ZZZZ`; otherwise the program is no build of the head;
+6. compares it with each candidate's program in list order: two programs of the same size with these regions at the
+   same offsets are equal when every byte other than the build ID, the 12 digits and the date's digits (not its
+   separators or sign) is equal. The first equal candidate gives `identical`, compared with its commit; with none
+   a full replay is needed, which this command does not run: `incomplete-other`. A candidate's file that
+   no longer has its SHA-256 refuses the run.
+
+The build-and-replay step returns only `identical` or `incomplete-other`: every failure of the build or the container
+runtime (the checkout, the image, any step, the container command, no image ID, no `yacoind`, a program that is no
+build of the head, an exception) is `incomplete-other` and sets no status; `different` and `incomplete-build` are left
+for replay results.
+`RUN/` keeps `report.json`, `yacoind` and `build/` (a log per step, `image-id` and `config.log`). The images stay in
+the runtime's store and are removed by hand.
+
 Each GitHub API request is tried up to three times (waits of 5 and 15 seconds, a timeout of 30 seconds) on a 5xx answer, a
 timeout or a connection error; any other answer is not retried. No redirect is followed and no proxy is taken from
 the environment. The token goes only into the requests' `Authorization` header.
@@ -426,15 +457,20 @@ the environment. The token goes only into the requests' `Authorization` header.
 Exit status: 0 identical and `success` set; 1 another result; 2 refused; 3 the status not set, unknown, or a failure
 set on the head during the run; 4 an error (the report has the exception's class and frames, no status is set).
 Ctrl-C ends the command as Python does. SIGTERM and SIGHUP end it with exit status 143 and 129 after the same clean-up
-(the run's source tree and the pins removed, the report written with the outcome `interrupted`); a SIGTERM or SIGHUP
-during the clean-up is ignored, and the command ends with its outcome and exit status.
+(the running container removed, the run's source tree and the pins removed, the report written with the outcome
+`interrupted`); a SIGTERM or SIGHUP during the clean-up is ignored, and the command ends with its outcome and exit
+status.
 
 The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the start and at the end: the
 command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
 configuration without the token; the times; the step reached; the slot and the free space; the pull request, check
 runs and `replay` status read; the fetched `master` and head, the merge base and the product-tree files; the number
-of candidates in the list of replayed programs; the number of reference files; the build-and-replay result; the re-check; the status set; whether the pins were removed; the
-outcome (a result, `refused`, `error` or `interrupted`), the reason and the exit status. Pins left by a killed run are
+of candidates in the list of replayed programs; the number of reference files; the build (runtime and command,
+image tag, ID and the Dockerfile's SHA-256, the tool versions, each step's command, exit status, seconds and log,
+the program's path, size, SHA-256, version and date strings and region offsets, the comparisons with their verdicts
+and differing bytes, whether the source tree was removed); the build-and-replay result; the re-check; the status
+set; whether the pins were removed; the outcome (a result, `refused`, `error` or `interrupted`), the reason and the
+exit status. Pins left by a killed run are
 deleted by hand (`git --git-dir STATE/git update-ref -d <ref>`). The `runs/` directories are removed by hand.
 
 ## Block files

@@ -9,6 +9,7 @@ The answers are synthetic: made-up commit ids, run ids and a test token.
 Run: python3 -I -m unittest discover -s contrib/devtools/test
 """
 
+import collections
 import hashlib
 import http.client
 import io
@@ -25,7 +26,7 @@ import unittest.mock
 import urllib.error
 
 import replay_testutil  # noqa: F401  (puts contrib/replay on the path)
-from replaylib import github, pr, prconfig
+from replaylib import build, github, pr, prconfig
 
 TOKEN = "test-token-5f3a9c"
 HEAD = "a1" * 20
@@ -594,12 +595,40 @@ class StatusRuleTest(unittest.TestCase):
         with self.assertRaises(prconfig.Refused):
             run.build_and_replay(request)
 
-    def test_unimplemented(self):
-        r = pr.Unimplemented().run(None)
-        self.assertEqual(r.outcome, "incomplete-other")
-        self.assertIsNone(r.commit)
-        self.assertIn("not implemented", r.detail)
-        self.assertIsNone(pr.status_for(r, HEAD))
+
+
+class ContainerArgvTest(unittest.TestCase):
+    def test_table(self):
+        config = collections.namedtuple("C", "container_runtime container_command")
+        gid = os.getuid() + 4242
+        uid = "%d:%d" % (os.getuid(), gid)
+        src, image = "/s/runs/r1/src", "sha256:" + "ab" * 32
+        steps = {name: (network, env, command) for name, network, env, command in build.STEPS}
+        self.assertEqual(list(steps), ["versions", "depends-download", "depends", "autogen", "configure", "make"])
+        site = "CONFIG_SITE=/src/depends/x86_64-pc-linux-gnu/share/config.site"
+        depends = ["make", "-C", "depends", "HOST=x86_64-pc-linux-gnu", "NO_QT=1"]
+        for runtime, command, user in (("docker", ["/usr/bin/docker"], ["--user", uid]),
+                                       ("podman", ["/usr/bin/podman", "--log-level", "error"], ["--userns", "keep-id"])):
+            c = config(runtime, command)
+            for name, network, env, cmd in (
+                    ("versions", ["--network", "none"], [],
+                     ["sh", "-c", "gcc --version | head -n 1; g++ --version | head -n 1; ld --version | head -n 1"]),
+                    ("depends-download", [], [], depends + ["download-one"]),
+                    ("depends", ["--network", "none"], [], depends),
+                    ("autogen", ["--network", "none"], [], ["./autogen.sh"]),
+                    ("configure", ["--network", "none"], ["-e", site],
+                     ["./configure", "--prefix=/", "--disable-tests", "CFLAGS=-pipe -O2", "CXXFLAGS=-pipe -O2"]),
+                    ("make", ["--network", "none"], [], ["make", "-j4"])):
+                with unittest.mock.patch("os.getgid", return_value=gid):
+                    argv = build.run_argv(c, "n-" + name, image, src, *steps[name])
+                self.assertEqual(argv, command + ["run", "--rm", "--pull", "never", "--name", "n-" + name] + network
+                                 + ["--cpus", "4", "--security-opt", "no-new-privileges"] + user + ["-e", "HOME=/tmp"]
+                                 + env
+                                 + ["-v", src + ":/src", "-w", "/src", "--entrypoint", "nice", image, "-n", "19"] + cmd)
+            self.assertEqual(build.image_argv(c, src, "t:1", "/s/runs/r1/build/image-id"),
+                             command + ["build", "--iidfile", "/s/runs/r1/build/image-id", "-f",
+                                        src + "/ci/containers/Dockerfile.debian.13", "-t", "t:1", src + "/ci/containers"])
+            self.assertEqual(build.rm_argv(c, "n-make"), command + ["rm", "-f", "n-make"])
 
 
 class SignalTest(unittest.TestCase):
