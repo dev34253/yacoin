@@ -1,6 +1,7 @@
-"""Tests of the modules of contrib/replay/replay-pr.py: the configuration
-and the run slots (replaylib/prconfig.py), the GitHub client and the
-checks of its answers (replaylib/github.py), and the status rule
+"""Tests of the modules of contrib/replay/replay-pr.py: the configuration,
+the SHA256SUMS check of the reference folder, the run slots
+(replaylib/prconfig.py), the GitHub client and the checks of its answers
+(replaylib/github.py), and the status rule and the product-tree pathspec
 (replaylib/pr.py).
 
 The answers are synthetic: made-up commit ids, run ids and a test token.
@@ -8,10 +9,12 @@ The answers are synthetic: made-up commit ids, run ids and a test token.
 Run: python3 -I -m unittest discover -s contrib/devtools/test
 """
 
+import hashlib
 import http.client
 import io
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -28,6 +31,14 @@ TOKEN = "test-token-5f3a9c"
 HEAD = "a1" * 20
 OTHER = "b2" * 20
 REPO = "dev34253/yacoin"
+
+# The product-tree command, copied literally.
+PRODUCT_TREE_COMMAND = r"""
+git diff --stat <replayed> <head> -- src ':(exclude)src/test' ':(exclude)src/wallet/test' ':(exclude)src/bench' \
+    ':(exclude)src/qt/test' ':(exclude)src/Makefile.test.include' \
+    configure.ac Makefile.am autogen.sh share/genbuild.sh build-aux depends ':(exclude,glob)depends/*.md'
+"""
+
 
 class TempDirTest(unittest.TestCase):
     def setUp(self):
@@ -183,6 +194,72 @@ class ConfigTest(TempDirTest):
         self.assertEqual(prconfig.default_path({"XDG_CONFIG_HOME": "rel", "HOME": "/home/u"}),
                          "/home/u/.config/yacoin-replay/config.json")
         self.assertEqual(prconfig.default_path({"HOME": "/home/u"}), "/home/u/.config/yacoin-replay/config.json")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class SumsTest(TempDirTest):
+    def test_parse(self):
+        a, b = "ab" * 32, "cd" * 32
+        self.assertEqual(prconfig.parse_sums(("%s  a.dat\n%s *sub/b.dat\n" % (a, b)).encode()),
+                         {"a.dat": a, "sub/b.dat": b})
+        self.assertEqual(prconfig.parse_sums(b""), {})
+        self.assertEqual(prconfig.parse_sums(("%s  a b.dat" % a).encode()), {"a b.dat": a})
+        for bad in ("%s a.dat\n" % a, "%s  \n" % a, "%s\ta.dat\n" % a, "%s  a.dat\n" % a.upper(),
+                    "%s  a.dat\n" % a[:63], "\\%s  a\\nb\n" % a, "%s  a.dat\n%s  a.dat\n" % (a, b),
+                    "%s  /etc/passwd\n" % a, "%s  ../x\n" % a, "%s  sub/../a.dat\n" % a, "%s  ./a.dat\n" % a,
+                    "%s  sub//a.dat\n" % a, "%s  sub/\n" % a, "\n", "%s  a.dat\n\n" % a, "# comment\n"):
+            with self.assertRaises(prconfig.Refused, msg=bad):
+                prconfig.parse_sums(bad.encode())
+        with self.assertRaises(prconfig.Refused):
+            prconfig.parse_sums(b"\xff" * 70)
+
+    def reference(self):
+        ref = self.path("ref")
+        files = {"a.dat": b"alpha", "sub/b.dat": b"beta"}
+        for rel, data in files.items():
+            self.write(os.path.join("ref", rel), data, 0o644)
+        sums = "".join("%s  %s\n" % (sha(data), rel) for rel, data in sorted(files.items())).encode()
+        self.write(os.path.join("ref", "SHA256SUMS"), sums, 0o644)
+        return ref, sha(sums)
+
+    def test_reference(self):
+        ref, sums_sha = self.reference()
+        self.assertEqual(prconfig.check_reference(ref, sums_sha), {"a.dat": sha(b"alpha"), "sub/b.dat": sha(b"beta")})
+
+        def refused(want):
+            with self.assertRaises(prconfig.Refused) as cm:
+                prconfig.check_reference(ref, sums_sha)
+            self.assertIn(want, str(cm.exception))
+
+        with self.assertRaises(prconfig.Refused) as cm:
+            prconfig.check_reference(ref, "0" * 64)
+        self.assertIn(sums_sha, str(cm.exception))
+        self.write("ref/a.dat", b"alphA", 0o644)
+        refused("a.dat")
+        self.write("ref/a.dat", b"alpha", 0o644)
+        self.write("ref/sub/extra.dat", b"x", 0o644)
+        refused("sub/extra.dat")
+        os.remove(self.path("ref", "sub", "extra.dat"))
+        os.symlink("a.dat", self.path("ref", "link.dat"))
+        refused("link.dat")
+        os.remove(self.path("ref", "link.dat"))
+        os.remove(self.path("ref", "sub", "b.dat"))
+        refused("sub/b.dat")
+        os.rmdir(self.path("ref", "sub"))
+        os.remove(self.path("ref", "SHA256SUMS"))
+        refused("SHA256SUMS")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory without read permission")
+    def test_unreadable_directory(self):
+        ref, sums_sha = self.reference()
+        os.chmod(self.path("ref", "sub"), 0)
+        self.addCleanup(os.chmod, self.path("ref", "sub"), 0o755)
+        with self.assertRaises(prconfig.Refused) as cm:
+            prconfig.check_reference(ref, sums_sha)
+        self.assertIn("reference: cannot read sub", str(cm.exception))
 
 
 LOCK_CHILD = """
@@ -460,6 +537,14 @@ class StatusRuleTest(unittest.TestCase):
         self.assertEqual(r.outcome, "incomplete-other")
         self.assertIn("not implemented", r.detail)
         self.assertIsNone(pr.status_for(r, HEAD))
+
+
+class PathspecTest(unittest.TestCase):
+    def test_literal(self):
+        words = shlex.split(PRODUCT_TREE_COMMAND.replace("\\\n", " "))
+        self.assertEqual(words[:5], ["git", "diff", "--stat", "<replayed>", "<head>"])
+        self.assertEqual(words[5], "--")
+        self.assertEqual(pr.PRODUCT_PATHSPEC, words[6:])
 
 
 class ArgsTest(unittest.TestCase):

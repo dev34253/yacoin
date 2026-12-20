@@ -1,9 +1,11 @@
 """The run of replay-pr.py for one pull request: the guards, the inputs
-from GitHub, the build-and-replay step behind an interface, the re-check,
+from GitHub and from a git mirror in the state folder, the product-tree
+difference, the build-and-replay step behind an interface, the re-check,
 the status rule and the run's report."""
 
 import argparse
 import collections
+import fcntl
 import hashlib
 import json
 import os
@@ -19,12 +21,19 @@ from .prconfig import Refused
 from .report import utc_now
 from .runner import file_sha256
 
+PRODUCT_PATHSPEC = ["src", ":(exclude)src/test", ":(exclude)src/wallet/test", ":(exclude)src/bench",
+                    ":(exclude)src/qt/test", ":(exclude)src/Makefile.test.include",
+                    "configure.ac", "Makefile.am", "autogen.sh", "share/genbuild.sh", "build-aux", "depends",
+                    ":(exclude,glob)depends/*.md"]
 OUTCOMES = ("identical", "different", "incomplete-build", "incomplete-other")
 KINDS = ("full replay",)
+GIT_TIMEOUT = 600
 
 # What the build-and-replay step gets: the pull request number, the head,
-# the run's directory, the configuration and a log function.
-Request = collections.namedtuple("Request", "number head run_dir config log")
+# the merge base with master (None without one), master, the git mirror,
+# the run's directory, the configuration, the reference folder's verified
+# {path: sha256} and a log function.
+Request = collections.namedtuple("Request", "number head base master git_dir run_dir config reference log")
 # What it returns: the outcome (OUTCOMES), the kind of replay (KINDS), the
 # commit whose replayed program the head's program equals (None for a
 # replay of the head) and a text that is printed and kept in the report.
@@ -118,10 +127,23 @@ def command_identity():
             "clean": None if status is None else status == "", "sha256": files_digest(here)}
 
 
+def git(git_dir, *args, ok=(0,)):
+    """git on the mirror, without the user's or the system's configuration."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "XDG_CONFIG_HOME"}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=git_dir, GIT_TERMINAL_PROMPT="0")
+    p = subprocess.run(["git", "--git-dir", git_dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + list(args),
+                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                       timeout=GIT_TIMEOUT)
+    if p.returncode not in ok:
+        raise Refused("git %s: exit status %d: %s" % (args[0], p.returncode, (p.stderr.strip().splitlines() or [""])[-1]))
+    return p
+
+
 class Run:
     def __init__(self, number, backend, config, sleep, timeout):
         self.number, self.backend, self.config, self.sleep = number, backend, config, sleep
         self.client = github.Client(config.api_url, config.token, sleep=sleep, timeout=timeout)
+        self.git_dir = os.path.join(config.state_dir, "git")
         self.rep = {"format": 1, "number": number, "start_time": utc_now(), "end_time": None, "step": "start",
                     "config": {k: v for k, v in config._asdict().items() if k != "token"},
                     "outcome": None, "reason": None, "status": None, "exit_status": None}
@@ -159,8 +181,13 @@ class Run:
         head = rep["pull"]["head"]
         rep["check_runs"] = self.client.check_runs(head)
         before = rep["replay_status"] = self.check_replay_status(head)
+        self.step("git")
+        master, base = self.git_inputs(head)
+        self.step("reference")
+        reference = prconfig.check_reference(c.reference_dir, c.reference_sums_sha256)
+        rep["reference"] = {"files": len(reference)}
         self.step("build and replay")
-        result = self.build_and_replay(Request(n, head, self.run_dir, c, log))
+        result = self.build_and_replay(Request(n, head, base, master, self.git_dir, self.run_dir, c, reference, log))
         self.step("re-check")
         rep["recheck"] = self.client.pull(n)
         if rep["recheck"]["head"] != head:
@@ -175,6 +202,37 @@ class Run:
             raise Refused("the replay status of %s is %s; a failure on a head is cleared only by hand"
                           % (head, latest["state"]))
         return latest
+
+    def git_inputs(self, head):
+        """(master, merge base) after fetching master and the pull request's
+        head into the mirror; the product-tree files go into the report."""
+        c, n, rep = self.config, self.number, self.rep
+        with open(os.path.join(c.state_dir, "slots", "git.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if not os.path.isdir(self.git_dir):
+                git(self.git_dir, "init", "-q", "--bare", self.git_dir)
+            for attempt in range(github.ATTEMPTS):
+                if attempt:
+                    self.sleep(github.WAITS[attempt - 1])
+                try:
+                    git(self.git_dir, "fetch", "-q", "--no-tags", c.git_remote,
+                        "+refs/heads/master:refs/remotes/origin/master", "+refs/pull/%d/head:refs/pull/%d/head" % (n, n))
+                    break
+                except (Refused, subprocess.TimeoutExpired) as e:
+                    why = e
+            else:
+                raise Refused("no fetch after %d attempts: %s" % (github.ATTEMPTS, why))
+            master, fetched = (git(self.git_dir, "rev-parse", "--verify", ref + "^{commit}").stdout.strip()
+                               for ref in ("refs/remotes/origin/master", "refs/pull/%d/head" % n))
+            rep["git"] = {"remote": c.git_remote, "master": master, "head": fetched, "merge_base": None}
+            if fetched != head:
+                raise Refused("the head moved: GitHub names %s, the fetched pull request %s" % (head, fetched))
+            p = git(self.git_dir, "merge-base", master, head, ok=(0, 1))
+            base = rep["git"]["merge_base"] = p.stdout.strip() if p.returncode == 0 else None
+            rep["product_tree"] = None if base is None else [f for f in git(
+                self.git_dir, "diff", "-z", "--name-only", "%s...%s" % (master, head), "--", *PRODUCT_PATHSPEC
+            ).stdout.split("\0") if f]
+        return master, base
 
     def build_and_replay(self, request):
         try:

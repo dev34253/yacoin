@@ -6,22 +6,26 @@
 
 A local HTTP server answers as the GitHub API does and records every
 request; a second one records what reaches it as a redirect target or a
-proxy. The runs go through replay_pr_driver.py,
+proxy. A local bare repository is the git remote, with the pull request
+heads under refs/pull/<n>/head. The runs go through replay_pr_driver.py,
 which puts a stub in place of the build-and-replay step, and a few through
 replay-pr.py itself.
 
 An identical result sets the status success with the kind and the commit,
 a different or build-incomplete result sets failure "not identical", any
 other result sets nothing, also when the step raises. Each refusal
-(configuration, run slots, free space, the pull request, CI, an earlier
-replay failure, a moved head, redirects, server errors beyond the
-retries) sets nothing and, where it comes before the build-and-replay
-step, does not call the stub. The report holds the derived inputs, and
-the token is in no output and no file of the state folder.
+(configuration, run slots, free space, the reference folder, the pull
+request, CI, an earlier replay failure, a moved head, redirects, server
+errors and fetch failures beyond the retries) sets nothing and, where it
+comes before the build-and-replay step, does not call the stub. The
+report holds the derived inputs and the product-tree files, and the token
+is in no output and no file of the state folder.
 """
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -123,6 +127,10 @@ def replay_status(state, status_id, description="d"):
             "created_at": "2026-01-01T00:00:00Z"}
 
 
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 class Run:
     def __init__(self, code, out, err, requests, calls, report, sleeps):
         self.code, self.out, self.err, self.requests, self.calls, self.report = code, out, err, requests, calls, report
@@ -149,16 +157,19 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.api = FakeServer()
         self.other = FakeServer()
         try:
-            self.make_commits()
+            self.make_remote()
+            self.make_reference()
             self.n = 0
             self.test_results()
             self.test_ci()
             self.test_pull_request()
             self.test_head_moved_and_earlier_failure()
             self.test_guards()
+            self.test_reference()
             self.test_configuration()
             self.test_server_errors()
             self.test_status_post()
+            self.test_product_tree()
             self.test_redirect_and_proxy()
             self.test_entry_point()
         finally:
@@ -167,13 +178,58 @@ class ToolReplayPrTest(BitcoinTestFramework):
 
     # Fixtures
 
-    def make_commits(self):
-        self.base, self.head, self.moved, self.tests_head, self.master = (c * 40 for c in "abcde")
+    def git(self, *args, cwd=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                   GIT_COMMITTER_NAME="test", GIT_COMMITTER_EMAIL="test@example.invalid",
+                   GIT_AUTHOR_DATE="2026-01-01T00:00:00Z", GIT_COMMITTER_DATE="2026-01-01T00:00:00Z")
+        return subprocess.run(["git"] + list(args), cwd=cwd, env=env, check=True, stdout=subprocess.PIPE,
+                              universal_newlines=True).stdout.strip()
+
+    def commit(self, work, files, message):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(work, rel)), exist_ok=True)
+            with open(os.path.join(work, rel), "w") as f:
+                f.write(text)
+        self.git("add", "-A", cwd=work)
+        self.git("commit", "-q", "-m", message, cwd=work)
+        return self.git("rev-parse", "HEAD", cwd=work)
+
+    def make_remote(self):
+        work = os.path.join(self.tmp, "work")
+        self.git("init", "-q", "-b", "master", work)
+        self.base = self.commit(work, {"src/main.cpp": "int main() {}\n", "src/test/main_tests.cpp": "// tests\n",
+                                       "depends/README.md": "depends\n", "depends/packages/zlib.mk": "zlib\n",
+                                       "doc/notes.md": "notes\n"}, "base")
+        self.git("checkout", "-q", "-b", "product", cwd=work)
+        self.head = self.commit(work, {"src/main.cpp": "int main() { return 0; }\n",
+                                       "src/test/main_tests.cpp": "// more tests\n", "depends/README.md": "more\n",
+                                       "doc/notes.md": "more notes\n"}, "product change")
+        self.moved = self.commit(work, {"src/main.cpp": "int main() { return 1; }\n"}, "moved head")
+        self.git("checkout", "-q", "-b", "tests", self.base, cwd=work)
+        self.tests_head = self.commit(work, {"src/test/main_tests.cpp": "// other tests\n"}, "tests only")
+        self.git("checkout", "-q", "master", cwd=work)
+        self.master = self.commit(work, {"src/init.cpp": "// init\n"}, "master moves on")
+        self.remote = os.path.join(self.tmp, "remote.git")
+        self.git("clone", "-q", "--bare", work, self.remote)
+        self.git("--git-dir", self.remote, "update-ref", "refs/pull/7/head", self.head)
+        self.git("--git-dir", self.remote, "update-ref", "refs/pull/8/head", self.tests_head)
+
+    def make_reference(self):
+        self.reference = os.path.join(self.tmp, "reference")
+        files = {"chain/blk00000.dat": b"block file", "digest/report.json": b"{}\n", "known-differences.txt": b""}
+        for rel, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.reference, rel)), exist_ok=True)
+            with open(os.path.join(self.reference, rel), "wb") as f:
+                f.write(data)
+        self.sums = "".join("%s  %s\n" % (sha256(data), rel) for rel, data in sorted(files.items())).encode()
+        with open(os.path.join(self.reference, "SHA256SUMS"), "wb") as f:
+            f.write(self.sums)
 
     def new_case(self, name, number=7, head=None, **config):
         """A fresh case directory (configuration, token, state folder, a
-        reference folder) and the API answers of a pull request that passes
-        every check."""
+        copy of the reference folder) and the API answers of a pull request
+        that passes every check."""
         self.n += 1
         self.log.info("Case %d: %s" % (self.n, name))
         case = os.path.join(self.tmp, "case%02d" % self.n)
@@ -181,11 +237,11 @@ class ToolReplayPrTest(BitcoinTestFramework):
         os.makedirs(os.path.join(case, "state"), mode=0o700)
         os.makedirs(os.path.join(case, "xdg", "yacoin-replay"))
         os.chmod(os.path.join(case, "xdg", "yacoin-replay"), 0o700)
-        os.makedirs(os.path.join(case, "reference"))
+        shutil.copytree(self.reference, os.path.join(case, "reference"))
         self.write(os.path.join(case, "token"), TOKEN + "\n", 0o600)
-        self.config = {"reference_dir": os.path.join(case, "reference"), "reference_sums_sha256": "0" * 64,
+        self.config = {"reference_dir": os.path.join(case, "reference"), "reference_sums_sha256": sha256(self.sums),
                        "state_dir": os.path.join(case, "state"), "free_space_floor_gb": 1,
-                       "token_file": os.path.join(case, "token"), "api_url": self.api.url}
+                       "token_file": os.path.join(case, "token"), "api_url": self.api.url, "git_remote": self.remote}
         self.config.update(config)
         self.write_config()
         self.stub = {"outcome": "identical", "kind": "full replay", "detail": ""}
@@ -308,6 +364,10 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(rep["pull"]["base_sha"], self.base)
         assert_equal(rep["check_runs"], [{"id": 101, "status": "completed", "conclusion": "success",
                                           "completed_at": "2026-01-01T00:00:00Z"}])
+        assert_equal(rep["git"], {"remote": self.remote, "master": self.master, "head": self.head,
+                                  "merge_base": self.base})
+        assert_equal(rep["product_tree"], ["src/main.cpp"])
+        assert_equal(rep["reference"], {"files": 3})
         assert_equal(rep["result"], {"outcome": "identical", "kind": "full replay", "compared_with": None,
                                      "detail": ""})
         assert_equal(rep["status"], {"state": "success", "description": "full replay of %s: identical" % self.head[:8],
@@ -323,7 +383,12 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_greater_than(rep["free_space"]["bytes"], rep["free_space"]["floor_bytes"])
         assert_equal(rep["free_space"]["floor_bytes"], 10 ** 9)
         assert_equal(r.calls["head"], self.head)
+        assert_equal(r.calls["base"], self.base)
+        assert_equal(r.calls["master"], self.master)
         assert_equal(r.calls["number"], 7)
+        assert_equal(sorted(r.calls["reference"]), ["chain/blk00000.dat", "digest/report.json",
+                                                    "known-differences.txt"])
+        assert_equal(r.calls["git_dir"], os.path.join(self.case, "state", "git"))
         assert r.calls["run_dir"].startswith(os.path.join(self.case, "state", "runs") + os.sep)
         assert "identical" in r.out
 
@@ -423,6 +488,14 @@ class ToolReplayPrTest(BitcoinTestFramework):
         r = self.run(2)
         self.refused(r, "closed", stub_called=True)
 
+        self.new_case("head moved before the fetch")
+        self.api.answer("GET", "pulls/7", pull_answer(self.moved, self.base))
+        self.pr_head = self.moved
+        self.api.answer("GET", "commits/%s/check-runs" % self.moved, check_runs(check_run()))
+        self.api.answer("GET", "commits/%s/status" % self.moved, combined())
+        r = self.run(2)
+        self.refused(r, "head moved")
+
         for state in ("failure", "error"):
             self.new_case("replay already %s on the head" % state)
             self.api.answer("GET", "commits/%s/status" % self.head, combined(replay_status(state, 50)))
@@ -488,6 +561,31 @@ class ToolReplayPrTest(BitcoinTestFramework):
         one.stdin.close()
         one.wait()
         one.stdout.close()
+
+    def test_reference(self):
+        def check(name, change, reason):
+            self.new_case(name)
+            change(os.path.join(self.case, "reference"))
+            r = self.run(2)
+            self.refused(r, reason)
+            assert_equal(r.report["step"], "reference")
+            return r
+
+        def edit(rel, data):
+            def change(ref):
+                with open(os.path.join(ref, rel), "wb") as f:
+                    f.write(data)
+            return change
+
+        check("a listed file changed", edit("chain/blk00000.dat", b"block filE"), "chain/blk00000.dat")
+        check("an unlisted file added", edit("chain/blk00001.dat", b"x"), "chain/blk00001.dat")
+        check("a listed file missing", lambda ref: os.remove(os.path.join(ref, "digest", "report.json")),
+              "digest/report.json")
+        changed = self.sums.replace(b"known-differences.txt", b"chain/blk00000.dat", 1)
+        check("SHA256SUMS changed", edit("SHA256SUMS", changed), sha256(changed))
+        lines = self.sums.splitlines(True)
+        reordered = b"".join(reversed(lines))
+        check("SHA256SUMS lines reordered", edit("SHA256SUMS", reordered), sha256(reordered))
 
     def test_configuration(self):
         def check(name, reason, change=None, text=None, mode=0o600, entry=True):
@@ -591,6 +689,37 @@ class ToolReplayPrTest(BitcoinTestFramework):
         r = self.run(3)
         assert_equal(len(r.posts()), 3)
         assert_equal(r.report["status"]["result"], "not set")
+
+    def test_product_tree(self):
+        self.new_case("git fetch fails: retried, then refused", git_remote=os.path.join(self.tmp, "missing.git"))
+        r = self.run(2)
+        self.refused(r, "no fetch after 3 attempts")
+        assert_equal(r.sleeps, [5, 15])
+        assert_equal(r.report["step"], "git")
+
+        self.new_case("product tree: tests only", number=8)
+        r = self.run(0)
+        assert_equal(r.report["product_tree"], [])
+        assert_equal(r.report["git"]["merge_base"], self.base)
+
+        self.new_case("no merge base")
+        work = os.path.join(self.tmp, "work")
+        self.git("checkout", "-q", "--orphan", "unrelated", cwd=work)
+        unrelated = self.commit(work, {"src/other.cpp": "// other\n"}, "unrelated")
+        self.git("checkout", "-q", "-f", "master", cwd=work)
+        self.git("--git-dir", self.remote, "fetch", "-q", work, "unrelated:unrelated")
+        self.git("--git-dir", self.remote, "update-ref", "refs/pull/9/head", unrelated)
+        self.number = 9
+        self.pr_head = unrelated
+        self.api.answer("GET", "pulls/9", pull_answer(unrelated, self.base))
+        self.api.answer("GET", "commits/%s/check-runs" % unrelated, check_runs(check_run()))
+        self.api.answer("GET", "commits/%s/status" % unrelated, combined())
+        self.api.answer("POST", "statuses/%s" % unrelated, (201, {"id": 900}))
+        self.api.answer("GET", "commits/%s/statuses" % unrelated, [])
+        r = self.run(0)
+        assert_equal(r.report["git"]["merge_base"], None)
+        assert_equal(r.report["product_tree"], None)
+        assert_equal(r.calls["base"], None)
 
     def test_redirect_and_proxy(self):
         self.new_case("a redirect is not followed")

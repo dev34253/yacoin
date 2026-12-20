@@ -33,7 +33,9 @@ class Stub:
 
     def run(self, request):
         with open(self.calls, "w") as f:
-            json.dump({"number": request.number, "head": request.head, "run_dir": request.run_dir}, f)
+            json.dump({"number": request.number, "head": request.head, "base": request.base,
+                       "master": request.master, "git_dir": request.git_dir, "run_dir": request.run_dir,
+                       "reference": request.reference}, f)
         if self.result.get("raise"):
             raise RuntimeError("stub")
         return pr.Result(self.result.get("outcome"), self.result.get("kind"), self.result.get("compared_with"),

@@ -1,19 +1,24 @@
-"""The configuration of the pull request replay command and its run
-slots."""
+"""The configuration of replay-pr.py and its checks of the machine: the run
+slots and the reference folder against its SHA256SUMS."""
 
 import collections
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
 import re
+import stat
 import urllib.parse
+
+from .runner import file_sha256
 
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_GIT_REMOTE = "https://github.com/dev34253/yacoin.git"
 SLOTS = 2
 REQUIRED = ("reference_dir", "reference_sums_sha256", "state_dir", "free_space_floor_gb", "token_file")
 OPTIONAL = {"api_url": DEFAULT_API_URL, "git_remote": DEFAULT_GIT_REMOTE}
+SUMS_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
 
 
 class ConfigError(Exception):
@@ -111,6 +116,56 @@ def load(path):
     if not re.fullmatch(rb"[\x21-\x7e]{1,255}", token):
         fail("token_file must hold one token of 1 to 255 visible ASCII characters")
     return Config(path=path, token=token.decode(), **out)
+
+
+def parse_sums(data):
+    """{path: sha256} of the lines of a SHA256SUMS file; raises Refused."""
+    try:
+        lines = data.decode().split("\n")
+    except UnicodeDecodeError:
+        raise Refused("SHA256SUMS is not UTF-8")
+    out = {}
+    for n, line in enumerate(lines[:-1] if lines[-1] == "" else lines, 1):
+        m = SUMS_LINE.fullmatch(line)
+        if not m:
+            raise Refused("SHA256SUMS line %d is malformed" % n)
+        path = m.group(2)
+        if os.path.isabs(path) or os.path.normpath(path) != path or ".." in path.split("/") or path in out:
+            raise Refused("SHA256SUMS line %d: %s is not a plain relative path listed once" % (n, path))
+        out[path] = m.group(1)
+    return out
+
+
+def check_reference(reference_dir, sums_sha256):
+    """The verified {path: sha256} of the reference folder; raises Refused."""
+    try:
+        with open(os.path.join(reference_dir, "SHA256SUMS"), "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise Refused("reference: cannot read SHA256SUMS: %s" % e.strerror)
+    got = hashlib.sha256(data).hexdigest()
+    if got != sums_sha256:
+        raise Refused("reference: SHA256SUMS has SHA-256 %s, not the configured %s" % (got, sums_sha256))
+    listed = parse_sums(data)
+
+    def unreadable(e):
+        raise Refused("reference: cannot read %s: %s" % (os.path.relpath(e.filename, reference_dir), e.strerror))
+
+    for root, dirs, files in os.walk(reference_dir, onerror=unreadable):
+        for name in dirs + files:
+            rel = os.path.relpath(os.path.join(root, name), reference_dir)
+            mode = os.lstat(os.path.join(root, name)).st_mode
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise Refused("reference: %s is not a regular file or directory" % rel)
+            if stat.S_ISREG(mode) and rel != "SHA256SUMS" and rel not in listed:
+                raise Refused("reference: %s is not listed in SHA256SUMS" % rel)
+    for rel, digest in sorted(listed.items()):
+        full = os.path.join(reference_dir, rel)
+        if not os.path.lexists(full) or not stat.S_ISREG(os.lstat(full).st_mode):
+            raise Refused("reference: %s is missing" % rel)
+        if file_sha256(full) != digest:
+            raise Refused("reference: %s does not match SHA256SUMS" % rel)
+    return listed
 
 
 def take_slot(state_dir):
