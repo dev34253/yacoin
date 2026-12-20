@@ -393,20 +393,31 @@ refuses the run before anything is sent. Otherwise the command writes its report
    the run ends, after any outcome, deletes the pins that still name their commits and reports any it could not remove;
    writes into the report the product-tree files the head changes against its merge base with `master` (the diff of
    [Replay of a pull request](#replay-of-a-pull-request)), none without a merge base;
-4. checks the reference folder and refuses when `SHA256SUMS` has another SHA-256, a line is malformed, lists a path
+4. reads the list of replayed programs (below) and refuses when it is malformed, when the list, its directories or a
+   candidate's program file are writable by group or others or not a regular file or directory, or when a candidate's
+   program file is missing or has another SHA-256;
+5. checks the reference folder and refuses when `SHA256SUMS` has another SHA-256, a line is malformed, lists a path
    twice or a path that is absolute or leaves the folder, a listed file is missing or differs, a regular file is not
    listed, or the folder holds anything other than regular files and directories;
-5. runs the build-and-replay step: its result is `identical`, `different`, `incomplete-build` (incomplete because
+6. runs the build-and-replay step: its result is `identical`, `different`, `incomplete-build` (incomplete because
    of the build) or `incomplete-other`, with a text that is printed and kept in the report, and the commit it built;
    a result for another commit than the head is `incomplete-other`;
-6. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
+7. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
    fails now or the head moved;
-7. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
+8. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
    replaced by a program comparison with <short sha>: identical` when the head's program equals that commit's
    replayed program; `different` and `incomplete-build`: `failure`, `not identical`; anything else: no status. After
    a POST that failed, it reads the combined status once: the status is confirmed, not set or unknown. After
    `success` it reads the head's statuses once: a `replay` failure or error newer than the one of step 2 means a
    failure was set on the head during the run.
+
+The **list of replayed programs** for the reference folder whose `SHA256SUMS` has the SHA-256 `S` is
+`STATE/programs/S/list.jsonl`, one JSON object per line with exactly the keys `sha256` (64 lowercase hex digits, the
+program's SHA-256), `commit` (40 lowercase hex digits), `kind`, `result` and `report` (strings), for example
+`{"sha256": "<64 hex digits>", "commit": "<40 hex digits>", "kind": "full replay", "result": "identical", "report":
+"<path of its report>"}`. Each program file is `STATE/programs/S/<sha256>`. A missing list is an empty one, so a new
+reference folder starts with an empty list. An entry with the kind `full replay` and the result `identical` is a
+candidate; the other entries are not used and their files are not read.
 
 Each GitHub API request is tried up to three times (waits of 5 and 15 seconds, a timeout of 30 seconds) on a 5xx answer, a
 timeout or a connection error; any other answer is not retried. No redirect is followed and no proxy is taken from
@@ -422,7 +433,7 @@ The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the
 command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
 configuration without the token; the times; the step reached; the slot and the free space; the pull request, check
 runs and `replay` status read; the fetched `master` and head, the merge base and the product-tree files; the number
-of reference files; the build-and-replay result; the re-check; the status set; whether the pins were removed; the
+of candidates in the list of replayed programs; the number of reference files; the build-and-replay result; the re-check; the status set; whether the pins were removed; the
 outcome (a result, `refused`, `error` or `interrupted`), the reason and the exit status. Pins left by a killed run are
 deleted by hand (`git --git-dir STATE/git update-ref -d <ref>`). The `runs/` directories are removed by hand.
 
