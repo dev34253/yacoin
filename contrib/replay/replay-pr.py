@@ -24,6 +24,7 @@ from replaylib import pr, prconfig  # noqa: E402
 
 def main(argv):
     number = pr.parse_args(argv)
+    pr.handle_signals()
     try:
         config = prconfig.load(prconfig.default_path())
     except prconfig.ConfigError as e:

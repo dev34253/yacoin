@@ -368,9 +368,11 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 |---|---|
 | `reference_dir` | absolute path of the reference folder, with its `SHA256SUMS` |
 | `reference_sums_sha256` | the SHA-256 of `SHA256SUMS`, 64 lowercase hex digits |
-| `state_dir` | absolute path of the command's state folder, not writable by group or others |
+| `state_dir` | absolute path of the command's state folder, not writable by group or others, without `:` or `,` |
 | `free_space_floor_gb` | integer from 1 to 1000000: the free space the state folder's file system needs, in GB of 10^9 bytes |
 | `token_file` | absolute path of a file without permissions for group or others, holding a GitHub token of 1 to 255 visible ASCII characters and an optional final newline |
+| `container_runtime` | `docker` (a rootful Docker daemon) or `podman` (rootless Podman) |
+| `container_command` | the runtime's command: a list of non-empty strings whose first is the absolute path of an executable file, for example `["/usr/bin/podman"]` |
 | `api_url` | optional: `https://api.github.com` (default), or `http://` with a loopback IP address and optionally a port |
 | `git_remote` | optional: an `https://` URL without user, query or fragment, or an absolute path (default `https://github.com/dev34253/yacoin.git`) |
 
@@ -386,13 +388,17 @@ refuses the run before anything is sent. Otherwise the command writes its report
 3. fetches `master` and `refs/pull/NUMBER/head` into the bare repository `STATE/git` (git without the user's and the
    system's configuration; one run at a time, under `STATE/slots/git.lock`; a fetch is tried up to three times, with
    waits of 5 and 15 seconds) and refuses when the fetched head is not
-   the head the pull request names; writes into the report the product-tree files the head changes against its merge
-   base with `master` (the diff of [Replay of a pull request](#replay-of-a-pull-request)), none without a merge base;
+   the head the pull request names; pins the head and `master` as `refs/replay/<run>/head` and `refs/replay/<run>/master`
+   in one transaction (`<run>` the name of the run's directory; the merge base stays reachable through `master`); when
+   the run ends, after any outcome, deletes the pins that still name their commits and reports any it could not remove;
+   writes into the report the product-tree files the head changes against its merge base with `master` (the diff of
+   [Replay of a pull request](#replay-of-a-pull-request)), none without a merge base;
 4. checks the reference folder and refuses when `SHA256SUMS` has another SHA-256, a line is malformed, lists a path
    twice or a path that is absolute or leaves the folder, a listed file is missing or differs, a regular file is not
    listed, or the folder holds anything other than regular files and directories;
 5. runs the build-and-replay step: its result is `identical`, `different`, `incomplete-build` (incomplete because
-   of the build) or `incomplete-other`, with a text that is printed and kept in the report;
+   of the build) or `incomplete-other`, with a text that is printed and kept in the report, and the commit it built;
+   a result for another commit than the head is `incomplete-other`;
 6. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
    fails now or the head moved;
 7. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
@@ -408,14 +414,17 @@ the environment. The token goes only into the requests' `Authorization` header.
 
 Exit status: 0 identical and `success` set; 1 another result; 2 refused; 3 the status not set, unknown, or a failure
 set on the head during the run; 4 an error (the report has the exception's class and frames, no status is set).
-Ctrl-C ends the command as Python does.
+Ctrl-C ends the command as Python does. SIGTERM and SIGHUP end it with exit status 143 and 129 after the same clean-up
+(the run's source tree and the pins removed, the report written with the outcome `interrupted`); a SIGTERM or SIGHUP
+during the clean-up is ignored, and the command ends with its outcome and exit status.
 
 The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the start and at the end: the
 command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
 configuration without the token; the times; the step reached; the slot and the free space; the pull request, check
 runs and `replay` status read; the fetched `master` and head, the merge base and the product-tree files; the number
-of reference files; the build-and-replay result; the re-check; the status set; the outcome (a result, `refused`,
-`error` or `interrupted`), the reason and the exit status. The `runs/` directories are removed by hand.
+of reference files; the build-and-replay result; the re-check; the status set; whether the pins were removed; the
+outcome (a result, `refused`, `error` or `interrupted`), the reason and the exit status. Pins left by a killed run are
+deleted by hand (`git --git-dir STATE/git update-ref -d <ref>`). The `runs/` directories are removed by hand.
 
 ## Block files
 

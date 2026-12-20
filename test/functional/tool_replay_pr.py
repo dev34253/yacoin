@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -239,9 +240,13 @@ class ToolReplayPrTest(BitcoinTestFramework):
         os.chmod(os.path.join(case, "xdg", "yacoin-replay"), 0o700)
         shutil.copytree(self.reference, os.path.join(case, "reference"))
         self.write(os.path.join(case, "token"), TOKEN + "\n", 0o600)
+        os.makedirs(os.path.join(case, "bin"))
+        self.runtime = os.path.join(case, "bin", "runtime")
+        self.write(self.runtime, "#!/bin/sh\nexit 125\n", 0o700)
         self.config = {"reference_dir": os.path.join(case, "reference"), "reference_sums_sha256": sha256(self.sums),
                        "state_dir": os.path.join(case, "state"), "free_space_floor_gb": 1,
-                       "token_file": os.path.join(case, "token"), "api_url": self.api.url, "git_remote": self.remote}
+                       "token_file": os.path.join(case, "token"), "api_url": self.api.url, "git_remote": self.remote,
+                       "container_runtime": "docker", "container_command": [self.runtime]}
         self.config.update(config)
         self.write_config()
         self.stub = {"outcome": "identical", "kind": "full replay", "detail": ""}
@@ -267,7 +272,8 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.write(path, json.dumps(self.config) if text is None else text, mode)
         return path
 
-    def run(self, expect, entry=False, env=None, first_line_only=False):
+    def run(self, expect, entry=False, env=None, first_line_only=False, term_at=None,
+            term_signal=signal.SIGTERM):
         calls = os.path.join(self.case, "calls.json")
         if entry:
             cmd = [sys.executable, "-I", self.entry, str(self.number)]
@@ -279,7 +285,17 @@ class ToolReplayPrTest(BitcoinTestFramework):
                    stub, calls, str(self.number)]
         run_env = dict(os.environ if env is None else env)
         run_env["XDG_CONFIG_HOME"] = os.path.join(self.case, "xdg")
-        if first_line_only:
+        if term_at:
+            # term_signal once the file term_at exists.
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                                  env=run_env) as proc:
+                deadline = time.time() + 60
+                while not os.path.exists(term_at) and proc.poll() is None and time.time() < deadline:
+                    time.sleep(0.05)
+                proc.send_signal(term_signal)
+                out, err = proc.communicate(timeout=60)
+            p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        elif first_line_only:
             # The reader closes standard output after the first line.
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
                                   env=run_env) as proc:
@@ -316,6 +332,12 @@ class ToolReplayPrTest(BitcoinTestFramework):
                 sleeps = json.load(f)
             os.remove(calls + ".sleeps")
         return Run(p.returncode, p.stdout, p.stderr, list(self.api.requests), called, report, sleeps)
+
+    def replay_refs(self):
+        git_dir = os.path.join(self.case, "state", "git")
+        if not os.path.isdir(git_dir):
+            return None
+        return self.git("--git-dir", git_dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/replay/")
 
     def assert_no_token(self, output):
         assert TOKEN not in output
@@ -369,7 +391,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(rep["product_tree"], ["src/main.cpp"])
         assert_equal(rep["reference"], {"files": 3})
         assert_equal(rep["result"], {"outcome": "identical", "kind": "full replay", "compared_with": None,
-                                     "detail": ""})
+                                     "detail": "", "commit": self.head})
         assert_equal(rep["status"], {"state": "success", "description": "full replay of %s: identical" % self.head[:8],
                                      "result": "set"})
         assert_equal(rep["slot"], 1)
@@ -391,6 +413,81 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(r.calls["git_dir"], os.path.join(self.case, "state", "git"))
         assert r.calls["run_dir"].startswith(os.path.join(self.case, "state", "runs") + os.sep)
         assert "identical" in r.out
+        run_id = os.path.basename(r.calls["run_dir"])
+        assert_equal(r.calls["head_ref"], "refs/replay/%s/head" % run_id)
+        assert_equal(r.calls["pins"], "refs/replay/%s/head %s\nrefs/replay/%s/master %s"
+                     % (run_id, self.head, run_id, self.master))
+        assert_equal(rep["pins"], "removed")
+        assert_equal(self.replay_refs(), "")
+
+        self.new_case("the head's pin moved during the run: the pins not removed")
+        self.stub["move_pin"] = True
+        r = self.run(0)
+        assert_equal(r.report["pins"], "not removed")
+        assert "not removed" in r.err
+        run_id = os.path.basename(r.calls["run_dir"])
+        assert_equal(self.replay_refs(), "refs/replay/%s/head %s" % (run_id, self.master))
+
+        self.new_case("slots/git.lock held at the end: the pins not removed after 60 attempts")
+        self.stub["hold_lock"] = True
+        r = self.run(0)
+        assert_equal(r.report["pins"], "not removed")
+        assert_equal(r.sleeps, [1] * 60)
+        assert_equal(len(self.replay_refs().splitlines()), 2)
+
+        self.new_case("a pin deleted during the run: the other one removed")
+        self.stub["drop_pin"] = True
+        r = self.run(0)
+        assert_equal(r.report["pins"], "removed")
+        assert_equal(self.replay_refs(), "")
+
+        self.new_case("the pins cannot be created: refused, the clean-up finds none")
+        git_dir = os.path.join(self.case, "state", "git")
+        self.git("init", "-q", "--bare", git_dir)
+        self.git("--git-dir", git_dir, "fetch", "-q", self.remote, "master:refs/replay")
+        r = self.run(2)
+        self.refused(r, "update-ref")
+        assert_equal(r.report["pins"], "removed")
+
+        self.new_case("SIGTERM during the clean-up is ignored")
+        marker = os.path.join(self.case, "clean-up-started")
+        self.stub["slow_clean_up"] = marker
+        r = self.run(0, term_at=marker)
+        assert_equal(r.report["outcome"], "identical")
+        assert_equal(r.report["pins"], "removed")
+        assert_equal(self.replay_refs(), "")
+
+        self.new_case("a source tree left by the step is removed at the end")
+        self.stub["make_src"] = True
+        r = self.run(0)
+        assert not os.path.lexists(os.path.join(r.calls["run_dir"] + ".done%d" % self.n, "src"))
+
+        self.new_case("a result naming another commit: no status")
+        self.stub["commit"] = self.base
+        r = self.run(1)
+        assert_equal(r.posts(), [])
+        assert_equal(r.report["outcome"], "incomplete-other")
+        assert "another commit" in r.report["result"]["detail"]
+        assert_equal(r.report["result"]["commit"], None)
+
+        self.new_case("an error after the build-and-replay step: the pins removed")
+        self.stub["error_after"] = True
+        r = self.run(4)
+        assert_equal(r.posts(), [])
+        assert_equal(r.report["outcome"], "error")
+        assert_equal(r.report["pins"], "removed")
+        assert_equal(self.replay_refs(), "")
+
+        for name, status in (("SIGTERM", 143), ("SIGHUP", 129)):
+            self.new_case("%s during the build-and-replay step: interrupted, the pins removed" % name)
+            marker = os.path.join(self.case, "stub-started")
+            self.stub = {"sleep": 60, "marker": marker}
+            r = self.run(status, term_at=marker, term_signal=getattr(signal, name))
+            assert_equal(r.posts(), [])
+            assert_equal(r.report["outcome"], "interrupted")
+            assert_equal(r.report["reason"], "signal %d" % getattr(signal, name))
+            assert_equal(r.report["pins"], "removed")
+            assert_equal(self.replay_refs(), "")
 
         self.new_case("identical by a program comparison")
         self.stub["compared_with"] = self.base
@@ -481,6 +578,8 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.refused(r, "head moved", stub_called=True)
         assert_equal(r.report["pull"]["head"], self.head)
         assert_equal(r.report["recheck"]["head"], self.moved)
+        assert_equal(r.report["pins"], "removed")
+        assert_equal(self.replay_refs(), "")
 
         self.new_case("pull request closed during the run")
         self.api.answer("GET", "pulls/7", pull_answer(self.head, self.base),
@@ -616,7 +715,15 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(r.report, None)
         check("not JSON", "JSON", text="{")
         check("a key missing", "state_dir", change=config_change(state_dir=None))
-        check("an unknown key", "container_runtime", change=config_change(container_runtime="docker"))
+        check("an unknown key", "extra", change=config_change(extra=1))
+        check("a container runtime not known", "container_runtime", change=config_change(container_runtime="rkt"))
+        check("a relative container command", "container_command", change=config_change(container_command=["docker"]))
+        check("an empty container command", "container_command", change=config_change(container_command=[]))
+
+        def colon_state():
+            os.makedirs(os.path.join(self.case, "st:ate"), mode=0o700)
+            self.config["state_dir"] = os.path.join(self.case, "st:ate")
+        check("a state folder with a colon", "state_dir", change=colon_state)
         check("a wrong type", "free_space_floor_gb", change=config_change(free_space_floor_gb="1"))
         check("a relative path", "reference_dir", change=config_change(reference_dir="reference"))
         check("configuration writable by others", "writable by group or others", mode=0o666)
@@ -696,6 +803,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.refused(r, "no fetch after 3 attempts")
         assert_equal(r.sleeps, [5, 15])
         assert_equal(r.report["step"], "git")
+        assert "pins" not in r.report
 
         self.new_case("product tree: tests only", number=8)
         r = self.run(0)
