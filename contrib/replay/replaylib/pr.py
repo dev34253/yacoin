@@ -18,7 +18,7 @@ import sys
 import time
 import traceback
 
-from . import github, prconfig
+from . import github, prconfig, programs
 from .prconfig import Refused
 from .report import utc_now
 from .runner import file_sha256
@@ -35,10 +35,10 @@ UNPIN_ATTEMPTS = 60
 # What the build-and-replay step gets: the pull request number, the head,
 # the merge base with master (None without one), master, the git mirror,
 # the run's directory, the configuration, the reference folder's verified
-# {path: sha256}, a log function, the ref that pins the head in the mirror
-# and a dict that goes into the report as "build".
+# {path: sha256} and a log function; then the ref pinning the head, the
+# report's "build" dict and the candidates of the replayed-programs list.
 Request = collections.namedtuple("Request", "number head base master git_dir run_dir config reference log head_ref "
-                                 "record")
+                                 "record candidates")
 # What it returns: the outcome (OUTCOMES), the kind of replay (KINDS), the
 # commit whose replayed program the head's program equals (None for a
 # replay of the head) and a text that is printed and kept in the report;
@@ -223,13 +223,16 @@ class Run:
         before = rep["replay_status"] = self.check_replay_status(head)
         self.step("git")
         master, base = self.git_inputs(head)
+        self.step("programs")
+        candidates = programs.candidates(c.state_dir, c.reference_sums_sha256)
+        rep["programs"] = {"candidates": len(candidates)}
         self.step("reference")
         reference = prconfig.check_reference(c.reference_dir, c.reference_sums_sha256)
         rep["reference"] = {"files": len(reference)}
         self.step("build and replay")
         rep["build"] = {}
         result = self.build_and_replay(Request(n, head, base, master, self.git_dir, self.run_dir, c, reference, log,
-                                               self.head_ref, rep["build"]))
+                                               self.head_ref, rep["build"], candidates))
         self.step("re-check")
         rep["recheck"] = self.client.pull(n)
         if rep["recheck"]["head"] != head:

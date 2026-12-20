@@ -167,6 +167,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
             self.test_head_moved_and_earlier_failure()
             self.test_guards()
             self.test_reference()
+            self.test_programs_list()
             self.test_configuration()
             self.test_server_errors()
             self.test_status_post()
@@ -685,6 +686,60 @@ class ToolReplayPrTest(BitcoinTestFramework):
         lines = self.sums.splitlines(True)
         reordered = b"".join(reversed(lines))
         check("SHA256SUMS lines reordered", edit("SHA256SUMS", reordered), sha256(reordered))
+
+    def programs_dir(self, sums=None):
+        d = os.path.join(self.case, "state", "programs", sums or self.config["reference_sums_sha256"])
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(os.path.dirname(d), 0o700)
+        return d
+
+    def add_program(self, commit, data, kind="full replay", result="identical", sums=None):
+        """Adds data as the replayed program of commit to the list."""
+        d = self.programs_dir(sums)
+        sha = sha256(data)
+        with open(os.path.join(d, sha), "wb") as f:
+            f.write(data)
+        os.chmod(os.path.join(d, sha), 0o400)
+        with open(os.path.join(d, "list.jsonl"), "a") as f:
+            f.write(json.dumps({"sha256": sha, "commit": commit, "kind": kind, "result": result,
+                                "report": "/runs/x/report.json"}) + "\n")
+        os.chmod(os.path.join(d, "list.jsonl"), 0o600)
+        return sha
+
+    def test_programs_list(self):
+        def check(name, change, reason):
+            self.new_case(name)
+            self.add_program(self.base, b"a replayed program")
+            change(self.programs_dir())
+            r = self.run(2)
+            self.refused(r, reason)
+            assert_equal(r.report["step"], "programs")
+            assert_equal(r.report["pins"], "removed")
+            assert_equal(self.replay_refs(), "")
+
+        def append(text):
+            def change(d):
+                with open(os.path.join(d, "list.jsonl"), "a") as f:
+                    f.write(text)
+            return change
+
+        check("a malformed line in the list of replayed programs", append("{\n"), "line 2 is not JSON")
+        check("a list entry with a key missing", append(json.dumps({"sha256": "0" * 64}) + "\n"), "line 2")
+        def grow(d):
+            path = os.path.join(d, sha256(b"a replayed program"))
+            os.chmod(path, 0o600)
+            with open(path, "ab") as f:
+                f.write(b"x")
+
+        check("a candidate's program file with another SHA-256", grow, "does not have")
+        check("the list writable by group", lambda d: os.chmod(os.path.join(d, "list.jsonl"), 0o660),
+              "writable by group or others")
+
+        self.new_case("a list entry that is not a candidate: its file is not read")
+        self.add_program(self.base, b"another program", result="different")
+        os.remove(os.path.join(self.programs_dir(), sha256(b"another program")))
+        r = self.run(0)
+        assert_equal(r.report["step"], "status")
 
     def test_configuration(self):
         def check(name, reason, change=None, text=None, mode=0o600, entry=True):
