@@ -5,7 +5,11 @@
 #include "util.h"
 
 #include "support/allocators/secure.h"
+#include "support/allocators/zeroafterfree.h"
 #include "test/test_bitcoin.h"
+
+#include <type_traits>
+#include <utility>
 
 #include <boost/test/unit_test.hpp>
 
@@ -229,6 +233,34 @@ BOOST_AUTO_TEST_CASE(lockedpool_tests_live)
     BOOST_CHECK(pool.stats().total <= (initial.total + LockedPool::ARENA_SIZE));
     // Usage must be back to where it started
     BOOST_CHECK(pool.stats().used == initial.used);
+}
+
+namespace
+{
+// Checks at compile time and at run time that allocator A's default, copy
+// and converting constructors and its destructor are noexcept; B is the same
+// allocator for another element type.
+template <typename A, typename B>
+void CheckAllocatorNoexcept()
+{
+    static_assert(noexcept(A()), "the default constructor is noexcept");
+    static_assert(noexcept(A(std::declval<const A&>())), "the copy constructor is noexcept");
+    static_assert(noexcept(A(std::declval<const B&>())), "the converting constructor is noexcept");
+    static_assert(std::is_nothrow_destructible<A>::value, "the destructor is noexcept");
+    BOOST_CHECK(noexcept(A()));
+    BOOST_CHECK(noexcept(A(std::declval<const A&>())));
+    BOOST_CHECK(noexcept(A(std::declval<const B&>())));
+    BOOST_CHECK(std::is_nothrow_destructible<A>::value);
+}
+} // namespace
+
+// The allocators' constructors and destructor must not throw: containers copy and rebind them freely.
+BOOST_AUTO_TEST_CASE(allocators_are_noexcept)
+{
+    CheckAllocatorNoexcept<secure_allocator<char>, secure_allocator<unsigned char>>();
+    CheckAllocatorNoexcept<secure_allocator<unsigned char>, secure_allocator<char>>();
+    CheckAllocatorNoexcept<zero_after_free_allocator<char>, zero_after_free_allocator<unsigned char>>();
+    CheckAllocatorNoexcept<zero_after_free_allocator<unsigned char>, zero_after_free_allocator<char>>();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
