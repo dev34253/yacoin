@@ -1,13 +1,18 @@
 """The build-and-replay step of replay-pr.py: builds the head's yacoind in
 a container from the head's own ci/containers/Dockerfile.debian.13 and
-compares it with the replayed programs."""
+compares it with the replayed programs; without an equal one, replays it
+with this directory's replay.py in a container of the same image and
+compares the replay with the reference folder's digest and master's
+report."""
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 
 from . import pr, programs
@@ -27,20 +32,60 @@ STEPS = (
     ("make", False, (), ["make", "-j4"]))
 IMAGE_ID = re.compile("(sha256:)?[0-9a-f]{64}")
 RM_TIMEOUT = 60
+# The command's own replay.py, which replays and compares.
+HARNESS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+REPORT_FILES = ("report.json", "heights.tsv.gz", "failures.tsv")
+# The beginnings of the lines that replay.py compare prints for a difference.
+DIFFERENCE_LINES = ("first difference at height ", "status: ", "tip: ", "sections that differ: ")
 
 
 class StepFailed(Exception):
     pass
 
 
-def run_argv(config, name, image, src, network, env, command):
-    """The container command running command in the image under nice -n 19, src at /src."""
+def run_argv(config, name, image, volumes, network, env, command, workdir="/src"):
+    """The container command running command in the image under nice -n 19
+    with the volumes (host:container[:ro])."""
     argv = list(config.container_command) + ["run", "--rm", "--pull", "never", "--name", name]
     argv += ([] if network else ["--network", "none"]) + ["--cpus", "4", "--security-opt", "no-new-privileges"]
     argv += (["--user", "%d:%d" % (os.getuid(), os.getgid())] if config.container_runtime == "docker"
              else ["--userns", "keep-id"])
     argv += [w for e in ("HOME=/tmp",) + tuple(env) for w in ("-e", e)]
-    return argv + ["-v", src + ":/src", "-w", "/src", "--entrypoint", "nice", image, "-n", "19"] + command
+    argv += [w for v in volumes for w in ("-v", v)] + (["-w", workdir] if workdir else [])
+    return argv + ["--entrypoint", "nice", image, "-n", "19"] + command
+
+
+def replay_argv(config, name, image, run_dir, blocks, options=(), node_args=()):
+    """The container command replaying run_dir/yacoind on the block files
+    blocks into run_dir/replay/out with the command's own replay.py."""
+    volumes = [blocks + ":/blocks:ro", HARNESS + ":/harness:ro", os.path.join(run_dir, "yacoind") + ":/yacoind:ro",
+               os.path.join(run_dir, "replay") + ":/replay"]
+    command = ["python3", "-I", "/harness/replay.py", "run"] + list(options) + ["/yacoind", "/blocks", "/replay/out"]
+    return run_argv(config, name, image, volumes, False, (), command + (["--"] + list(node_args) if node_args else []),
+                    workdir=None)
+
+
+def compared(code, output):
+    """identical, different or None (no result) for a comparison that
+    ended with exit status code and printed output."""
+    if code == 0 and output == "identical\n":
+        return "identical"
+    if code == 1 and output.endswith("\n") and all(line.startswith(DIFFERENCE_LINES) for line in output.splitlines()):
+        return "different"
+    return None
+
+
+def outcome(code, status, comparisons):
+    """The outcome of a replay that ended with exit status code and wrote
+    a report of status (None without one), compared with the reference
+    as {"digest" and "master": (exit status, output)}."""
+    results = [compared(*c) for c in comparisons.values()]
+    if code not in (0, 1) or status is None or sorted(comparisons) != ["digest", "master"] or None in results:
+        return "incomplete-other"
+    complete = code == 0 and status == "complete"
+    if complete and results == ["identical", "identical"]:
+        return "identical"
+    return "different" if complete else "incomplete-build"
 
 
 def image_argv(config, src, tag, iidfile):
@@ -53,8 +98,13 @@ def rm_argv(config, name):
 
 
 class Backend:
+    """The build-and-replay step; options and node_args go to replay.py run
+    (before the program, and after --)."""
+    def __init__(self, options=(), node_args=()):
+        self.options, self.node_args = list(options), list(node_args)
+
     def run(self, request):
-        build = Build(request)
+        build = Build(request, self.options, self.node_args)
         try:
             return build.go()
         finally:
@@ -62,8 +112,9 @@ class Backend:
 
 
 class Build:
-    def __init__(self, request):
+    def __init__(self, request, options=(), node_args=()):
         self.r, self.rec = request, request.record
+        self.options, self.node_args = options, node_args
         self.src = os.path.join(request.run_dir, "src")
         self.logs = os.path.join(request.run_dir, "build")
 
@@ -82,7 +133,7 @@ class Build:
             image = self.image()
             for name, network, env, command in STEPS:
                 container = "yacoin-replay-%s-%s" % (os.path.basename(r.run_dir), name)
-                self.step(name, run_argv(c, container, image, self.src, network, env, command), container)
+                self.step(name, run_argv(c, container, image, [self.src + ":/src"], network, env, command), container)
             with open(os.path.join(self.logs, "versions.log")) as f:
                 tools = (f.read().splitlines() + [None] * 3)[:3]
             self.rec["toolchain"] = dict(zip(("gcc", "g++", "ld"), tools))
@@ -100,7 +151,79 @@ class Build:
         if chosen:
             return pr.Result("identical", "full replay", chosen["commit"], "the program equals the replayed program of "
                              "%s apart from the build-info regions" % chosen["commit"][:12], r.head)
-        return self.fail("a full replay is needed; the replay is not implemented", r.head)
+        self.remove_source()
+        return self.replay(image)
+
+    def replay(self, image):
+        """Replays RUN/yacoind in a container and compares the replay with
+        the reference digest and master's report."""
+        r, c = self.r, self.r.config
+        out = os.path.join(r.run_dir, "replay")
+        os.mkdir(out, 0o700)
+        name = "yacoin-replay-%s-replay" % os.path.basename(r.run_dir)
+        rec = self.rec["replay"] = {"report": None, "comparisons": []}
+        try:
+            code = self.step("replay", replay_argv(c, name, image, r.run_dir, os.path.join(c.reference_dir, "blocks"),
+                                                   self.options, self.node_args), name, check=False)
+        except StepFailed as e:
+            return self.fail(str(e), r.head)
+        if code not in (0, 1):
+            self.remove_container(name)
+        rep = self.replay_report(out)
+        if code in (0, 1) and rep is not None:
+            rec.update(report=os.path.join(out, "out", "report.json"), status=rep.get("status"),
+                       incomplete_reasons=rep.get("incomplete_reasons"), tip=rep.get("tip"),
+                       node_exit_status=rep.get("exit_status"), node_exit_signal=rep.get("exit_signal"))
+            for ref in ("digest", "master"):
+                rec["comparisons"].append(self.compare(ref, os.path.dirname(rec["report"])))
+        result = outcome(code, rec.get("status"), {x["with"]: (x["exit_status"], x["output"]) for x in rec["comparisons"]})
+        return pr.Result(result, None if result == "incomplete-other" else "full replay", None,
+                         self.replay_detail(result, code), r.head)
+
+    def replay_report(self, replay_dir):
+        """The replay's report.json, or None unless out in replay_dir is a
+        directory (not a symbolic link), its report files are regular files
+        and report.json is a JSON object."""
+        out = os.path.join(replay_dir, "out")
+        if not os.path.lexists(out) or not stat.S_ISDIR(os.lstat(out).st_mode):
+            return None
+        for name in REPORT_FILES:
+            path = os.path.join(out, name)
+            if not os.path.lexists(path) or not stat.S_ISREG(os.lstat(path).st_mode):
+                return None
+        try:
+            with open(os.path.join(out, "report.json")) as f:
+                rep = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return rep if isinstance(rep, dict) else None
+
+    def compare(self, ref, out):
+        """replay.py compare of the reference folder's ref with the replay."""
+        c = self.r.config
+        argv = [sys.executable, "-I", os.path.join(HARNESS, "replay.py"), "compare", "--expected-failures",
+                os.path.join(c.reference_dir, "expected-failures"), os.path.join(c.reference_dir, ref), out]
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+        return {"with": ref, "argv": argv, "exit_status": p.returncode, "output": p.stdout}
+
+    def replay_detail(self, result, code):
+        """The text of the replay's result."""
+        rec = self.rec["replay"]
+        if result == "identical":
+            return "the replay is identical to the reference digest and to master's report"
+        if result == "incomplete-build":
+            return "the replay is incomplete at tip %s (the node's exit status %s, signal %s): %s" % (
+                (rec["tip"] or {}).get("height"), rec["node_exit_status"], rec["node_exit_signal"],
+                "; ".join(rec["incomplete_reasons"] or []))
+        if result == "different":
+            return "the replay differs: " + "; ".join("%s: %s" % (x["with"], x["output"].splitlines()[0])
+                                                      for x in rec["comparisons"] if x["exit_status"])
+        if not rec["comparisons"]:
+            return "the replay ended with exit status %d and no report; its log is %s" % (
+                code, os.path.join(self.logs, "replay.log"))
+        return "a comparison was refused or printed no result: " + "; ".join(
+            "%s: exit status %d" % (x["with"], x["exit_status"]) for x in rec["comparisons"])
 
     def git(self, *args):
         p = subprocess.run(["git", "-C", self.src] + list(args), env=pr.git_env(self.src), stdout=subprocess.PIPE,
@@ -115,7 +238,7 @@ class Build:
         self.git("fetch", "-q", "--no-tags", self.r.git_dir, self.r.head_ref)
         self.git("checkout", "-q", "--detach", self.r.head)
 
-    def step(self, name, argv, container=None):
+    def step(self, name, argv, container=None, check=True):
         entry = {"step": name, "argv": argv, "log": os.path.join(self.logs, name + ".log"), "exit_status": None}
         self.rec["steps"].append(entry)
         start = time.time()
@@ -126,17 +249,22 @@ class Build:
             raise StepFailed("the %s step cannot run the container command: %s" % (name, e.strerror))
         except BaseException:
             if container:
-                try:
-                    subprocess.run(rm_argv(self.r.config, container), stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=RM_TIMEOUT)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+                self.remove_container(container)
             raise
         finally:
             entry["seconds"] = round(time.time() - start)
         entry["exit_status"] = p.returncode
-        if p.returncode:
+        if p.returncode and check:
             raise StepFailed("the %s step failed with exit status %d; its log is %s" % (name, p.returncode, entry["log"]))
+        return p.returncode
+
+    def remove_container(self, name):
+        """Removes the container name, whether or not it is still there."""
+        try:
+            subprocess.run(rm_argv(self.r.config, name), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=RM_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def image(self):
         try:

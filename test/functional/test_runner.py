@@ -88,6 +88,7 @@ BASE_SCRIPTS = [
     'mempool_persist.py',  # 14
     'mining_setgenerate.py',  # 13
     'tool_replay.py',  # 12
+    'tool_replay_pr_replay.py',  # 11
     'feature_config_args.py',  # 11
     'feature_defaultport.py',  # 10
     'wallet_encryption.py',  # 9
