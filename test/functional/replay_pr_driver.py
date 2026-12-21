@@ -10,20 +10,32 @@ the build-and-replay step, for tool_replay_pr.py.
 CONFIG is a configuration file of replay-pr.py; its api_url must be an
 http:// loopback address, otherwise the driver exits with status 2 before
 it sends anything. STUB_JSON holds the result the stub returns (outcome,
-kind, compared_with, detail), or {"raise": true} for a stub that raises;
-the stub writes the request it gets to CALLS_FILE as JSON. The retry
-waits are skipped and written to CALLS_FILE.sleeps as a JSON list; the
-request timeout is one second.
+kind, compared_with, detail, and commit, the request's head when it is
+not given), {"backend": "build"} for the build backend of replay-pr.py in
+place of the stub, or {"raise": true} for a stub that raises; with "sleep": N
+and "marker": PATH the stub creates PATH and then sleeps N seconds; with
+"error_after": true the status rule raises after the stub returned; with
+"move_pin": true it moves the head's pin to master; with "hold_lock":
+true it holds slots/git.lock until the driver ends; with "make_src": true
+it leaves RUN/src with a read-only directory; with "drop_pin": true it
+deletes the head's pin; with "slow_clean_up": PATH the clean-up at the
+end creates PATH and waits two seconds before it starts. The
+stub writes the request it gets and the refs under refs/replay/ of the
+git mirror to CALLS_FILE as JSON. The retry waits are skipped and written
+to CALLS_FILE.sleeps as a JSON list; the request timeout is one second.
+SIGTERM and SIGHUP are handled as by replay-pr.py.
 """
 
+import fcntl
 import json
 import os
 import sys
+import time
 
 SRC = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 sys.path.insert(0, os.path.join(SRC, "contrib", "replay"))
 
-from replaylib import pr, prconfig  # noqa: E402
+from replaylib import build, pr, prconfig  # noqa: E402
 
 
 class Stub:
@@ -32,14 +44,41 @@ class Stub:
         self.calls = calls
 
     def run(self, request):
+        pins = pr.git(request.git_dir, "for-each-ref", "--format=%(refname) %(objectname)", "refs/replay/").stdout
         with open(self.calls, "w") as f:
             json.dump({"number": request.number, "head": request.head, "base": request.base,
                        "master": request.master, "git_dir": request.git_dir, "run_dir": request.run_dir,
-                       "reference": request.reference}, f)
+                       "reference": request.reference, "head_ref": request.head_ref, "pins": pins.strip()}, f)
+        if self.result.get("marker"):
+            open(self.result["marker"], "w").close()
+            time.sleep(self.result["sleep"])
+        if self.result.get("move_pin"):
+            pr.git(request.git_dir, "update-ref", request.head_ref, request.master)
+        if self.result.get("hold_lock"):
+            self.lock = open(os.path.join(request.config.state_dir, "slots", "git.lock"), "a")
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if self.result.get("drop_pin"):
+            pr.git(request.git_dir, "update-ref", "-d", request.head_ref)
+        if self.result.get("slow_clean_up"):
+            clean_up = pr.Run.clean_up
+
+            def slow(run):
+                open(self.result["slow_clean_up"], "w").close()
+                time.sleep(2)
+                clean_up(run)
+            pr.Run.clean_up = slow
+        if self.result.get("make_src"):
+            os.makedirs(os.path.join(request.run_dir, "src", "read-only"))
+            open(os.path.join(request.run_dir, "src", "read-only", "file"), "w").close()
+            os.chmod(os.path.join(request.run_dir, "src", "read-only"), 0o555)
         if self.result.get("raise"):
             raise RuntimeError("stub")
+        if self.result.get("error_after"):
+            def status_for(result, head):
+                raise ZeroDivisionError
+            pr.status_for = status_for
         return pr.Result(self.result.get("outcome"), self.result.get("kind"), self.result.get("compared_with"),
-                         self.result.get("detail", ""))
+                         self.result.get("detail", ""), self.result.get("commit", request.head))
 
 
 def main(argv):
@@ -58,7 +97,9 @@ def main(argv):
     with open(stub_path) as f:
         result = json.load(f)
     sleeps = []
-    code = pr.main(pr.parse_args([number]), Stub(result, calls), config, sleep=sleeps.append, timeout=1)
+    pr.handle_signals()
+    backend = build.Backend() if result.get("backend") == "build" else Stub(result, calls)
+    code = pr.main(pr.parse_args([number]), backend, config, sleep=sleeps.append, timeout=1)
     with open(calls + ".sleeps", "w") as f:
         json.dump(sleeps, f)
     return code

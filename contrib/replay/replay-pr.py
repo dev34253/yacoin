@@ -19,17 +19,18 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from replaylib import pr, prconfig  # noqa: E402
+from replaylib import build, pr, prconfig  # noqa: E402
 
 
 def main(argv):
     number = pr.parse_args(argv)
+    pr.handle_signals()
     try:
         config = prconfig.load(prconfig.default_path())
     except prconfig.ConfigError as e:
         pr.log(str(e))
         return 2
-    return pr.main(number, pr.Unimplemented(), config)
+    return pr.main(number, build.Backend(), config)
 
 
 if __name__ == "__main__":

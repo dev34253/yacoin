@@ -80,6 +80,7 @@ BASE_SCRIPTS = [
     'feature_framework.py',  # 23
     'wallet_basic.py',  # 22
     'rpc_rawtransaction.py',  # 21
+    'tool_replay_pr.py',  # 19
     'wallet_tokens.py',  # 18
     'feature_shutdown.py',  # 16
     'feature_activated_chain.py',  # 15
@@ -89,7 +90,6 @@ BASE_SCRIPTS = [
     'tool_replay.py',  # 12
     'feature_config_args.py',  # 11
     'feature_defaultport.py',  # 10
-    'tool_replay_pr.py',  # 10
     'wallet_encryption.py',  # 9
     'feature_signals.py',  # 9
     'feature_timelock.py',  # 8

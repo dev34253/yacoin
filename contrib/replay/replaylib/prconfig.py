@@ -16,7 +16,9 @@ from .runner import file_sha256
 DEFAULT_API_URL = "https://api.github.com"
 DEFAULT_GIT_REMOTE = "https://github.com/dev34253/yacoin.git"
 SLOTS = 2
-REQUIRED = ("reference_dir", "reference_sums_sha256", "state_dir", "free_space_floor_gb", "token_file")
+REQUIRED = ("reference_dir", "reference_sums_sha256", "state_dir", "free_space_floor_gb", "token_file",
+            "container_runtime", "container_command")
+RUNTIMES = ("docker", "podman")
 OPTIONAL = {"api_url": DEFAULT_API_URL, "git_remote": DEFAULT_GIT_REMOTE}
 SUMS_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
 
@@ -73,14 +75,20 @@ def _shared(path, bits=0o022):
 
 CHECKS = (
     ("reference_dir", lambda v: os.path.isabs(v) and os.path.isdir(v), "an absolute path of a directory"),
-    ("state_dir", lambda v: os.path.isabs(v) and os.path.isdir(v) and not _shared(v),
-     "an absolute path of a directory not writable by group or others"),
+    ("state_dir", lambda v: os.path.isabs(v) and os.path.isdir(v) and not _shared(v) and not set(":,") & set(v),
+     "an absolute path of a directory not writable by group or others, without ':' or ','"),
     ("reference_sums_sha256", lambda v: re.fullmatch("[0-9a-f]{64}", v), "64 lowercase hex digits"),
     ("token_file", lambda v: os.path.isabs(v) and os.path.isfile(v) and not _shared(v, 0o077),
      "an absolute path of a file without permissions for group or others"),
     ("api_url", lambda v: v == DEFAULT_API_URL or is_loopback_http(v),
      DEFAULT_API_URL + " or http:// with a loopback IP address"),
-    ("git_remote", _remote, "an https:// URL without user, query or fragment, or an absolute path"))
+    ("git_remote", _remote, "an https:// URL without user, query or fragment, or an absolute path"),
+    ("container_runtime", lambda v: v in RUNTIMES, " or ".join(RUNTIMES)))
+
+
+def _command(v):
+    return (isinstance(v, list) and v and all(isinstance(w, str) and w for w in v) and os.path.isabs(v[0])
+            and os.path.isfile(v[0]) and os.access(v[0], os.X_OK))
 
 
 def load(path):
@@ -105,6 +113,9 @@ def load(path):
     for key, check, what in CHECKS:
         if not isinstance(out[key], str) or not check(out[key]):
             fail("%s must be %s" % (key, what))
+    if not _command(out["container_command"]):
+        fail("container_command must be a list of non-empty strings whose first is the absolute path of an "
+             "executable file")
     if type(out["free_space_floor_gb"]) is not int or not 1 <= out["free_space_floor_gb"] <= 1000000:
         fail("free_space_floor_gb must be an integer from 1 to 1000000")
     try:

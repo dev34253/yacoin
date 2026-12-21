@@ -9,6 +9,7 @@ The answers are synthetic: made-up commit ids, run ids and a test token.
 Run: python3 -I -m unittest discover -s contrib/devtools/test
 """
 
+import collections
 import hashlib
 import http.client
 import io
@@ -25,7 +26,7 @@ import unittest.mock
 import urllib.error
 
 import replay_testutil  # noqa: F401  (puts contrib/replay on the path)
-from replaylib import github, pr, prconfig
+from replaylib import build, github, pr, prconfig
 
 TOKEN = "test-token-5f3a9c"
 HEAD = "a1" * 20
@@ -69,12 +70,15 @@ class ConfigTest(TempDirTest):
         os.makedirs(self.path("xdg", "yacoin-replay"))
         os.chmod(self.path("xdg", "yacoin-replay"), 0o700)
         self.write("token", TOKEN + "\n")
+        self.runtime = self.write("bin/runtime", "#!/bin/sh\n", 0o700)
         self.values = {
             "reference_dir": self.path("reference"),
             "reference_sums_sha256": "c3" * 32,
             "state_dir": self.path("state"),
             "free_space_floor_gb": 10,
             "token_file": self.path("token"),
+            "container_runtime": "docker",
+            "container_command": [self.runtime],
         }
 
     def load(self, values=None, text=None, mode=0o600):
@@ -123,14 +127,14 @@ class ConfigTest(TempDirTest):
             del values[key]
             self.refused(values, want=key)
         self.refused(self.changed(extra=1), want="extra")
-        self.refused(self.changed(container_runtime="docker"), want="container_runtime")
 
     def test_types_and_ranges(self):
         for key, bad in (("reference_dir", 1), ("reference_dir", None), ("state_dir", ["/x"]),
                          ("reference_sums_sha256", "C3" * 32), ("reference_sums_sha256", "c3" * 31),
                          ("free_space_floor_gb", "10"), ("free_space_floor_gb", 10.0), ("free_space_floor_gb", True),
                          ("free_space_floor_gb", 0), ("free_space_floor_gb", 1000001), ("token_file", 5),
-                         ("api_url", None), ("git_remote", 3)):
+                         ("api_url", None), ("git_remote", 3), ("container_runtime", None),
+                         ("container_runtime", 1), ("container_command", None), ("container_command", self.runtime)):
             self.refused(self.changed(**{key: bad}), want=key)
         self.assertEqual(self.load(self.changed(free_space_floor_gb=1)).free_space_floor_gb, 1)
         self.assertEqual(self.load(self.changed(free_space_floor_gb=1000000)).free_space_floor_gb, 1000000)
@@ -145,6 +149,29 @@ class ConfigTest(TempDirTest):
         self.refused(want="state_dir")
         os.chmod(self.path("state"), 0o755)
         self.load()
+        for name in ("st:ate", "st,ate"):
+            os.makedirs(self.path(name), mode=0o700)
+            self.refused(self.changed(state_dir=self.path(name)), want="state_dir")
+
+    def test_container(self):
+        for runtime in ("docker", "podman"):
+            self.assertEqual(self.load(self.changed(container_runtime=runtime)).container_runtime, runtime)
+        for bad in ("Docker", "", "rkt", " podman"):
+            self.refused(self.changed(container_runtime=bad), want="container_runtime")
+        command = [self.runtime, "--log-level", "error"]
+        self.assertEqual(self.load(self.changed(container_command=command)).container_command, command)
+        plain = self.write("bin/plain", "#!/bin/sh\n", 0o600)
+        os.makedirs(self.path("bin", "dir"))
+        for bad in ([], [""], [self.runtime, ""], [self.runtime, 1], [None], ["runtime"], ["bin/runtime"],
+                    [plain], [self.path("bin", "dir")], [self.path("bin", "missing")], {"0": self.runtime}):
+            self.refused(self.changed(container_command=bad), want="container_command")
+        # A relative path that names an executable file from the current directory.
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            self.refused(self.changed(container_command=["bin/runtime"]), want="container_command")
+        finally:
+            os.chdir(cwd)
 
     def test_token_file(self):
         for mode in (0o640, 0o604, 0o610, 0o601):
@@ -505,38 +532,142 @@ class AnswerTest(unittest.TestCase):
 class StatusRuleTest(unittest.TestCase):
     def test_table(self):
         R = pr.Result
-        self.assertEqual(pr.status_for(R("identical", "full replay", None, ""), HEAD),
+        self.assertEqual(pr.status_for(R("identical", "full replay", None, "", HEAD), HEAD),
                          ("success", "full replay of %s: identical" % HEAD[:8]))
-        self.assertEqual(pr.status_for(R("identical", "full replay", OTHER, ""), HEAD),
+        self.assertEqual(pr.status_for(R("identical", "full replay", OTHER, "", HEAD), HEAD),
                          ("success", "full replay replaced by a program comparison with %s: identical" % OTHER[:8]))
         for outcome in ("different", "incomplete-build"):
-            self.assertEqual(pr.status_for(R(outcome, "full replay", None, "x"), HEAD), ("failure", "not identical"))
-        self.assertIsNone(pr.status_for(R("incomplete-other", "full replay", None, "x"), HEAD))
-        self.assertIsNone(pr.status_for(R("incomplete-other", None, None, "x"), HEAD))
+            self.assertEqual(pr.status_for(R(outcome, "full replay", None, "x", HEAD), HEAD),
+                             ("failure", "not identical"))
+        self.assertIsNone(pr.status_for(R("incomplete-other", "full replay", None, "x", HEAD), HEAD))
+        self.assertIsNone(pr.status_for(R("incomplete-other", None, None, "x", None), HEAD))
         self.assertEqual(pr.OUTCOMES, ("identical", "different", "incomplete-build", "incomplete-other"))
         self.assertEqual(pr.KINDS, ("full replay",))
         for outcome in pr.OUTCOMES:
             for compared in (None, OTHER):
-                st = pr.status_for(R(outcome, "full replay", compared, ""), HEAD)
+                st = pr.status_for(R(outcome, "full replay", compared, "", HEAD), HEAD)
                 if st:
                     self.assertLessEqual(len(st[1]), 140)
 
     def test_invalid(self):
         R = pr.Result
-        self.assertIsNone(pr.invalid(R("identical", "full replay", None, "")))
-        for bad in (R("same", "full replay", None, ""), R("identical", "snapshot replay", None, ""),
-                    R("identical", None, None, ""), R("identical", "full replay", OTHER[:8], ""),
-                    R("identical", "full replay", OTHER.upper(), ""), R("different", "full replay", None, 5),
-                    "identical"):
-            self.assertTrue(pr.invalid(bad), bad)
+        self.assertIsNone(pr.invalid(R("identical", "full replay", None, "", HEAD), HEAD))
+        self.assertIsNone(pr.invalid(R("incomplete-other", None, None, "", None), HEAD))
+        self.assertIsNone(pr.invalid(R("incomplete-other", None, None, "", HEAD), HEAD))
+        for bad in (R("same", "full replay", None, "", HEAD), R("identical", "snapshot replay", None, "", HEAD),
+                    R("identical", None, None, "", HEAD), R("identical", "full replay", OTHER[:8], "", HEAD),
+                    R("identical", "full replay", OTHER.upper(), "", HEAD), R("different", "full replay", None, 5, HEAD),
+                    R("identical", "full replay", None, "", OTHER), R("identical", "full replay", None, "", None),
+                    R("different", "full replay", None, "", None), R("incomplete-build", "full replay", None, "", OTHER),
+                    R("incomplete-other", None, None, "", OTHER), "identical"):
+            self.assertTrue(pr.invalid(bad, HEAD), bad)
             if isinstance(bad, pr.Result):
                 self.assertIsNone(pr.status_for(bad, HEAD))
 
-    def test_unimplemented(self):
-        r = pr.Unimplemented().run(None)
-        self.assertEqual(r.outcome, "incomplete-other")
-        self.assertIn("not implemented", r.detail)
-        self.assertIsNone(pr.status_for(r, HEAD))
+    def test_backend_failures(self):
+        class Raises:
+            def run(self, request):
+                raise RuntimeError("x")
+
+        class Wrong:
+            def run(self, request):
+                return pr.Result("identical", "full replay", None, "", OTHER)
+
+        class Refuses:
+            def run(self, request):
+                raise prconfig.Refused("the list changed")
+
+        request = pr.Request(*[None] * len(pr.Request._fields))._replace(number=7, head=HEAD)
+        for backend, why in ((Raises(), "ended with RuntimeError"), (Wrong(), "another commit")):
+            run = pr.Run.__new__(pr.Run)
+            run.backend, run.rep = backend, {}
+            with open(os.devnull, "w") as devnull:
+                old, sys.stdout = sys.stdout, devnull
+                try:
+                    r = run.build_and_replay(request)
+                finally:
+                    sys.stdout = old
+            self.assertEqual((r.outcome, r.commit), ("incomplete-other", None))
+            self.assertIn(why, r.detail)
+            self.assertIsNone(pr.status_for(r, HEAD))
+        run = pr.Run.__new__(pr.Run)
+        run.backend, run.rep = Refuses(), {}
+        with self.assertRaises(prconfig.Refused):
+            run.build_and_replay(request)
+
+
+
+class ContainerArgvTest(unittest.TestCase):
+    def test_table(self):
+        config = collections.namedtuple("C", "container_runtime container_command")
+        gid = os.getuid() + 4242
+        uid = "%d:%d" % (os.getuid(), gid)
+        src, image = "/s/runs/r1/src", "sha256:" + "ab" * 32
+        steps = {name: (network, env, command) for name, network, env, command in build.STEPS}
+        self.assertEqual(list(steps), ["versions", "depends-download", "depends", "autogen", "configure", "make"])
+        site = "CONFIG_SITE=/src/depends/x86_64-pc-linux-gnu/share/config.site"
+        depends = ["make", "-C", "depends", "HOST=x86_64-pc-linux-gnu", "NO_QT=1"]
+        for runtime, command, user in (("docker", ["/usr/bin/docker"], ["--user", uid]),
+                                       ("podman", ["/usr/bin/podman", "--log-level", "error"], ["--userns", "keep-id"])):
+            c = config(runtime, command)
+            for name, network, env, cmd in (
+                    ("versions", ["--network", "none"], [],
+                     ["sh", "-c", "gcc --version | head -n 1; g++ --version | head -n 1; ld --version | head -n 1"]),
+                    ("depends-download", [], [], depends + ["download-one"]),
+                    ("depends", ["--network", "none"], [], depends),
+                    ("autogen", ["--network", "none"], [], ["./autogen.sh"]),
+                    ("configure", ["--network", "none"], ["-e", site],
+                     ["./configure", "--prefix=/", "--disable-tests", "CFLAGS=-pipe -O2", "CXXFLAGS=-pipe -O2"]),
+                    ("make", ["--network", "none"], [], ["make", "-j4"])):
+                with unittest.mock.patch("os.getgid", return_value=gid):
+                    argv = build.run_argv(c, "n-" + name, image, src, *steps[name])
+                self.assertEqual(argv, command + ["run", "--rm", "--pull", "never", "--name", "n-" + name] + network
+                                 + ["--cpus", "4", "--security-opt", "no-new-privileges"] + user + ["-e", "HOME=/tmp"]
+                                 + env
+                                 + ["-v", src + ":/src", "-w", "/src", "--entrypoint", "nice", image, "-n", "19"] + cmd)
+            self.assertEqual(build.image_argv(c, src, "t:1", "/s/runs/r1/build/image-id"),
+                             command + ["build", "--iidfile", "/s/runs/r1/build/image-id", "-f",
+                                        src + "/ci/containers/Dockerfile.debian.13", "-t", "t:1", src + "/ci/containers"])
+            self.assertEqual(build.rm_argv(c, "n-make"), command + ["rm", "-f", "n-make"])
+
+
+class SignalTest(unittest.TestCase):
+    def test_term_and_hup(self):
+        code = ("import os, signal, sys, time\nsys.path.insert(0, sys.argv[1])\nfrom replaylib import pr\n"
+                "pr.handle_signals()\ntry:\n    os.kill(os.getpid(), getattr(signal, sys.argv[2]))\n    time.sleep(5)\n"
+                "finally:\n    os.kill(os.getpid(), signal.SIGTERM)\n    os.kill(os.getpid(), signal.SIGHUP)\n"
+                "    print('cleanup ran', flush=True)\n")
+        for name, status in (("SIGTERM", 143), ("SIGHUP", 129)):
+            p = subprocess.run([sys.executable, "-I", "-c", code, replay_testutil.REPLAY_DIR, name],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
+            self.assertEqual((p.returncode, p.stdout), (status, "cleanup ran\n"), name)
+
+
+class RemoveTreeTest(TempDirTest):
+    def test_read_only_directories(self):
+        self.write("tree/a/file", b"x")
+        self.write("tree/a/b/c/file", b"y", 0o400)
+        os.symlink(self.path("outside"), self.path("tree", "a", "link"))
+        self.write("outside/kept", b"z")
+        mode = os.stat(self.path("outside")).st_mode
+        self.write("tree/none/x/file", b"w")
+        self.write("tree/read/x/file", b"v")
+        for d, bits in (("tree/a/b/c", 0o555), ("tree/a/b", 0o555), ("tree/a", 0o555), ("tree/none", 0),
+                        ("tree/read", 0o400)):
+            os.chmod(self.path(d), bits)
+        pr.remove_tree(self.path("tree"))
+        self.assertFalse(os.path.lexists(self.path("tree")))
+        self.assertTrue(os.path.exists(self.path("outside", "kept")))
+        self.assertEqual(os.stat(self.path("outside")).st_mode, mode)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads and removes a directory without permissions")
+    def test_access_stays_denied(self):
+        self.write("tree/closed/file", b"x")
+        os.chmod(self.path("tree", "closed"), 0)
+        self.addCleanup(os.chmod, self.path("tree", "closed"), 0o700)
+        with unittest.mock.patch("os.chmod"):
+            with self.assertRaises(PermissionError):
+                pr.remove_tree(self.path("tree"))
 
 
 class PathspecTest(unittest.TestCase):
