@@ -26,8 +26,6 @@ bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params&
 
 /* POS FUNCTIONS */
 ::int64_t GetProofOfStakeReward(::int64_t nCoinAge, unsigned int nBits, ::int64_t nTime);
-unsigned int ComputeMinWork(unsigned int nBase, ::int64_t nTime);
-unsigned int ComputeMinStake(unsigned int nBase, ::int64_t nTime, unsigned int nBlockTime);
 /* POS FUNCTIONS */
 
 #endif // BITCOIN_POW_H
