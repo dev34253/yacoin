@@ -17,7 +17,9 @@ place of the stub, {"backend": "replay", "program": PATH, "image": ID} for
 the build backend with PATH in place of the build, replayed with its node
 in a container of the image ID, or {"raise": true} for a stub that raises. With the build
 backend, "options" and "node_args" (lists) go to replay.py run, before the
-program and after --. With
+program and after --, and with "watch": {"interval": N, "low_after": GLOB}
+the replay step reads the free space every N seconds, 0 bytes once a path
+matches GLOB and 2**62 bytes before. With
 "program": PATH the stub keeps PATH as the run's program, as the build
 backend keeps its build; with "sleep": N
 and "marker": PATH the stub creates PATH and then sleeps N seconds; with
@@ -34,6 +36,7 @@ SIGTERM and SIGHUP are handled as by replay-pr.py.
 """
 
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -131,7 +134,12 @@ def main(argv):
     if result.get("backend") == "replay":
         build.Build = given_program(result["program"], result["image"])
     if result.get("backend") in ("build", "replay"):
-        backend = build.Backend(result.get("options", ()), result.get("node_args", ()))
+        watch = {}
+        if "watch" in result:
+            low_after = result["watch"]["low_after"]
+            watch = {"interval": result["watch"]["interval"],
+                     "free_space": lambda path: 0 if glob.glob(low_after) else 2 ** 62}
+        backend = build.Backend(result.get("options", ()), result.get("node_args", ()), **watch)
     else:
         backend = Stub(result, calls)
     code = pr.main(pr.parse_args([number]), backend, config, sleep=sleeps.append, timeout=1)

@@ -388,7 +388,7 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 | `reference_dir` | absolute path of the reference folder (below), without `:` or `,` |
 | `reference_sums_sha256` | the SHA-256 of `SHA256SUMS`, 64 lowercase hex digits |
 | `state_dir` | absolute path of the command's state folder, not writable by group or others, without `:` or `,` |
-| `free_space_floor_gb` | integer from 1 to 1000000: the free space the state folder's file system needs, in GB of 10^9 bytes |
+| `free_space_floor_gb` | integer from 1 to 1000000: the free space the state folder's file system needs at the start and during the replay, in GB of 10^9 bytes; it must also cover what both run slots, their build steps included, can write in the 5 seconds between two readings |
 | `token_file` | absolute path of a file without permissions for group or others, holding a GitHub token of 1 to 255 visible ASCII characters and an optional final newline |
 | `container_runtime` | `docker` (a rootful Docker daemon) or `podman` (rootless Podman) |
 | `container_command` | the runtime's command: a list of non-empty strings whose first is the absolute path of an executable file, for example `["/usr/bin/podman"]` |
@@ -503,7 +503,14 @@ one, replays it:
 
    The node uses the default ports in the container's own network namespace. The output of `replay.py` goes to
    `RUN/build/replay.log`, the node's standard output and error to `RUN/replay/out/node-stdout.log` and
-   `node-stderr.log`. After the replay the command removes the container (`rm -f`);
+   `node-stderr.log`. After the replay the command removes the container (`rm -f`). While `replay.py` runs, the
+   command reads the free space of the state folder's file system when it starts, every 5 seconds and when it has
+   ended; a reading below the floor, or one that fails, stops the replay: the command kills `replay.py` (SIGKILL),
+   removes the container (`rm -f`, each given 60 seconds) every second while a process's command line names it,
+   for at most 60 seconds, and once more a second after none does, reads nothing of `RUN/replay/out` and runs no
+   comparison; the result is `incomplete-other` with the text `stopped: free space below the floor: ...` or
+   `stopped: the free space cannot be read: ...`, which also names any process still naming the container. A stop
+   of `replay-pr.py` during a step ends that step's container in the same way;
 8. reads the replay's report when `replay.py` ended with 0 or 1, `RUN/replay/out` is the real directory
    `RUN/replay/out` (not a symbolic link) and its `report.json`, `heights.tsv.gz` and `failures.tsv` are regular
    files; when `replay.py` ended with 0 and the report is complete, or with 1 and the report is incomplete, checks
@@ -523,8 +530,9 @@ image ID, no `yacoind`, a program that is no build of the head, an exception) is
 status. A stop of `replay-pr.py` sets no status (below); so does a stop of the node's container (`docker stop`,
 `podman stop`), which makes `replay.py` exit with 3: `replay.py` exits with 3 and writes no report when the node's
 container command ends with exit status 125, 126, 127 or 137, or by a signal. An out-of-memory kill of the node and
-the node's own exit status 137 set none either, nor does a reference folder that changed during the replay
-(refused). A SIGTERM sent to the node itself (for example `docker kill -s TERM`) counts as the node's own exit.
+the node's own exit status 137 set none either, nor does a replay stopped below the free-space floor or a reference
+folder that changed during the replay (refused). A SIGTERM sent to the node itself (for example
+`docker kill -s TERM`) counts as the node's own exit.
 
 The node can write its data directory `RUN/replay/out/datadir` and its container's own file system, and it decides
 what its output files `RUN/replay/out/node-stdout.log` and `node-stderr.log` hold (with `podman`, the runtime's log
@@ -554,6 +562,9 @@ of candidates in the list of replayed programs and the append (`programs.append`
 `not appended:` with the reason); the number of reference files and the `binary`, `commit`,
 `start_time` and `end_time` of `master/report.json` (null where it has none); the build (runtime and command,
 image tag, ID and the Dockerfile's SHA-256, the tool versions, each step's command, exit status, seconds and log,
+for the replay step the free space read (the floor, the interval, the number of readings, the lowest reading, and a
+stop: its seconds, the reading or why it failed), for a stopped step the exit statuses of `rm -f` and the processes
+still naming the container,
 the program's path, size, SHA-256, version and date strings and region offsets, the comparisons with their verdicts
 and differing bytes, whether the source tree was removed; the replay's report path, status, incomplete reasons,
 tip and the node's exit status or signal, and each comparison's command, exit status and output); the

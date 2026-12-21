@@ -29,7 +29,9 @@ only master's report of another chain it differs from that one: failure.
 A block whose previous block is not in the block files makes the replay
 incomplete: failure, with the replay's tip and the node's exit in the
 report. A replay ended by a signal leaves no report: no status, and the
-container is removed. A byte of a listed block file of the reference
+container is removed. A reading of the free space below the floor once
+the node runs stops the replay: no status, the container removed, no node
+left, nothing appended. A byte of a listed block file of the reference
 folder changed during the replay refuses the run before the comparisons:
 no status, nothing appended.
 """
@@ -83,6 +85,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
             self.test_master_differs()
             self.test_block_not_taken()
             self.test_signal()
+            self.test_free_space_below_the_floor()
             self.test_reference_changed()
         finally:
             self.api.stop()
@@ -340,6 +343,35 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         assert_equal(rec, {"report": None, "comparisons": []})
         assert_equal([c["step"] for c in calls], ["replay", "rm"])
         assert not os.path.exists(os.path.join(self.the_run_dir(), "replay", "out", "report.json"))
+        assert not os.path.exists(self.list_path())
+
+    def test_free_space_below_the_floor(self):
+        self.replay_case("the free space below the floor once the node runs: stopped, no status")
+        marker = os.path.join(self.case, "node-running")
+        self.control["node_marker"] = marker
+        self.stub["watch"] = {"interval": 0.1, "low_after": marker}
+        r = self.run(1)
+        assert_equal(r.posts(), [])
+        assert_equal((r.report["outcome"], r.report["status"]["result"]), ("incomplete-other", "none"))
+        floor = self.config["free_space_floor_gb"] * 10 ** 9
+        assert_equal(r.report["result"]["detail"], "stopped: free space below the floor: 0 bytes, the floor %d bytes"
+                     % floor)
+        step = r.report["build"]["steps"][-1]
+        assert_equal((step["step"], step["exit_status"]), ("replay", -9))
+        watch = step["free_space"]
+        assert_equal((watch["floor_bytes"], watch["interval_seconds"], watch["lowest_bytes"]), (floor, 0.1, 0))
+        assert_greater_than(watch["readings"], 1)
+        assert_equal((watch["stopped"]["bytes"], watch["stopped"]["processes_left"]), (0, []))
+        rec, calls = self.replay_record(r)
+        assert_equal(rec, {"report": None, "comparisons": []})
+        assert_equal(watch["stopped"]["rm_exit_statuses"], [0] * (len(calls) - 2))
+        assert_equal([c["argv"] for c in calls[1:]], [["rm", "-f", calls[0]["opts"]["--name"][0]]] * (len(calls) - 1))
+        # The node the fake container command ran has ended (or waits to be reaped).
+        with open(marker) as f:
+            stat = "/proc/%s/stat" % f.read()
+        if os.path.exists(stat):
+            with open(stat) as f:
+                assert_equal(f.read().rsplit(")", 1)[1].split()[0], "Z")
         assert not os.path.exists(self.list_path())
 
     def test_reference_changed(self):
