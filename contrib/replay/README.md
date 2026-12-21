@@ -420,7 +420,8 @@ refuses the run before anything is sent. Otherwise the command writes its report
    `digest/heights.tsv.gz`, `master/report.json`, `master/heights.tsv.gz` and `expected-failures` is not listed, a
    listed file is missing or differs, a regular file is not listed, the folder holds anything other than regular files
    and directories, `digest/report.json` is not the report of a complete `digest`, `master/report.json` is not the
-   report of a complete `run`, or `expected-failures` cannot be read as `compare` reads it;
+   report of a complete `run`, or `expected-failures` cannot be read as `compare` reads it; the same check is made
+   again after the replay (step 8 of the build-and-replay step);
 6. runs the build-and-replay step (below): its result is `identical`, `different`, `incomplete-build` or
    `incomplete-other`, with a text that is printed and kept in the report, and the commit it built; a result for
    another commit than the head is `incomplete-other`;
@@ -505,7 +506,9 @@ one, replays it:
    `node-stderr.log`. After the replay the command removes the container (`rm -f`);
 8. reads the replay's report when `replay.py` ended with 0 or 1, `RUN/replay/out` is the real directory
    `RUN/replay/out` (not a symbolic link) and its `report.json`, `heights.tsv.gz` and `failures.tsv` are regular
-   files; when `replay.py` ended with 0 and the report is complete, or with 1 and the report is incomplete, runs
+   files; when `replay.py` ended with 0 and the report is complete, or with 1 and the report is incomplete, checks
+   the reference folder again as in step 5 and refuses the run when the check fails (the reason begins with
+   `after the replay:` and names the file), then runs
    `replay.py compare --expected-failures <reference folder>/expected-failures` of this directory on the host, once
    with `digest/` and once with `master/` as the first report and `RUN/replay/out` as the second;
 9. decides the result: `identical` when the replay ended with 0, its report is complete and both comparisons ended
@@ -520,8 +523,8 @@ image ID, no `yacoind`, a program that is no build of the head, an exception) is
 status. A stop of `replay-pr.py` sets no status (below); so does a stop of the node's container (`docker stop`,
 `podman stop`), which makes `replay.py` exit with 3: `replay.py` exits with 3 and writes no report when the node's
 container command ends with exit status 125, 126, 127 or 137, or by a signal. An out-of-memory kill of the node and
-the node's own exit status 137 set none either. A SIGTERM sent to the node itself (for example `docker kill -s TERM`)
-counts as the node's own exit.
+the node's own exit status 137 set none either, nor does a reference folder that changed during the replay
+(refused). A SIGTERM sent to the node itself (for example `docker kill -s TERM`) counts as the node's own exit.
 
 The node can write its data directory `RUN/replay/out/datadir` and its container's own file system, and it decides
 what its output files `RUN/replay/out/node-stdout.log` and `node-stderr.log` hold (with `podman`, the runtime's log

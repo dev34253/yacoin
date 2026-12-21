@@ -2,8 +2,8 @@
 a container from the head's own ci/containers/Dockerfile.debian.13 and
 compares it with the replayed programs; without an equal one, replays it
 with this directory's replay.py on the host, the node in a container of
-the same image, and compares the replay with the reference folder's
-digest and master's report."""
+the same image, checks the reference folder again and compares the replay
+with the reference folder's digest and master's report."""
 
 import hashlib
 import json
@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import pr, programs
+from . import pr, prconfig, programs
 from .runner import CONTAINER_BINARY, CONTAINER_DATADIR, file_sha256
 
 DOCKERFILE = os.path.join("ci", "containers", "Dockerfile.debian.13")
@@ -166,8 +166,9 @@ class Build:
         return self.replay(image)
 
     def replay(self, image):
-        """Replays RUN/yacoind, the node in a container, and compares the
-        replay with the reference digest and master's report."""
+        """Replays RUN/yacoind, the node in a container, checks the reference
+        folder again and compares the replay with the reference digest and
+        master's report; a failed check raises Refused."""
         r, c = self.r, self.r.config
         out = os.path.join(r.run_dir, "replay")
         os.mkdir(out, 0o700)
@@ -185,6 +186,10 @@ class Build:
                        incomplete_reasons=rep.get("incomplete_reasons"), tip=rep.get("tip"),
                        node_exit_status=rep.get("exit_status"), node_exit_signal=rep.get("exit_signal"))
         if (code, rec.get("status")) in AGREE:
+            try:
+                prconfig.check_reference(c.reference_dir, c.reference_sums_sha256)
+            except prconfig.Refused as e:
+                raise prconfig.Refused("after the replay: %s" % e)
             for ref in ("digest", "master"):
                 rec["comparisons"].append(self.compare(ref, os.path.dirname(rec["report"])))
         result = outcome(code, rec.get("status"), {x["with"]: (x["exit_status"], x["output"]) for x in rec["comparisons"]})

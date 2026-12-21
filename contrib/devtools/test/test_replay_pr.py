@@ -838,13 +838,28 @@ class OutcomeTest(unittest.TestCase):
 
 
 class ReplayStepTest(TempDirTest):
-    """Build.replay with the replay step and the comparisons stubbed."""
+    """Build.replay with the replay step and the comparisons stubbed, on a
+    reference folder made by the test."""
 
-    def replay(self, run, code, status):
+    def reference(self):
+        """The reference folder ref/ with the layout's files and its
+        SHA256SUMS, made again for each call; the SHA-256 of SHA256SUMS."""
+        if os.path.exists(self.path("ref")):
+            shutil.rmtree(self.path("ref"))
+        for rel, data in LAYOUT_FILES.items():
+            self.write(os.path.join("ref", rel), data, 0o644)
+        sums = "".join("%s  %s\n" % (sha(data), rel) for rel, data in sorted(LAYOUT_FILES.items())).encode()
+        self.write(os.path.join("ref", "SHA256SUMS"), sums, 0o644)
+        return sha(sums)
+
+    def replay(self, run, code, status, change=None):
+        """The result of Build.replay when the stubbed replay step ends with
+        code and writes a report of status (none for None) and then applies
+        change to the reference folder; the number of comparisons."""
         run_dir = self.path(run)
         os.makedirs(run_dir)
-        config = collections.namedtuple("C", "container_runtime container_command reference_dir")(
-            "docker", ["/usr/bin/docker"], self.path("ref"))
+        config = collections.namedtuple("C", "container_runtime container_command reference_dir reference_sums_sha256")(
+            "docker", ["/usr/bin/docker"], self.path("ref"), self.reference())
         request = collections.namedtuple("R", "run_dir config head record")(run_dir, config, HEAD, {"steps": []})
         b = build.Build(request)
         os.makedirs(b.logs)
@@ -854,14 +869,19 @@ class ReplayStepTest(TempDirTest):
                 for name, data in (("report.json", json.dumps({"status": status})), ("heights.tsv.gz", "h"),
                                    ("failures.tsv", "f")):
                     self.write(os.path.join(run, "replay", "out", name), data)
+            if change:
+                change(self.path("ref"))
             return code
 
         with unittest.mock.patch.object(b, "step", side_effect=step), \
                 unittest.mock.patch.object(b, "remove_container") as rm, \
                 unittest.mock.patch.object(b, "compare", side_effect=lambda ref, out: {
                     "with": ref, "argv": [], "exit_status": 0, "output": "identical\n"}) as compare:
-            result = b.replay("sha256:" + "ab" * 32)
-        rm.assert_called_once_with("yacoin-replay-%s-replay" % run)
+            try:
+                result = b.replay("sha256:" + "ab" * 32)
+            finally:
+                rm.assert_called_once_with("yacoin-replay-%s-replay" % run)
+                self.compared = compare.call_count
         return result, compare.call_count
 
     def test_exit_status_and_report_status(self):
@@ -881,6 +901,47 @@ class ReplayStepTest(TempDirTest):
                                     result.detail)
                 else:
                     self.assertEqual(result.detail, detail)
+
+    def test_reference_checked_again(self):
+        def flip(rel):
+            def change(ref):
+                with open(os.path.join(ref, rel), "r+b") as f:
+                    data = f.read()
+                    f.seek(len(data) - 1)
+                    f.write(bytes([data[-1] ^ 1]))
+            return change
+
+        def remove(rel):
+            return lambda ref: os.remove(os.path.join(ref, rel))
+
+        def add(rel):
+            return lambda ref: open(os.path.join(ref, rel), "wb").close()
+
+        n = 0
+        for code, status, change, reason in (
+                (0, "complete", flip("blocks/blk00000.dat"), "blocks/blk00000.dat does not match SHA256SUMS"),
+                (0, "complete", remove("digest/heights.tsv.gz"), "digest/heights.tsv.gz is missing"),
+                (0, "complete", add("blocks/blk00001.dat"), "blocks/blk00001.dat is not listed in SHA256SUMS"),
+                (0, "complete", flip("SHA256SUMS"), "SHA256SUMS has SHA-256 "),
+                (1, "incomplete", flip("blocks/blk00000.dat"), "blocks/blk00000.dat does not match SHA256SUMS")):
+            n += 1
+            with self.subTest(code=code, reason=reason):
+                with self.assertRaises(prconfig.Refused) as cm:
+                    self.replay("c%d" % n, code, status, change)
+                self.assertTrue(str(cm.exception).startswith("after the replay: reference: " + reason),
+                                str(cm.exception))
+                self.assertEqual(self.compared, 0)
+
+    def test_reference_not_checked_without_comparisons(self):
+        def change(ref):
+            os.remove(os.path.join(ref, "blocks", "blk00000.dat"))
+
+        for run, code, status in (("n1", 3, None), ("n2", 0, "incomplete"), ("n3", 1, "complete")):
+            with self.subTest(code=code, status=status), \
+                    unittest.mock.patch.object(prconfig, "check_reference") as check:
+                result, called = self.replay(run, code, status, change)
+                self.assertEqual((result.outcome, called), ("incomplete-other", 0))
+                check.assert_not_called()
 
 
 class ReplayReportTest(TempDirTest):

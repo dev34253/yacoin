@@ -84,7 +84,8 @@ TOOLS = ["gcc (Debian 14.2.0-19) 14.2.0", "g++ (Debian 14.2.0-19) 14.2.0", "GNU 
 # the command's exit status (128 + N for signal N); with "replay": "signal"
 # it sends its parent SIGTERM and exits 143 on the SIGTERM passed on; with
 # "replay_marker" it creates the marker and waits; otherwise it exits 125
-# without running anything.
+# without running anything. With "change_reference": PATH it first changes
+# the last byte of the file PATH.
 FAKE_RUNTIME = """#!%(python)s -I
 import json, os, shutil, signal, subprocess, sys, time
 CALLS, CONTROL = %(calls)r, %(control)r
@@ -180,6 +181,11 @@ if opts["--name"][0].endswith("-replay"):
                     return opt + eq + mapped + value[len(path):]
             return arg
 
+        if control.get("change_reference"):
+            with open(control["change_reference"], "r+b") as f:
+                data = f.read()
+                f.seek(len(data) - 1)
+                f.write(bytes([data[-1] ^ 1]))
         if control.get("replay_marker"):
             open(control["replay_marker"], "w").close()
             time.sleep(60)

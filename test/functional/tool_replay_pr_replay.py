@@ -29,7 +29,9 @@ only master's report of another chain it differs from that one: failure.
 A block whose previous block is not in the block files makes the replay
 incomplete: failure, with the replay's tip and the node's exit in the
 report. A replay ended by a signal leaves no report: no status, and the
-container is removed.
+container is removed. A byte of a listed block file of the reference
+folder changed during the replay refuses the run before the comparisons:
+no status, nothing appended.
 """
 
 import json
@@ -81,6 +83,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
             self.test_master_differs()
             self.test_block_not_taken()
             self.test_signal()
+            self.test_reference_changed()
         finally:
             self.api.stop()
             self.other.stop()
@@ -337,6 +340,21 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         assert_equal(rec, {"report": None, "comparisons": []})
         assert_equal([c["step"] for c in calls], ["replay", "rm"])
         assert not os.path.exists(os.path.join(self.the_run_dir(), "replay", "out", "report.json"))
+        assert not os.path.exists(self.list_path())
+
+    def test_reference_changed(self):
+        self.replay_case("a byte of a listed block file of the reference folder changed during the replay: refused, "
+                         "no status")
+        self.control["change_reference"] = os.path.join(self.case, "reference", self.last_file)
+        r = self.run(2)
+        reason = "after the replay: reference: %s does not match SHA256SUMS" % self.last_file
+        self.refused(r, reason)
+        assert_equal(r.report["reason"], reason)
+        assert_equal(r.report["step"], "build and replay")
+        rec, calls = self.replay_record(r)
+        assert_equal(rec["status"], "complete")
+        assert_equal(rec["comparisons"], [])
+        assert_equal([c["step"] for c in calls], ["replay", "rm"])
         assert not os.path.exists(self.list_path())
 
 
