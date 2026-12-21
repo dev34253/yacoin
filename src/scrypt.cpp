@@ -26,11 +26,6 @@
  * This file was originally written by Colin Percival as part of the Tarsnap
  * online backup system.
  */
-#ifdef _MSC_VER
-    #include <stdint.h>
-
-    #include "msvc_warnings.push.h"
-#endif
 
 #include <stdlib.h>
 
@@ -180,6 +175,3 @@ void scrypt_buffer_free(void *scratchpad)
 {
     free(scratchpad);
 }
-#ifdef _MSC_VER
-    #include "msvc_warnings.pop.h"
-#endif

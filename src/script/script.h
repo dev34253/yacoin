@@ -429,9 +429,7 @@ public:
     CScript() { }
     CScript(const CScript& b) : std::vector< ::uint8_t>(b.begin(), b.end()) { }
     CScript(const_iterator pbegin, const_iterator pend) : std::vector< ::uint8_t>(pbegin, pend) { }
-#ifndef _MSC_VER
     CScript(const uint8_t* pbegin, const uint8_t* pend) : std::vector<uint8_t>(pbegin, pend) { }
-#endif
 
     ADD_SERIALIZE_METHODS;
 
