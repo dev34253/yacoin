@@ -12,7 +12,9 @@ http:// loopback address, otherwise the driver exits with status 2 before
 it sends anything. STUB_JSON holds the result the stub returns (outcome,
 kind, compared_with, detail, and commit, the request's head when it is
 not given), {"backend": "build"} for the build backend of replay-pr.py in
-place of the stub, or {"raise": true} for a stub that raises; with "sleep": N
+place of the stub, or {"raise": true} for a stub that raises; with
+"program": PATH the stub keeps PATH as the run's program, as the build
+backend keeps its build; with "sleep": N
 and "marker": PATH the stub creates PATH and then sleeps N seconds; with
 "error_after": true the status rule raises after the stub returned; with
 "move_pin": true it moves the head's pin to master; with "hold_lock":
@@ -27,8 +29,10 @@ SIGTERM and SIGHUP are handled as by replay-pr.py.
 """
 
 import fcntl
+import hashlib
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -49,6 +53,11 @@ class Stub:
             json.dump({"number": request.number, "head": request.head, "base": request.base,
                        "master": request.master, "git_dir": request.git_dir, "run_dir": request.run_dir,
                        "reference": request.reference, "head_ref": request.head_ref, "pins": pins.strip()}, f)
+        if self.result.get("program"):
+            kept = os.path.join(request.run_dir, "yacoind")
+            shutil.copyfile(self.result["program"], kept)
+            with open(kept, "rb") as f:
+                request.record["program"] = {"path": kept, "sha256": hashlib.sha256(f.read()).hexdigest()}
         if self.result.get("marker"):
             open(self.result["marker"], "w").close()
             time.sleep(self.result["sleep"])

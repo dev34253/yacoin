@@ -405,9 +405,11 @@ refuses the run before anything is sent. Otherwise the command writes its report
 6. runs the build-and-replay step (below): its result is `identical`, `different`, `incomplete-build` or
    `incomplete-other`, with a text that is printed and kept in the report, and the commit it built; a result for
    another commit than the head is `incomplete-other`;
-7. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
+7. after an `identical` replay of the head (not a program comparison), appends the head's program to the list of
+   replayed programs (below);
+8. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
    fails now or the head moved;
-8. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
+9. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
    replaced by a program comparison with <short sha>: identical` when the head's program equals that commit's
    replayed program; `different` and `incomplete-build`: `failure`, `not identical`; anything else: no status. After
    a POST that failed, it reads the combined status once: the status is confirmed, not set or unknown. After
@@ -433,6 +435,16 @@ program's SHA-256), `commit` (40 lowercase hex digits), `kind`, `result` and `re
 "<path of its report>"}`. Each program file is `STATE/programs/S/<sha256>`. A missing list is an empty one, so a new
 reference folder starts with an empty list. An entry with the kind `full replay` and the result `identical` is a
 candidate; the other entries are not used and their files are not read.
+
+The command appends to the list only the result of a replay of the head's program that is `identical`, never the
+result of a program comparison. It creates `STATE/programs/` and `STATE/programs/S/` with mode 0700 where they are
+missing; then, under `STATE/slots/programs.lock`, it writes the program file (mode 0400) when it is missing, and
+appends the line with the kind `full replay`, the result `identical` and the run's report, on a line of its own
+also when the list's last line has no newline. A program that is already listed as an identical full replay is not
+appended again. The program file must still have the SHA-256 of the build, and an existing program file with other
+content is not overwritten. When the append fails, it is logged and kept in the report, with the reason of a
+refusal or the class of any other error; the status and the exit status do not change. The entry stays when the
+run is refused later, for example because the head moved.
 
 The **build-and-replay step** builds the head's `yacoind` and compares it with the candidates:
 
@@ -480,7 +492,8 @@ The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the
 command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
 configuration without the token; the times; the step reached; the slot and the free space; the pull request, check
 runs and `replay` status read; the fetched `master` and head, the merge base and the product-tree files; the number
-of candidates in the list of replayed programs; the number of reference files and the `binary`, `commit`,
+of candidates in the list of replayed programs and the append (`programs.append`: `appended`, `already listed` or
+`not appended:` with the reason); the number of reference files and the `binary`, `commit`,
 `start_time` and `end_time` of `master/report.json` (null where it has none); the build (runtime and command,
 image tag, ID and the Dockerfile's SHA-256, the tool versions, each step's command, exit status, seconds and log,
 the program's path, size, SHA-256, version and date strings and region offsets, the comparisons with their verdicts

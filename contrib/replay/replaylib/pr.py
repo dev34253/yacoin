@@ -1,7 +1,8 @@
 """The run of replay-pr.py for one pull request: the guards, the inputs
 from GitHub and from a git mirror in the state folder, the product-tree
-difference, the build-and-replay step behind an interface, the re-check,
-the status rule and the run's report."""
+difference, the build-and-replay step behind an interface, the append to
+the replayed-programs list, the re-check, the status rule and the run's
+report."""
 
 import argparse
 import collections
@@ -234,6 +235,8 @@ class Run:
         rep["build"] = {}
         result = self.build_and_replay(Request(n, head, base, master, self.git_dir, self.run_dir, c, reference, log,
                                                self.head_ref, rep["build"], candidates))
+        self.step("list")
+        self.append(result, head)
         self.step("re-check")
         rep["recheck"] = self.client.pull(n)
         if rep["recheck"]["head"] != head:
@@ -300,6 +303,23 @@ class Run:
         self.rep["outcome"] = result.outcome
         say(result.outcome + (": " + result.detail if result.detail else ""))
         return result
+
+    def append(self, result, head):
+        """Appends the head's program to the replayed-programs list after an
+        identical replay; a failure is recorded and logged only."""
+        if result.outcome != "identical" or result.compared_with is not None:
+            return
+        program, c = self.rep["build"].get("program"), self.config
+        try:
+            if not program:
+                raise Refused("no program")
+            done = programs.append(c.state_dir, c.reference_sums_sha256, program["path"], {
+                "sha256": program["sha256"], "commit": head, "kind": result.kind, "result": result.outcome,
+                "report": self.report_path})
+        except Exception as e:
+            done = "not appended: %s" % (e if isinstance(e, Refused) else type(e).__name__)
+            log(done)
+        self.rep["programs"]["append"] = done
 
     def set_status(self, result, head, before):
         code = 0 if result.outcome == "identical" else 1

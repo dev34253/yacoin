@@ -670,6 +670,55 @@ class StatusRuleTest(unittest.TestCase):
 
 
 
+class AppendStepTest(TempDirTest):
+    def run_with(self, result, program=True):
+        """pr.Run.append of result after a build that kept a synthetic program."""
+        for d in ("slots", "runs/r1"):
+            os.makedirs(self.path(d), exist_ok=True)
+        data = b"a program"
+        self.write("runs/r1/yacoind", data, 0o500)
+        run = pr.Run.__new__(pr.Run)
+        run.config = collections.namedtuple("C", "state_dir reference_sums_sha256")(self.tmp, "c3" * 32)
+        run.report_path = self.path("runs", "r1", "report.json")
+        run.rep = {"build": {"program": {"path": self.path("runs", "r1", "yacoind"), "sha256": sha(data)}}
+                   if program else {}, "programs": {"candidates": 0}}
+        err = io.StringIO()
+        with unittest.mock.patch("sys.stderr", err):
+            run.append(result, HEAD)
+        self.list = self.path("programs", "c3" * 32, "list.jsonl")
+        return run.rep["programs"].get("append"), err.getvalue()
+
+    def test_appended(self):
+        R = pr.Result
+        done, _ = self.run_with(R("identical", "full replay", None, "", HEAD))
+        self.assertEqual(done, "appended")
+        with open(self.list) as f:
+            self.assertEqual(json.loads(f.read()), {"sha256": sha(b"a program"), "commit": HEAD, "kind": "full replay",
+                                                    "result": "identical", "report": self.path("runs", "r1",
+                                                                                               "report.json")})
+
+    def test_not_a_replay(self):
+        R = pr.Result
+        for result in (R("identical", "full replay", OTHER, "", HEAD), R("different", "full replay", None, "x", HEAD),
+                       R("incomplete-build", "full replay", None, "x", HEAD), R("incomplete-other", None, None, "x", None)):
+            self.assertEqual(self.run_with(result), (None, ""))
+            self.assertFalse(os.path.exists(self.list))
+
+    def test_failures_recorded(self):
+        R = pr.Result
+        identical = R("identical", "full replay", None, "", HEAD)
+        done, err = self.run_with(identical, program=False)
+        self.assertEqual(done, "not appended: no program")
+        self.assertIn("not appended: no program", err)
+        for exc, want in ((prconfig.Refused("the list changed"), "not appended: the list changed"),
+                          (PermissionError(13, "denied"), "not appended: PermissionError"),
+                          (RuntimeError("x"), "not appended: RuntimeError")):
+            with unittest.mock.patch("replaylib.programs.append", side_effect=exc):
+                done, err = self.run_with(identical)
+            self.assertEqual(done, want)
+            self.assertIn(want, err)
+
+
 class ContainerArgvTest(unittest.TestCase):
     def test_table(self):
         config = collections.namedtuple("C", "container_runtime container_command")

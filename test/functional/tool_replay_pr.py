@@ -14,7 +14,9 @@ fake container command written by the test: it records its arguments,
 answers the image build with an image ID, writes a planted synthetic
 program at the make step, or fails a chosen step.
 
-An identical result sets the status success with the kind and the commit,
+An identical result sets the status success with the kind and the commit
+and, when it is not a program comparison, appends the run's program to the
+list of replayed programs (also when the run is refused afterwards),
 a different or build-incomplete result sets failure "not identical", any
 other result sets nothing, also when the step raises. Each refusal
 (configuration, run slots, free space, the reference folder and its
@@ -553,6 +555,27 @@ class ToolReplayPrTest(BitcoinTestFramework):
                      % (run_id, self.head, run_id, self.master))
         assert_equal(rep["pins"], "removed")
         assert_equal(self.replay_refs(), "")
+        assert_equal(rep["programs"], {"candidates": 0, "append": "not appended: no program"})
+
+        self.new_case("identical with the run's program: the program appended to the list")
+        program_path = os.path.join(self.case, "planted-yacoind")
+        with open(program_path, "wb") as f:
+            f.write(program(self.head))
+        self.stub["program"] = program_path
+        r = self.run(0)
+        self.status_posted(r, "success", "full replay of %s: identical" % self.head[:8])
+        assert_equal(r.report["programs"]["append"], "appended")
+        self.assert_listed(program(self.head), r.calls["run_dir"])
+
+        self.new_case("identical, then the head moved: refused, the program stays listed")
+        with open(program_path, "wb") as f:
+            f.write(program(self.head))
+        self.stub["program"] = program_path
+        self.api.answer("GET", "pulls/7", pull_answer(self.head, self.base), pull_answer(self.moved, self.base))
+        r = self.run(2)
+        self.refused(r, "head moved", stub_called=True)
+        assert_equal(r.report["programs"]["append"], "appended")
+        self.assert_listed(program(self.head), r.calls["run_dir"])
 
         self.new_case("the head's pin moved during the run: the pins not removed")
         self.stub["move_pin"] = True
@@ -874,6 +897,21 @@ class ToolReplayPrTest(BitcoinTestFramework):
         os.chmod(os.path.join(d, "list.jsonl"), 0o600)
         return sha
 
+    def assert_listed(self, data, run_dir):
+        """The list holds exactly the identical full replay of data by this
+        case's head, with its program file."""
+        sha = sha256(data)
+        d = os.path.join(self.case, "state", "programs", self.config["reference_sums_sha256"])
+        with open(os.path.join(d, "list.jsonl")) as f:
+            assert_equal([json.loads(line) for line in f], [{
+                "sha256": sha, "commit": self.pr_head, "kind": "full replay", "result": "identical",
+                "report": os.path.join(run_dir, "report.json")}])
+        with open(os.path.join(d, sha), "rb") as f:
+            assert_equal(f.read(), data)
+        assert_equal(os.stat(os.path.join(d, sha)).st_mode & 0o777, 0o400)
+        for p in (os.path.dirname(d), d):
+            assert_equal(os.stat(p).st_mode & 0o777, 0o700)
+
     def test_programs_list(self):
         def check(name, change, reason):
             self.new_case(name)
@@ -1101,7 +1139,12 @@ class ToolReplayPrTest(BitcoinTestFramework):
             planted = self.build_case("build with %s: equal to a listed program apart from the regions" % runtime,
                                       container_runtime=runtime)
             sha = self.add_program(self.base, candidate)
+            with open(os.path.join(self.programs_dir(), "list.jsonl"), "rb") as f:
+                listed = f.read()
             r = self.run(0)
+            with open(os.path.join(self.programs_dir(), "list.jsonl"), "rb") as f:
+                assert_equal(f.read(), listed)
+            assert "append" not in r.report["programs"]
             self.status_posted(r, "success", "full replay replaced by a program comparison with %s: identical"
                                % self.base[:8])
             b = r.report["build"]
