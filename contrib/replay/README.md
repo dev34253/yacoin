@@ -488,35 +488,46 @@ one, replays it:
    same offsets are equal when every byte other than the build ID, the 12 digits and the date's digits (not its
    separators or sign) is equal. The first equal candidate gives `identical`, compared with its commit. A
    candidate's file that no longer has its SHA-256 refuses the run;
-7. with no equal candidate, replays the program in one container of the same image, with the options of step 3 and
-   `--network none`, without a working directory, and with these mounts:
+7. with no equal candidate, replays the program with this directory's `replay.py` (of the command, not of the head)
+   on the host, under `nice -n 19` and the command's own Python:
+   `nice -n 19 <python> -I contrib/replay/replay.py run --node-container ARGV RUN/yacoind <reference folder>/blocks
+   RUN/replay/out`, a full replay on the main chain (`RUN/replay/` is made by the command). The node runs in one
+   container of the same image (`ARGV`), with the options of step 3, `--network none`, `--stop-signal SIGKILL`,
+   without a working directory, under `nice -n 19`, and with these mounts:
 
    | Host | Container |
    |---|---|
-   | the reference folder's `blocks/` | `/blocks`, read-only |
-   | this directory (`contrib/replay` of the command, not of the head) | `/harness`, read-only |
+   | `RUN/replay/out/datadir` (the node's data directory) | `/datadir` |
    | `RUN/yacoind` | `/yacoind`, read-only |
-   | `RUN/replay/` (made by the command) | `/replay` |
 
-   The container runs `python3 -I /harness/replay.py run /yacoind /blocks /replay/out` under `nice -n 19`: a full
-   replay on the main chain with the default ports, in the container's own network namespace. Its output goes to
-   `RUN/build/replay.log`. When the container command ends with an exit status other than 0 or 1, the command
-   removes the container (`rm -f`);
-8. reads the replay's report when the container command ended with 0 or 1, `RUN/replay/out` is the real directory
+   The node uses the default ports in the container's own network namespace. The output of `replay.py` goes to
+   `RUN/build/replay.log`, the node's standard output and error to `RUN/replay/out/node-stdout.log` and
+   `node-stderr.log`. After the replay the command removes the container (`rm -f`);
+8. reads the replay's report when `replay.py` ended with 0 or 1, `RUN/replay/out` is the real directory
    `RUN/replay/out` (not a symbolic link) and its `report.json`, `heights.tsv.gz` and `failures.tsv` are regular
-   files; then runs `replay.py compare --expected-failures <reference folder>/expected-failures` of this directory
-   on the host, once with `digest/` and once with `master/` as the first report and `RUN/replay/out` as the second;
+   files; when `replay.py` ended with 0 and the report is complete, or with 1 and the report is incomplete, runs
+   `replay.py compare --expected-failures <reference folder>/expected-failures` of this directory on the host, once
+   with `digest/` and once with `master/` as the first report and `RUN/replay/out` as the second;
 9. decides the result: `identical` when the replay ended with 0, its report is complete and both comparisons ended
    with 0 and printed exactly `identical`; `different` when the replay ended with 0 and its report is complete, and a
    comparison ended with 1 and printed only lines of a difference (`first difference at height`, `status:`, `tip:`,
-   `sections that differ:`); `incomplete-build` for the same comparisons of a replay whose report is incomplete or
-   that ended with 1; `incomplete-other` without a report, when the replay ended with another exit status, and when
-   a comparison ended or printed otherwise.
+   `sections that differ:`); `incomplete-build` for the same comparisons of a replay that ended with 1 and whose
+   report is incomplete; `incomplete-other` without a report, when the replay ended with another exit status or with
+   a report whose status does not go with it, and when a comparison ended or printed otherwise.
 
 Every failure of the build or the container runtime (the checkout, the image, any step, the container command, no
 image ID, no `yacoind`, a program that is no build of the head, an exception) is `incomplete-other` and sets no
-status. The replayed node runs in the same container as `replay.py` and can write `RUN/replay/`; the comparisons and
-the result are made on the host by this directory's code.
+status. A stop of `replay-pr.py` sets no status (below); so does a stop of the node's container (`docker stop`,
+`podman stop`), which makes `replay.py` exit with 3: `replay.py` exits with 3 and writes no report when the node's
+container command ends with exit status 125, 126, 127 or 137, or by a signal. An out-of-memory kill of the node and
+the node's own exit status 137 set none either. A SIGTERM sent to the node itself (for example `docker kill -s TERM`)
+counts as the node's own exit.
+
+The node can write its data directory `RUN/replay/out/datadir` and its container's own file system, and it decides
+what its output files `RUN/replay/out/node-stdout.log` and `node-stderr.log` hold (with `podman`, the runtime's log
+driver may also keep that output). It cannot write `replay.py`'s report files in `RUN/replay/out`, `RUN/yacoind`,
+`RUN/build/`, `RUN/report.json`, the reference folder or anything else in the state folder. `replay.py`, the
+comparisons and the result run on the host with this directory's code.
 `RUN/` keeps `report.json`, `yacoind`, `build/` (a log per step, `image-id` and `config.log`) and `replay/` (the
 replay's report files, its data directory and the node's logs). The images stay in the runtime's store and are
 removed by hand.

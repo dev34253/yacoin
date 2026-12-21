@@ -14,8 +14,8 @@ it sends anything. STUB_JSON holds the result the stub returns (outcome,
 kind, compared_with, detail, and commit, the request's head when it is
 not given), {"backend": "build"} for the build backend of replay-pr.py in
 place of the stub, {"backend": "replay", "program": PATH, "image": ID} for
-the build backend with PATH in place of the build, replayed in a container
-of the image ID, or {"raise": true} for a stub that raises. With the build
+the build backend with PATH in place of the build, replayed with its node
+in a container of the image ID, or {"raise": true} for a stub that raises. With the build
 backend, "options" and "node_args" (lists) go to replay.py run, before the
 program and after --. With
 "program": PATH the stub keeps PATH as the run's program, as the build
