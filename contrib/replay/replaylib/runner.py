@@ -15,7 +15,19 @@ With kill_at_first_invalid_block the node is killed (SIGKILL) as soon as
 its log names the first block it marked invalid before "Done loading";
 the report of such a run has no digest and no block-file check, and the
 data directory (and a snapshot run's block files) are deleted, the node's
-debug.log moved to OUT/debug.log."""
+debug.log moved to OUT/debug.log.
+
+With node_container, a container command up to the node's command line
+that mounts the data directory at /datadir and the binary at /yacoind,
+the node runs in the container: its command line names those paths, the
+ports are not checked and the report has no CPU time and memory. When the
+container command ends with exit status 125 to 127 or 137 or by a signal,
+the run raises NodeContainerFailed and reads nothing more of the data
+directory.
+
+debug.log is read only through no symbolic link and as a regular file;
+after the node, the data directory is read only when it holds nothing but
+directories and regular files."""
 
 import errno
 import hashlib
@@ -23,6 +35,7 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import time
 
@@ -34,6 +47,12 @@ REPORT_FORMAT = 1
 DEFAULT_PORT = 17788
 DEFAULT_RPCPORT = 17789
 POLL_SECONDS = 0.5
+# The paths of the data directory and the binary in the node's container.
+CONTAINER_DATADIR = "/datadir"
+CONTAINER_BINARY = "/yacoind"
+# Exit statuses of the node's container command: the command failed (125
+# to 127), or the container was killed (137).
+CONTAINER_FAILURE = (125, 126, 127, 137)
 
 ISOLATION_ARGS = [
     "-connect=0",
@@ -66,6 +85,11 @@ OWN_OPTIONS = (
 
 class RunRefused(Exception):
     """A precondition of the run does not hold; nothing was started."""
+
+
+class NodeContainerFailed(Exception):
+    """The node's container command ended with an exit status of
+    CONTAINER_FAILURE or by a signal; no report is written."""
 
 
 class Interrupted(Exception):
@@ -151,7 +175,7 @@ def own_option(arg):
     return name if name in OWN_OPTIONS else None
 
 
-def check(binary, source, out, port, rpcport, extra=()):
+def check(binary, source, out, port, rpcport, extra=(), ports=True):
     for arg in extra:
         if own_option(arg):
             raise RunRefused("node argument %s: -%s is set by the script" % (arg, own_option(arg)))
@@ -169,7 +193,7 @@ def check(binary, source, out, port, rpcport, extra=()):
         raise RunRefused("output directory %s is inside the source directory %s" % (out, source))
     if port == rpcport:
         raise RunRefused("--port and --rpcport are the same")
-    for p in (port, rpcport):
+    for p in (port, rpcport) if ports else ():
         if port_in_use(p):
             raise RunRefused("port %d is in use" % p)
 
@@ -222,8 +246,39 @@ def _wait(pid, follower, marks, start, stop_sent, reaped, log, killed=None):
         time.sleep(POLL_SECONDS)
 
 
-def check_modes(out, snapshot, stop_at_height, up_to_height, chain):
+def special_entry(top):
+    """The path, relative to the directory top, of the first entry below it
+    that is neither a directory nor a regular file (by lstat), or None;
+    raises OSError when a directory cannot be listed."""
+    def fail(e):
+        raise e
+    for root, dirs, files in os.walk(top, onerror=fail):
+        for name in dirs + files:
+            mode = os.lstat(os.path.join(root, name)).st_mode
+            if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                return os.path.relpath(os.path.join(root, name), top)
+    return None
+
+
+def unreadable(datadir):
+    """Why the data directory is not read after the node, or None; an error
+    other than those of logscan.NODE_ERRNOS raises."""
+    try:
+        entry = special_entry(datadir)
+    except OSError as e:
+        if e.errno not in logscan.NODE_ERRNOS:
+            raise
+        return "cannot read the data directory: %s" % e.strerror
+    if entry is not None:
+        return "the data directory holds %s, which is neither a directory nor a regular file" % entry
+    return None
+
+
+def check_modes(out, snapshot, stop_at_height, up_to_height, chain, node_container=None, kill=False):
     """Refuses option combinations a run does not take."""
+    if node_container is not None and (snapshot is not None or up_to_height is not None or kill):
+        raise RunRefused("--node-container is not taken with --snapshot, --up-to-height or "
+                         "--kill-at-first-invalid-block")
     if up_to_height is not None:
         if stop_at_height is not None:
             raise RunRefused("--up-to-height is not taken with --stop-at-height")
@@ -300,21 +355,21 @@ def _copy_block_files(files, directory):
 
 def run(binary, source, out, port=DEFAULT_PORT, rpcport=DEFAULT_RPCPORT, dbcache=None, stop_at_height=None,
         extra=(), log=print, snapshot=None, up_to_height=None, chain=None, regtest=False,
-        kill_at_first_invalid_block=False):
+        kill_at_first_invalid_block=False, node_container=None):
     """Runs the replay: a full one, up to height up_to_height of the main
     chain of the data directory chain if given, or from the snapshot
     directory snapshot with the main-chain blocks of chain above it; with
     regtest, on a regtest node; with kill_at_first_invalid_block, the node
-    is killed at the first block it marks invalid. Returns the report dict.
-    Raises RunRefused before anything is created when a precondition does
-    not hold."""
+    is killed at the first block it marks invalid; with node_container, in
+    that container. Returns the report dict. Raises RunRefused before
+    anything is created when a precondition does not hold."""
     binary = os.path.abspath(binary)
     source = os.path.abspath(source)
     out = os.path.abspath(out)
-    check(binary, source, out, port, rpcport, extra)
+    check(binary, source, out, port, rpcport, extra, ports=node_container is None)
     if chain is not None:
         chain = os.path.abspath(chain)
-    check_modes(out, snapshot, stop_at_height, up_to_height, chain)
+    check_modes(out, snapshot, stop_at_height, up_to_height, chain, node_container, kill_at_first_invalid_block)
     meta = None
     if snapshot is not None:
         snapshot = os.path.abspath(snapshot)
@@ -388,10 +443,15 @@ def run(binary, source, out, port=DEFAULT_PORT, rpcport=DEFAULT_RPCPORT, dbcache
     conf = os.path.join(datadir, "yacoin.conf")
     with open(conf, "w") as f:
         f.write(CONF_TEXT)
-    cmd = node_command(binary, datadir, conf, port, rpcport, dbcache, stop_at_height, extra, imports, regtest)
+    if node_container is None:
+        cmd = node_command(binary, datadir, conf, port, rpcport, dbcache, stop_at_height, extra, imports, regtest)
+    else:
+        cmd = list(node_container) + node_command(
+            CONTAINER_BINARY, CONTAINER_DATADIR, CONTAINER_DATADIR + "/yacoin.conf", port, rpcport, dbcache,
+            stop_at_height, extra, None, regtest)
     rep["command"] = cmd
 
-    follower = logscan.LogFollower(os.path.join(chain_dir, "debug.log"))
+    follower = logscan.LogFollower(os.path.join(chain_dir, "debug.log"), datadir)
     marks = {"reindex_finished_seconds": None, "done_loading_seconds": None}
     stop_sent = [False]
     killed = [False] if kill_at_first_invalid_block else None
@@ -469,6 +529,14 @@ def run(binary, source, out, port=DEFAULT_PORT, rpcport=DEFAULT_RPCPORT, dbcache
         log("cannot start the node: %s" % start_error)
         return _not_started(out, rep, phases, ["cannot start the node: %s" % start_error])
     node_seconds = time.monotonic() - start
+    exit_status = os.WEXITSTATUS(status) if os.WIFEXITED(status) else None
+    exit_signal = signal.Signals(os.WTERMSIG(status)).name if os.WIFSIGNALED(status) else None
+    # Reaped by os.wait4 above; tell the Popen object.
+    proc.returncode = exit_status if exit_signal is None else -os.WTERMSIG(status)
+    if node_container is not None and (exit_signal is not None or exit_status in CONTAINER_FAILURE):
+        follower.close()
+        raise NodeContainerFailed("the node's container command ended with %s" % (
+            "signal %s" % exit_signal if exit_signal else "exit status %d" % exit_status))
     try:
         follower.finish()
         invalid = follower.scanner.invalid_block if kill_at_first_invalid_block else None
@@ -477,19 +545,17 @@ def run(binary, source, out, port=DEFAULT_PORT, rpcport=DEFAULT_RPCPORT, dbcache
     finally:
         if hold:
             signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
-    exit_status = os.WEXITSTATUS(status) if os.WIFEXITED(status) else None
-    exit_signal = signal.Signals(os.WTERMSIG(status)).name if os.WIFSIGNALED(status) else None
-    # Reaped by os.wait4 above; tell the Popen object.
-    proc.returncode = exit_status if exit_signal is None else -os.WTERMSIG(status)
+    # With a container, the rusage is the container command's.
+    measured = node_container is None
     rep.update({
         "end_time": utc_now(),
         "exit_status": exit_status,
         "exit_signal": exit_signal,
         "wall_seconds": round(node_seconds, 3),
-        "user_seconds": round(rusage.ru_utime, 3),
-        "system_seconds": round(rusage.ru_stime, 3),
-        "cpu_seconds": round(rusage.ru_utime + rusage.ru_stime, 3),
-        "peak_rss_kib": rusage.ru_maxrss,
+        "user_seconds": round(rusage.ru_utime, 3) if measured else None,
+        "system_seconds": round(rusage.ru_stime, 3) if measured else None,
+        "cpu_seconds": round(rusage.ru_utime + rusage.ru_stime, 3) if measured else None,
+        "peak_rss_kib": rusage.ru_maxrss if measured else None,
         "reindex_finished": follower.scanner.reindex_finished,
         "done_loading": follower.scanner.done_loading,
     })
@@ -504,7 +570,11 @@ def run(binary, source, out, port=DEFAULT_PORT, rpcport=DEFAULT_RPCPORT, dbcache
     stored = blockfiles.StoredBlocks()
     d = None
     rep["digest_error"] = None
-    if invalid is None:
+    refusal = unreadable(datadir) if invalid is None else None
+    if refusal is not None:
+        rep["digest_error"] = refusal
+        log("digest: %s" % refusal)
+    elif invalid is None:
         t1 = time.monotonic()
         try:
             d = digest_mod.compute(chain_dir, stored)

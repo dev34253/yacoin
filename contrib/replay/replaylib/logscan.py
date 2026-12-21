@@ -7,8 +7,10 @@ block="). The log is read in chunks, never whole."""
 
 import codecs
 import collections
+import errno
 import os
 import re
+import stat
 
 Failure = collections.namedtuple("Failure", "height block check tx input error")
 InvalidBlock = collections.namedtuple("InvalidBlock", "height hash")
@@ -76,20 +78,68 @@ class LogScanner:
                 self.not_opened.append(m.group(1))
 
 
-class LogFollower:
-    """Reads what was appended to a log file since the last poll()."""
+# The errors of a path below a node's data directory that the node can
+# cause: a symbolic link, a file in place of a directory, no permission.
+NODE_ERRNOS = (errno.ELOOP, errno.ENOTDIR, errno.EACCES)
 
-    def __init__(self, path):
-        self.path = path
+
+class NotRegularFile(OSError):
+    """The path is not a regular file."""
+
+
+def open_below(root, rel):
+    """The regular file rel below the existing directory root, opened for
+    reading, or None when it does not exist. Each component of rel is opened
+    without following a symbolic link, and the open does not wait on a FIFO;
+    raises OSError when a component is a symbolic link (ELOOP or ENOTDIR)
+    and NotRegularFile when the file is not a regular file."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        *dirs, name = rel.split(os.sep)
+        for d in dirs:
+            fd, parent = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd), fd
+            os.close(parent)
+        f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(os.fstat(f).st_mode):
+        os.close(f)
+        raise NotRegularFile("not a regular file: %s" % rel)
+    return os.fdopen(f, "rb")
+
+
+class LogFollower:
+    """Reads what was appended to a log file since the last poll(). With
+    root, the log is opened with open_below from root, and a log that
+    open_below refuses is not read."""
+
+    def __init__(self, path, root=None):
+        self.path, self.root = path, root
         self.scanner = LogScanner()
         self._file = None
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
+    def _open(self):
+        """The open log, None while it does not exist, False when refused
+        (NotRegularFile or an error of NODE_ERRNOS); other errors raise."""
+        if self.root is None:
+            return open(self.path, "rb") if os.path.exists(self.path) else None
+        try:
+            return open_below(self.root, os.path.relpath(self.path, self.root))
+        except NotRegularFile:
+            return False
+        except OSError as e:
+            if e.errno in NODE_ERRNOS:
+                return False
+            raise
+
     def poll(self):
         if self._file is None:
-            if not os.path.exists(self.path):
-                return
-            self._file = open(self.path, "rb")
+            self._file = self._open()
+        if not self._file:
+            return
         while True:
             data = self._file.read(CHUNK)
             if not data:
@@ -100,9 +150,13 @@ class LogFollower:
         self.poll()
         self.scanner.feed(self._decoder.decode(b"", final=True))
         self.scanner.finish()
-        if self._file is not None:
+        self.close()
+
+    def close(self):
+        """Closes the log without reading it."""
+        if self._file:
             self._file.close()
-            self._file = None
+        self._file = None
 
 
 def scan_file(path):
