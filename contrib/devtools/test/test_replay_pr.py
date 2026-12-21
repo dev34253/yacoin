@@ -1,0 +1,582 @@
+"""Tests of the modules of contrib/replay/replay-pr.py: the configuration,
+the SHA256SUMS check of the reference folder, the run slots
+(replaylib/prconfig.py), the GitHub client and the checks of its answers
+(replaylib/github.py), and the status rule and the product-tree pathspec
+(replaylib/pr.py).
+
+The answers are synthetic: made-up commit ids, run ids and a test token.
+
+Run: python3 -I -m unittest discover -s contrib/devtools/test
+"""
+
+import hashlib
+import http.client
+import io
+import json
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+import urllib.error
+
+import replay_testutil  # noqa: F401  (puts contrib/replay on the path)
+from replaylib import github, pr, prconfig
+
+TOKEN = "test-token-5f3a9c"
+HEAD = "a1" * 20
+OTHER = "b2" * 20
+REPO = "dev34253/yacoin"
+
+# The product-tree command, copied literally.
+PRODUCT_TREE_COMMAND = r"""
+git diff --stat <replayed> <head> -- src ':(exclude)src/test' ':(exclude)src/wallet/test' ':(exclude)src/bench' \
+    ':(exclude)src/qt/test' ':(exclude)src/Makefile.test.include' \
+    configure.ac Makefile.am autogen.sh share/genbuild.sh build-aux depends ':(exclude,glob)depends/*.md'
+"""
+
+
+class TempDirTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="replay-pr-test.")
+        os.chmod(self.tmp, 0o700)
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def path(self, *parts):
+        return os.path.join(self.tmp, *parts)
+
+    def write(self, rel, data, mode=0o600):
+        full = self.path(rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        if os.path.exists(full):
+            os.chmod(full, 0o600)
+        with open(full, "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode())
+        os.chmod(full, mode)
+        return full
+
+
+class ConfigTest(TempDirTest):
+    def setUp(self):
+        super().setUp()
+        os.makedirs(self.path("reference"))
+        os.makedirs(self.path("state"))
+        os.chmod(self.path("state"), 0o700)
+        os.makedirs(self.path("xdg", "yacoin-replay"))
+        os.chmod(self.path("xdg", "yacoin-replay"), 0o700)
+        self.write("token", TOKEN + "\n")
+        self.values = {
+            "reference_dir": self.path("reference"),
+            "reference_sums_sha256": "c3" * 32,
+            "state_dir": self.path("state"),
+            "free_space_floor_gb": 10,
+            "token_file": self.path("token"),
+        }
+
+    def load(self, values=None, text=None, mode=0o600):
+        if text is None:
+            text = json.dumps(self.values if values is None else values)
+        path = self.write(os.path.join("xdg", "yacoin-replay", "config.json"), text, mode)
+        return prconfig.load(path)
+
+    def refused(self, values=None, text=None, mode=0o600, want=None):
+        with self.assertRaises(prconfig.ConfigError) as cm:
+            self.load(values, text, mode)
+        if want:
+            self.assertIn(want, str(cm.exception))
+        self.assertNotIn(TOKEN, str(cm.exception))
+        return str(cm.exception)
+
+    def changed(self, **kw):
+        values = dict(self.values)
+        values.update(kw)
+        return values
+
+    def test_valid_and_defaults(self):
+        c = self.load()
+        self.assertEqual(c.reference_dir, self.path("reference"))
+        self.assertEqual(c.free_space_floor_gb, 10)
+        self.assertEqual(c.api_url, "https://api.github.com")
+        self.assertEqual(c.git_remote, "https://github.com/dev34253/yacoin.git")
+        self.assertEqual(c.token, TOKEN)
+        self.assertNotIn(TOKEN, repr(c))
+        self.assertNotIn(TOKEN, str(c))
+
+    def test_file_errors(self):
+        with self.assertRaises(prconfig.ConfigError):
+            prconfig.load(self.path("xdg", "yacoin-replay", "missing.json"))
+        self.refused(text="{not json", want="JSON")
+        self.refused(text="[]", want="object")
+        self.refused(mode=0o620, want="writable by group or others")
+        self.refused(mode=0o602, want="writable by group or others")
+        self.load(mode=0o644)
+        os.chmod(self.path("xdg", "yacoin-replay"), 0o770)
+        self.refused(want="writable by group or others")
+
+    def test_keys(self):
+        for key in self.values:
+            values = dict(self.values)
+            del values[key]
+            self.refused(values, want=key)
+        self.refused(self.changed(extra=1), want="extra")
+        self.refused(self.changed(container_runtime="docker"), want="container_runtime")
+
+    def test_types_and_ranges(self):
+        for key, bad in (("reference_dir", 1), ("reference_dir", None), ("state_dir", ["/x"]),
+                         ("reference_sums_sha256", "C3" * 32), ("reference_sums_sha256", "c3" * 31),
+                         ("free_space_floor_gb", "10"), ("free_space_floor_gb", 10.0), ("free_space_floor_gb", True),
+                         ("free_space_floor_gb", 0), ("free_space_floor_gb", 1000001), ("token_file", 5),
+                         ("api_url", None), ("git_remote", 3)):
+            self.refused(self.changed(**{key: bad}), want=key)
+        self.assertEqual(self.load(self.changed(free_space_floor_gb=1)).free_space_floor_gb, 1)
+        self.assertEqual(self.load(self.changed(free_space_floor_gb=1000000)).free_space_floor_gb, 1000000)
+
+    def test_paths(self):
+        self.refused(self.changed(reference_dir="reference"), want="reference_dir")
+        self.refused(self.changed(state_dir="state"), want="state_dir")
+        self.refused(self.changed(token_file="token"), want="token_file")
+        self.refused(self.changed(reference_dir=self.path("missing")), want="reference_dir")
+        self.refused(self.changed(state_dir=self.path("token")), want="state_dir")
+        os.chmod(self.path("state"), 0o770)
+        self.refused(want="state_dir")
+        os.chmod(self.path("state"), 0o755)
+        self.load()
+
+    def test_token_file(self):
+        for mode in (0o640, 0o604, 0o610, 0o601):
+            os.chmod(self.path("token"), mode)
+            self.refused(want="token_file")
+        os.chmod(self.path("token"), 0o400)
+        self.load()
+        for data in (TOKEN + "\r\n", TOKEN + " x\n", " " + TOKEN, "", "\n", TOKEN + "\n\n", "x" * 256,
+                     TOKEN + "é", TOKEN + "\nsecond\n", TOKEN + "\t"):
+            self.write("token", data)
+            self.refused(want="token_file")
+        self.write("token", "x" * 255)
+        self.assertEqual(self.load().token, "x" * 255)
+        self.write("token", TOKEN)
+        self.assertEqual(self.load().token, TOKEN)
+        os.makedirs(self.path("tokendir"))
+        self.refused(self.changed(token_file=self.path("tokendir")), want="token_file")
+
+    def test_api_url(self):
+        for good in ("https://api.github.com", "http://127.0.0.1:8080", "http://127.1.2.3", "http://[::1]:9000"):
+            self.assertEqual(self.load(self.changed(api_url=good)).api_url, good)
+        for bad in ("https://api.github.com/", "https://example.com", "http://api.github.com", "http://localhost:80",
+                    "http://10.0.0.1:80", "http://127.0.0.1:80/path", "http://user@127.0.0.1:80",
+                    "http://127.0.0.1:80?x=1", "http://127.0.0.1:80#f", "ftp://127.0.0.1", "http://127.0.0.1:x",
+                    "https://127.0.0.1:443"):
+            self.refused(self.changed(api_url=bad), want="api_url")
+
+    def test_loopback_rule(self):
+        self.assertTrue(prconfig.is_loopback_http("http://127.0.0.1:1"))
+        self.assertTrue(prconfig.is_loopback_http("http://[::1]:1"))
+        for url in ("http://localhost:1", "http://10.0.0.1:1", "http://example.com", "https://127.0.0.1:1",
+                    "http://0.0.0.0:1", "https://api.github.com"):
+            self.assertFalse(prconfig.is_loopback_http(url), url)
+
+    def test_git_remote(self):
+        for good in ("https://github.com/dev34253/yacoin.git", "https://git.example:8443/y.git", "/srv/git/yacoin.git"):
+            self.assertEqual(self.load(self.changed(git_remote=good)).git_remote, good)
+        for bad in ("http://github.com/dev34253/yacoin.git", "git@github.com:dev34253/yacoin.git",
+                    "https://user@github.com/dev34253/yacoin.git", "https://u:p@github.com/y.git",
+                    "https://github.com/y.git?x=1", "https://github.com/y.git#f", "relative/path", "https://",
+                    "ssh://github.com/y.git"):
+            self.refused(self.changed(git_remote=bad), want="git_remote")
+
+    def test_default_path(self):
+        self.assertEqual(prconfig.default_path({"XDG_CONFIG_HOME": "/cfg", "HOME": "/home/u"}),
+                         "/cfg/yacoin-replay/config.json")
+        self.assertEqual(prconfig.default_path({"XDG_CONFIG_HOME": "rel", "HOME": "/home/u"}),
+                         "/home/u/.config/yacoin-replay/config.json")
+        self.assertEqual(prconfig.default_path({"HOME": "/home/u"}), "/home/u/.config/yacoin-replay/config.json")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class SumsTest(TempDirTest):
+    def test_parse(self):
+        a, b = "ab" * 32, "cd" * 32
+        self.assertEqual(prconfig.parse_sums(("%s  a.dat\n%s *sub/b.dat\n" % (a, b)).encode()),
+                         {"a.dat": a, "sub/b.dat": b})
+        self.assertEqual(prconfig.parse_sums(b""), {})
+        self.assertEqual(prconfig.parse_sums(("%s  a b.dat" % a).encode()), {"a b.dat": a})
+        for bad in ("%s a.dat\n" % a, "%s  \n" % a, "%s\ta.dat\n" % a, "%s  a.dat\n" % a.upper(),
+                    "%s  a.dat\n" % a[:63], "\\%s  a\\nb\n" % a, "%s  a.dat\n%s  a.dat\n" % (a, b),
+                    "%s  /etc/passwd\n" % a, "%s  ../x\n" % a, "%s  sub/../a.dat\n" % a, "%s  ./a.dat\n" % a,
+                    "%s  sub//a.dat\n" % a, "%s  sub/\n" % a, "\n", "%s  a.dat\n\n" % a, "# comment\n"):
+            with self.assertRaises(prconfig.Refused, msg=bad):
+                prconfig.parse_sums(bad.encode())
+        with self.assertRaises(prconfig.Refused):
+            prconfig.parse_sums(b"\xff" * 70)
+
+    def reference(self):
+        ref = self.path("ref")
+        files = {"a.dat": b"alpha", "sub/b.dat": b"beta"}
+        for rel, data in files.items():
+            self.write(os.path.join("ref", rel), data, 0o644)
+        sums = "".join("%s  %s\n" % (sha(data), rel) for rel, data in sorted(files.items())).encode()
+        self.write(os.path.join("ref", "SHA256SUMS"), sums, 0o644)
+        return ref, sha(sums)
+
+    def test_reference(self):
+        ref, sums_sha = self.reference()
+        self.assertEqual(prconfig.check_reference(ref, sums_sha), {"a.dat": sha(b"alpha"), "sub/b.dat": sha(b"beta")})
+
+        def refused(want):
+            with self.assertRaises(prconfig.Refused) as cm:
+                prconfig.check_reference(ref, sums_sha)
+            self.assertIn(want, str(cm.exception))
+
+        with self.assertRaises(prconfig.Refused) as cm:
+            prconfig.check_reference(ref, "0" * 64)
+        self.assertIn(sums_sha, str(cm.exception))
+        self.write("ref/a.dat", b"alphA", 0o644)
+        refused("a.dat")
+        self.write("ref/a.dat", b"alpha", 0o644)
+        self.write("ref/sub/extra.dat", b"x", 0o644)
+        refused("sub/extra.dat")
+        os.remove(self.path("ref", "sub", "extra.dat"))
+        os.symlink("a.dat", self.path("ref", "link.dat"))
+        refused("link.dat")
+        os.remove(self.path("ref", "link.dat"))
+        os.remove(self.path("ref", "sub", "b.dat"))
+        refused("sub/b.dat")
+        os.rmdir(self.path("ref", "sub"))
+        os.remove(self.path("ref", "SHA256SUMS"))
+        refused("SHA256SUMS")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a directory without read permission")
+    def test_unreadable_directory(self):
+        ref, sums_sha = self.reference()
+        os.chmod(self.path("ref", "sub"), 0)
+        self.addCleanup(os.chmod, self.path("ref", "sub"), 0o755)
+        with self.assertRaises(prconfig.Refused) as cm:
+            prconfig.check_reference(ref, sums_sha)
+        self.assertIn("reference: cannot read sub", str(cm.exception))
+
+
+LOCK_CHILD = """
+import fcntl, sys
+f = open(sys.argv[1], "a")
+fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("held", flush=True)
+sys.stdin.read()
+"""
+
+
+class SlotTest(TempDirTest):
+    def test_two_slots(self):
+        n1, f1 = prconfig.take_slot(self.tmp)
+        n2, f2 = prconfig.take_slot(self.tmp)
+        self.assertEqual((n1, n2), (1, 2))
+        with self.assertRaises(prconfig.Refused) as cm:
+            prconfig.take_slot(self.tmp)
+        self.assertIn("two runs", str(cm.exception))
+        f1.close()
+        n3, f3 = prconfig.take_slot(self.tmp)
+        self.assertEqual(n3, 1)
+        f2.close()
+        f3.close()
+
+    def test_freed_when_holder_exits(self):
+        os.makedirs(self.path("slots"))
+        children = []
+        for n in (1, 2):
+            p = subprocess.Popen([sys.executable, "-I", "-c", LOCK_CHILD, self.path("slots", "%d.lock" % n)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, universal_newlines=True)
+            self.assertEqual(p.stdout.readline(), "held\n")
+            children.append(p)
+        with self.assertRaises(prconfig.Refused):
+            prconfig.take_slot(self.tmp)
+        children[1].kill()
+        children[1].wait()
+        n, f = prconfig.take_slot(self.tmp)
+        self.assertEqual(n, 2)
+        f.close()
+        children[0].stdin.close()
+        children[0].wait()
+        children[0].stdout.close()
+        children[1].stdin.close()
+        children[1].stdout.close()
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, body, status=200):
+        super().__init__(json.dumps(body).encode() if not isinstance(body, bytes) else body)
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+class FakeOpener:
+    """Answers each open() with the next item: an exception to raise, an
+    HTTP status (an HTTPError for 3xx-5xx) or a body."""
+
+    def __init__(self, *items):
+        self.items = list(items)
+        self.requests = []
+
+    def open(self, req, timeout=None):
+        self.requests.append((req, timeout))
+        item = self.items.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        if isinstance(item, int):
+            raise urllib.error.HTTPError(req.full_url, item, "status %d" % item, {}, io.BytesIO(b"{}"))
+        return FakeResponse(item)
+
+
+class ClientTest(unittest.TestCase):
+    def client(self, *items):
+        self.sleeps = []
+        self.opener = FakeOpener(*items)
+        return github.Client("http://127.0.0.1:1", TOKEN, opener=self.opener, sleep=self.sleeps.append, timeout=7)
+
+    def unavailable(self, client, attempts):
+        with self.assertRaises(github.Unavailable) as cm:
+            client.request("GET", "/x")
+        self.assertNotIn(TOKEN, str(cm.exception))
+        self.assertEqual(len(self.opener.requests), attempts)
+        return str(cm.exception)
+
+    def test_success_and_headers(self):
+        c = self.client({"a": 1})
+        self.assertEqual(c.request("GET", "/repos/x"), {"a": 1})
+        req, timeout = self.opener.requests[0]
+        self.assertEqual(req.full_url, "http://127.0.0.1:1/repos/x")
+        self.assertEqual(req.get_header("Authorization"), "Bearer " + TOKEN)
+        self.assertEqual(timeout, 7)
+        self.assertEqual(self.sleeps, [])
+
+    def test_post(self):
+        c = self.client({"id": 5})
+        self.assertEqual(c.request("POST", "/s", {"state": "success"}), {"id": 5})
+        req = self.opener.requests[0][0]
+        self.assertEqual(req.get_method(), "POST")
+        self.assertEqual(json.loads(req.data.decode()), {"state": "success"})
+
+    def test_retried(self):
+        for err in (502, 500, 503, socket.timeout("timed out"), urllib.error.URLError(ConnectionRefusedError(111, "x")),
+                    ConnectionResetError(104, "reset"), http.client.IncompleteRead(b"x"), http.client.RemoteDisconnected("x")):
+            c = self.client(err, err, {"ok": True})
+            self.assertEqual(c.request("GET", "/x"), {"ok": True}, err)
+            self.assertEqual(len(self.opener.requests), 3)
+            self.assertEqual(self.sleeps, list(github.WAITS))
+        self.assertEqual(github.ATTEMPTS, 3)
+        self.assertEqual(github.WAITS, (5, 15))
+
+    def test_bound(self):
+        c = self.client(502, 502, 502, {"never": 1})
+        self.assertIn("502", self.unavailable(c, 3))
+        self.assertEqual(self.sleeps, [5, 15])
+        c = self.client(socket.timeout("t"), socket.timeout("t"), socket.timeout("t"))
+        self.unavailable(c, 3)
+
+    def test_not_retried(self):
+        for status in (404, 403, 429, 401, 301, 302, 304):
+            c = self.client(status, {"never": 1})
+            with self.assertRaises(prconfig.Refused) as cm:
+                c.request("GET", "/x")
+            self.assertNotIsInstance(cm.exception, github.Unavailable)
+            self.assertIn(str(status), str(cm.exception))
+            self.assertEqual(len(self.opener.requests), 1)
+            self.assertEqual(self.sleeps, [])
+        c = self.client(b"not json", {"never": 1})
+        with self.assertRaises(prconfig.Refused):
+            c.request("GET", "/x")
+        self.assertEqual(len(self.opener.requests), 1)
+
+    def test_other_exception_not_retried(self):
+        c = github.Client("http://127.0.0.1:1", TOKEN, opener=FakeOpener(ValueError("Invalid header value " + TOKEN)),
+                          sleep=lambda s: None)
+        with self.assertRaises(ValueError):
+            c.request("GET", "/x")
+        self.assertEqual(len(c.opener.requests), 1)
+
+    def test_real_opener(self):
+        proxy = "http://127.0.0.1:9"
+        with unittest.mock.patch.dict(os.environ, {"http_proxy": proxy, "https_proxy": proxy, "HTTP_PROXY": proxy,
+                                                   "HTTPS_PROXY": proxy}):
+            opener = github.make_opener()
+        names = [type(h).__name__ for h in opener.handlers]
+        self.assertNotIn("HTTPRedirectHandler", names)
+        proxies = [h for h in opener.handlers if type(h).__name__ == "ProxyHandler"]
+        self.assertEqual([h.proxies for h in proxies if h.proxies], [])
+
+
+def pull_answer(**kw):
+    answer = {"state": "open", "merged": False,
+              "base": {"ref": "master", "sha": OTHER, "repo": {"full_name": REPO}},
+              "head": {"ref": "branch", "sha": HEAD, "repo": {"full_name": REPO}}}
+    for path, value in kw.items():
+        obj = answer
+        keys = path.split("__")
+        for k in keys[:-1]:
+            obj = obj[k]
+        obj[keys[-1]] = value
+    return answer
+
+
+def run_entry(run_id=1, status="completed", conclusion="success", app="github-actions"):
+    return {"id": run_id, "status": status, "conclusion": conclusion, "completed_at": "2026-01-01T00:00:00Z",
+            "head_sha": HEAD, "app": {"slug": app}, "details_url": "https://example.invalid/run"}
+
+
+class AnswerTest(unittest.TestCase):
+    def test_pull(self):
+        p = github.check_pull(pull_answer(), 7)
+        self.assertEqual(p["head"], HEAD)
+        self.assertEqual(p["base_sha"], OTHER)
+        for kw, want in (({"state": "closed"}, "closed"), ({"base__ref": "dev"}, "dev"),
+                         ({"base__repo__full_name": "other/yacoin"}, "other/yacoin"),
+                         ({"head__repo__full_name": "fork/yacoin"}, "fork/yacoin"),
+                         ({"head__repo": None}, "head.repo"), ({"head__sha": HEAD.upper()}, "head.sha"),
+                         ({"head__sha": HEAD[:39]}, "head.sha"), ({"state": 5}, "state"), ({"base": []}, "base")):
+            with self.assertRaises(prconfig.Refused, msg=kw) as cm:
+                github.check_pull(pull_answer(**kw), 7)
+            self.assertIn(want, str(cm.exception))
+        with self.assertRaises(prconfig.Refused):
+            github.check_pull([], 7)
+
+    def test_check_runs(self):
+        def answer(*runs, total=None):
+            return {"total_count": len(runs) if total is None else total, "check_runs": list(runs)}
+
+        self.assertEqual([r["id"] for r in github.check_runs(answer(run_entry()))], [1])
+        self.assertEqual([r["id"] for r in github.check_runs(answer(run_entry(1), run_entry(2, app="other",
+                                                                                   conclusion="failure")))], [1])
+        for bad, want in ((answer(), "no all-jobs-passed"), (answer(run_entry(app="other")), "no all-jobs-passed"),
+                          (answer(run_entry(conclusion="failure")), "failure"),
+                          (answer(run_entry(status="in_progress", conclusion=None)), "in_progress"),
+                          (answer(run_entry(1), run_entry(2, conclusion="failure")), "failure"),
+                          (answer(run_entry(), total=2), "total_count"), ({"check_runs": []}, "total_count"),
+                          (answer(run_entry(conclusion=7)), "conclusion")):
+            with self.assertRaises(prconfig.Refused, msg=want) as cm:
+                github.check_runs(bad)
+            self.assertIn(want, str(cm.exception))
+
+    def test_latest_replay(self):
+        def answer(*statuses, total=None):
+            return {"state": "pending", "sha": HEAD, "total_count": len(statuses) if total is None else total,
+                    "statuses": list(statuses)}
+
+        def status(state, sid=10, context="replay"):
+            return {"context": context, "state": state, "id": sid, "description": "d",
+                    "created_at": "2026-01-01T00:00:00Z"}
+
+        self.assertIsNone(github.latest_replay(answer()))
+        self.assertIsNone(github.latest_replay(answer(status("failure", context="other"))))
+        self.assertEqual(github.latest_replay(answer(status("success", 11))), {"state": "success", "id": 11,
+                                                                               "description": "d"})
+        with self.assertRaises(prconfig.Refused):
+            github.latest_replay(answer(status("success"), total=2))
+        with self.assertRaises(prconfig.Refused):
+            github.latest_replay({"statuses": []})
+        for state in ("failure", "error"):
+            self.assertTrue(github.blocks(github.latest_replay(answer(status(state)))))
+        for state in ("success", "pending"):
+            self.assertFalse(github.blocks(github.latest_replay(answer(status(state)))))
+        self.assertFalse(github.blocks(None))
+
+    def test_newer_failure(self):
+        def status(state, sid, context="replay"):
+            return {"context": context, "state": state, "id": sid}
+
+        self.assertFalse(github.newer_failure([status("success", 30), status("failure", 10)], 10))
+        self.assertTrue(github.newer_failure([status("success", 30), status("failure", 20)], 10))
+        self.assertTrue(github.newer_failure([status("error", 20)], None))
+        self.assertFalse(github.newer_failure([status("failure", 20, "other")], None))
+        self.assertFalse(github.newer_failure([status("pending", 20)], 10))
+        with self.assertRaises(prconfig.Refused):
+            github.newer_failure({"x": 1}, None)
+
+
+class StatusRuleTest(unittest.TestCase):
+    def test_table(self):
+        R = pr.Result
+        self.assertEqual(pr.status_for(R("identical", "full replay", None, ""), HEAD),
+                         ("success", "full replay of %s: identical" % HEAD[:8]))
+        self.assertEqual(pr.status_for(R("identical", "full replay", OTHER, ""), HEAD),
+                         ("success", "full replay replaced by a program comparison with %s: identical" % OTHER[:8]))
+        for outcome in ("different", "incomplete-build"):
+            self.assertEqual(pr.status_for(R(outcome, "full replay", None, "x"), HEAD), ("failure", "not identical"))
+        self.assertIsNone(pr.status_for(R("incomplete-other", "full replay", None, "x"), HEAD))
+        self.assertIsNone(pr.status_for(R("incomplete-other", None, None, "x"), HEAD))
+        self.assertEqual(pr.OUTCOMES, ("identical", "different", "incomplete-build", "incomplete-other"))
+        self.assertEqual(pr.KINDS, ("full replay",))
+        for outcome in pr.OUTCOMES:
+            for compared in (None, OTHER):
+                st = pr.status_for(R(outcome, "full replay", compared, ""), HEAD)
+                if st:
+                    self.assertLessEqual(len(st[1]), 140)
+
+    def test_invalid(self):
+        R = pr.Result
+        self.assertIsNone(pr.invalid(R("identical", "full replay", None, "")))
+        for bad in (R("same", "full replay", None, ""), R("identical", "snapshot replay", None, ""),
+                    R("identical", None, None, ""), R("identical", "full replay", OTHER[:8], ""),
+                    R("identical", "full replay", OTHER.upper(), ""), R("different", "full replay", None, 5),
+                    "identical"):
+            self.assertTrue(pr.invalid(bad), bad)
+            if isinstance(bad, pr.Result):
+                self.assertIsNone(pr.status_for(bad, HEAD))
+
+    def test_unimplemented(self):
+        r = pr.Unimplemented().run(None)
+        self.assertEqual(r.outcome, "incomplete-other")
+        self.assertIn("not implemented", r.detail)
+        self.assertIsNone(pr.status_for(r, HEAD))
+
+
+class PathspecTest(unittest.TestCase):
+    def test_literal(self):
+        words = shlex.split(PRODUCT_TREE_COMMAND.replace("\\\n", " "))
+        self.assertEqual(words[:5], ["git", "diff", "--stat", "<replayed>", "<head>"])
+        self.assertEqual(words[5], "--")
+        self.assertEqual(pr.PRODUCT_PATHSPEC, words[6:])
+
+
+class ArgsTest(unittest.TestCase):
+    def test_number(self):
+        self.assertEqual(pr.parse_args(["187"]), 187)
+        self.assertEqual(pr.parse_args(["9999999"]), 9999999)
+        for bad in ([], ["0"], ["-1"], ["+5"], ["07"], ["1e3"], ["10000000"], ["1", "2"], ["--x", "1"], ["abc"]):
+            with self.assertRaises(SystemExit, msg=bad) as cm:
+                with open(os.devnull, "w") as devnull:
+                    old, sys.stderr = sys.stderr, devnull
+                    try:
+                        pr.parse_args(bad)
+                    finally:
+                        sys.stderr = old
+            self.assertEqual(cm.exception.code, 2)
+
+
+class IdentityTest(TempDirTest):
+    def test_digest(self):
+        self.write("cmd/a.py", b"one")
+        self.write("cmd/lib/b.py", b"two")
+        self.write("cmd/lib/__pycache__/b.pyc", b"cache")
+        d1 = pr.files_digest(self.path("cmd"))
+        self.write("cmd/lib/__pycache__/b.pyc", b"other cache")
+        self.assertEqual(pr.files_digest(self.path("cmd")), d1)
+        os.rename(self.path("cmd", "lib", "b.py"), self.path("cmd", "lib", "c.py"))
+        d2 = pr.files_digest(self.path("cmd"))
+        self.assertNotEqual(d2, d1)
+        self.write("cmd/lib/c.py", b"twO")
+        self.assertNotEqual(pr.files_digest(self.path("cmd")), d2)
+        self.assertEqual(len(d1), 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

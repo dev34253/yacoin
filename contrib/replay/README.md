@@ -7,8 +7,10 @@ or from a build and a synced node, are compared with one command.
 A snapshot replay starts from a snapshot, a read-only copy of the databases of a replay up to a height H, and imports
 the main-chain blocks above H (see [Snapshot replay](#snapshot-replay)).
 
+`replay-pr.py` replays a pull request from its number and sets its commit status (see [`replay-pr.py`](#replay-prpy)).
+
 Requirements: Python 3.8 or newer, standard library only, on a Unix system (the run measures the node with `wait4`).
-The script runs under `python3 -I`.
+The scripts run under `python3 -I`.
 
 ## Commands
 
@@ -348,6 +350,72 @@ height and the check; and as the commit status `replay` on the head commit. A pu
 green on its reviewed head commit. A later commit keeps the result only when it changes no file compiled into `yacoind`
 and nothing of its build (for example `configure.ac`, the makefiles, `build-aux/`, `depends/`); the same holds for its
 merge with `master`.
+
+## `replay-pr.py`
+
+```
+contrib/replay/replay-pr.py NUMBER
+```
+
+Takes the pull request `NUMBER` of `dev34253/yacoin`, derives everything else from its configuration, the GitHub API and
+git, and sets the commit status `replay` of the pull request's head by the rule below. Its build-and-replay step reports
+"not implemented" and sets no status. It needs `git` besides the requirements above.
+
+The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.config/yacoin-replay/config.json` when
+`XDG_CONFIG_HOME` is not an absolute path), a JSON object with these keys:
+
+| Key | Value |
+|---|---|
+| `reference_dir` | absolute path of the reference folder, with its `SHA256SUMS` |
+| `reference_sums_sha256` | the SHA-256 of `SHA256SUMS`, 64 lowercase hex digits |
+| `state_dir` | absolute path of the command's state folder, not writable by group or others |
+| `free_space_floor_gb` | integer from 1 to 1000000: the free space the state folder's file system needs, in GB of 10^9 bytes |
+| `token_file` | absolute path of a file without permissions for group or others, holding a GitHub token of 1 to 255 visible ASCII characters and an optional final newline |
+| `api_url` | optional: `https://api.github.com` (default), or `http://` with a loopback IP address and optionally a port |
+| `git_remote` | optional: an `https://` URL without user, query or fragment, or an absolute path (default `https://github.com/dev34253/yacoin.git`) |
+
+A configuration file or directory writable by group or others, a key missing or unknown, or a value not as above
+refuses the run before anything is sent. Otherwise the command writes its report from the start and then:
+
+1. takes one of two run slots, `STATE/slots/1.lock` and `2.lock` (`flock`, held until the command ends), and refuses
+   when both are held; refuses when the free space of the state folder is below the floor;
+2. reads the pull request and refuses unless it is open, its base is `master` and its base and head are in
+   `dev34253/yacoin`; reads the `all-jobs-passed` check runs of GitHub Actions on the head (the latest attempt) and
+   refuses unless there is one and each completed with `success`; reads the head's combined status and refuses when
+   the latest `replay` status is `failure` or `error`: a failure on a head is cleared only by hand;
+3. fetches `master` and `refs/pull/NUMBER/head` into the bare repository `STATE/git` (git without the user's and the
+   system's configuration; one run at a time, under `STATE/slots/git.lock`; a fetch is tried up to three times, with
+   waits of 5 and 15 seconds) and refuses when the fetched head is not
+   the head the pull request names; writes into the report the product-tree files the head changes against its merge
+   base with `master` (the diff of [Replay of a pull request](#replay-of-a-pull-request)), none without a merge base;
+4. checks the reference folder and refuses when `SHA256SUMS` has another SHA-256, a line is malformed, lists a path
+   twice or a path that is absolute or leaves the folder, a listed file is missing or differs, a regular file is not
+   listed, or the folder holds anything other than regular files and directories;
+5. runs the build-and-replay step: its result is `identical`, `different`, `incomplete-build` (incomplete because
+   of the build) or `incomplete-other`, with a text that is printed and kept in the report;
+6. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
+   fails now or the head moved;
+7. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
+   replaced by a program comparison with <short sha>: identical` when the head's program equals that commit's
+   replayed program; `different` and `incomplete-build`: `failure`, `not identical`; anything else: no status. After
+   a POST that failed, it reads the combined status once: the status is confirmed, not set or unknown. After
+   `success` it reads the head's statuses once: a `replay` failure or error newer than the one of step 2 means a
+   failure was set on the head during the run.
+
+Each GitHub API request is tried up to three times (waits of 5 and 15 seconds, a timeout of 30 seconds) on a 5xx answer, a
+timeout or a connection error; any other answer is not retried. No redirect is followed and no proxy is taken from
+the environment. The token goes only into the requests' `Authorization` header.
+
+Exit status: 0 identical and `success` set; 1 another result; 2 refused; 3 the status not set, unknown, or a failure
+set on the head during the run; 4 an error (the report has the exception's class and frames, no status is set).
+Ctrl-C ends the command as Python does.
+
+The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the start and at the end: the
+command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
+configuration without the token; the times; the step reached; the slot and the free space; the pull request, check
+runs and `replay` status read; the fetched `master` and head, the merge base and the product-tree files; the number
+of reference files; the build-and-replay result; the re-check; the status set; the outcome (a result, `refused`,
+`error` or `interrupted`), the reason and the exit status. The `runs/` directories are removed by hand.
 
 ## Block files
 
