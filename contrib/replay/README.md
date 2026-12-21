@@ -366,7 +366,7 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 
 | Key | Value |
 |---|---|
-| `reference_dir` | absolute path of the reference folder, with its `SHA256SUMS` |
+| `reference_dir` | absolute path of the reference folder (below), without `:` or `,` |
 | `reference_sums_sha256` | the SHA-256 of `SHA256SUMS`, 64 lowercase hex digits |
 | `state_dir` | absolute path of the command's state folder, not writable by group or others, without `:` or `,` |
 | `free_space_floor_gb` | integer from 1 to 1000000: the free space the state folder's file system needs, in GB of 10^9 bytes |
@@ -397,8 +397,11 @@ refuses the run before anything is sent. Otherwise the command writes its report
    candidate's program file are writable by group or others or not a regular file or directory, or when a candidate's
    program file is missing or has another SHA-256;
 5. checks the reference folder and refuses when `SHA256SUMS` has another SHA-256, a line is malformed, lists a path
-   twice or a path that is absolute or leaves the folder, a listed file is missing or differs, a regular file is not
-   listed, or the folder holds anything other than regular files and directories;
+   twice or a path that is absolute or leaves the folder, one of `blocks/blk00000.dat`, `digest/report.json`,
+   `digest/heights.tsv.gz`, `master/report.json`, `master/heights.tsv.gz` and `expected-failures` is not listed, a
+   listed file is missing or differs, a regular file is not listed, the folder holds anything other than regular files
+   and directories, `digest/report.json` is not the report of a complete `digest`, `master/report.json` is not the
+   report of a complete `run`, or `expected-failures` cannot be read as `compare` reads it;
 6. runs the build-and-replay step (below): its result is `identical`, `different`, `incomplete-build` or
    `incomplete-other`, with a text that is printed and kept in the report, and the commit it built; a result for
    another commit than the head is `incomplete-other`;
@@ -410,6 +413,18 @@ refuses the run before anything is sent. Otherwise the command writes its report
    a POST that failed, it reads the combined status once: the status is confirmed, not set or unknown. After
    `success` it reads the head's statuses once: a `replay` failure or error newer than the one of step 2 means a
    failure was set on the head during the run.
+
+The **reference folder** holds `SHA256SUMS` (the SHA-256 of every other file in it, in the format of `sha256sum`) and:
+
+| Entry | Content |
+|---|---|
+| `blocks/` | the block files `blk00000.dat`, `blk00001.dat`, … of the reference chain, which the replay reads |
+| `digest/` | the report files of `replay.py digest` of the node the block files come from |
+| `master/` | the report files of `master`'s replay (`replay.py run`, without `--up-to-height` or `--snapshot`) on the same block files |
+| `expected-failures` | the expected failures of `compare` (see [`compare`](#compare)); may be empty |
+
+`digest/` and `master/` hold `report.json` and `heights.tsv.gz`, and `failures.tsv` when there is one. The command does
+not check which commit `master/` was replayed from; it records what `master/report.json` names about it.
 
 The **list of replayed programs** for the reference folder whose `SHA256SUMS` has the SHA-256 `S` is
 `STATE/programs/S/list.jsonl`, one JSON object per line with exactly the keys `sha256` (64 lowercase hex digits, the
@@ -465,7 +480,8 @@ The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the
 command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
 configuration without the token; the times; the step reached; the slot and the free space; the pull request, check
 runs and `replay` status read; the fetched `master` and head, the merge base and the product-tree files; the number
-of candidates in the list of replayed programs; the number of reference files; the build (runtime and command,
+of candidates in the list of replayed programs; the number of reference files and the `binary`, `commit`,
+`start_time` and `end_time` of `master/report.json` (null where it has none); the build (runtime and command,
 image tag, ID and the Dockerfile's SHA-256, the tool versions, each step's command, exit status, seconds and log,
 the program's path, size, SHA-256, version and date strings and region offsets, the comparisons with their verdicts
 and differing bytes, whether the source tree was removed); the build-and-replay result; the re-check; the status

@@ -1,5 +1,5 @@
 """Tests of the modules of contrib/replay/replay-pr.py: the configuration,
-the SHA256SUMS check of the reference folder, the run slots
+the SHA256SUMS check and the layout of the reference folder, the run slots
 (replaylib/prconfig.py), the GitHub client and the checks of its answers
 (replaylib/github.py), and the status rule and the product-tree pathspec
 (replaylib/pr.py).
@@ -152,6 +152,9 @@ class ConfigTest(TempDirTest):
         for name in ("st:ate", "st,ate"):
             os.makedirs(self.path(name), mode=0o700)
             self.refused(self.changed(state_dir=self.path(name)), want="state_dir")
+        for name in ("refer:ence", "refer,ence"):
+            os.makedirs(self.path(name))
+            self.refused(self.changed(reference_dir=self.path(name)), want="reference_dir")
 
     def test_container(self):
         for runtime in ("docker", "podman"):
@@ -227,6 +230,20 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+# A reference folder's layout with synthetic content.
+LAYOUT_FILES = {
+    "blocks/blk00000.dat": b"block file",
+    "digest/report.json": json.dumps({"format": 1, "kind": "digest", "status": "complete"}).encode(),
+    "digest/heights.tsv.gz": b"heights",
+    "master/report.json": json.dumps({"format": 1, "kind": "run", "status": "complete",
+                                      "binary": {"path": "/yacoind", "sha256": "e6" * 32},
+                                      "start_time": "2026-01-01T00:00:00Z",
+                                      "end_time": "2026-01-01T01:00:00Z"}).encode(),
+    "master/heights.tsv.gz": b"heights",
+    "expected-failures": b"",
+}
+
+
 class SumsTest(TempDirTest):
     def test_parse(self):
         a, b = "ab" * 32, "cd" * 32
@@ -245,7 +262,7 @@ class SumsTest(TempDirTest):
 
     def reference(self):
         ref = self.path("ref")
-        files = {"a.dat": b"alpha", "sub/b.dat": b"beta"}
+        files = dict(LAYOUT_FILES, **{"a.dat": b"alpha", "sub/b.dat": b"beta"})
         for rel, data in files.items():
             self.write(os.path.join("ref", rel), data, 0o644)
         sums = "".join("%s  %s\n" % (sha(data), rel) for rel, data in sorted(files.items())).encode()
@@ -254,7 +271,9 @@ class SumsTest(TempDirTest):
 
     def test_reference(self):
         ref, sums_sha = self.reference()
-        self.assertEqual(prconfig.check_reference(ref, sums_sha), {"a.dat": sha(b"alpha"), "sub/b.dat": sha(b"beta")})
+        self.assertEqual(prconfig.check_reference(ref, sums_sha),
+                         dict({rel: sha(data) for rel, data in LAYOUT_FILES.items()},
+                              **{"a.dat": sha(b"alpha"), "sub/b.dat": sha(b"beta")}))
 
         def refused(want):
             with self.assertRaises(prconfig.Refused) as cm:
@@ -287,6 +306,60 @@ class SumsTest(TempDirTest):
         with self.assertRaises(prconfig.Refused) as cm:
             prconfig.check_reference(ref, sums_sha)
         self.assertIn("reference: cannot read sub", str(cm.exception))
+
+
+class LayoutTest(TempDirTest):
+    def make(self, files):
+        """The reference folder with files and their SHA256SUMS; its SHA-256."""
+        ref = self.path("ref")
+        if os.path.exists(ref):
+            shutil.rmtree(ref)
+        for rel, data in files.items():
+            self.write(os.path.join("ref", rel), data, 0o644)
+        sums = "".join("%s  %s\n" % (sha(data), rel) for rel, data in sorted(files.items())).encode()
+        self.write(os.path.join("ref", "SHA256SUMS"), sums, 0o644)
+        return sha(sums)
+
+    def refused(self, files, want):
+        sums = self.make(files)
+        with self.assertRaises(prconfig.Refused) as cm:
+            prconfig.check_reference(self.path("ref"), sums)
+        self.assertIn(want, str(cm.exception))
+
+    def test_complete(self):
+        sums = self.make(LAYOUT_FILES)
+        self.assertEqual(sorted(prconfig.check_reference(self.path("ref"), sums)), sorted(LAYOUT_FILES))
+        self.assertEqual(prconfig.stored_origin(self.path("ref")), {
+            "binary": {"path": "/yacoind", "sha256": "e6" * 32}, "commit": None,
+            "start_time": "2026-01-01T00:00:00Z", "end_time": "2026-01-01T01:00:00Z"})
+        with_commit = dict(json.loads(LAYOUT_FILES["master/report.json"]), commit=HEAD)
+        self.make(dict(LAYOUT_FILES, **{"master/report.json": json.dumps(with_commit).encode()}))
+        self.assertEqual(prconfig.stored_origin(self.path("ref"))["commit"], HEAD)
+        sums = self.make(dict(LAYOUT_FILES, **{"blocks/blk00001.dat": b"more", "expected-failures":
+                                               ("# a comment\n%s script %s 0\n" % ("c3" * 32, "d4" * 32)).encode()}))
+        prconfig.check_reference(self.path("ref"), sums)
+
+    def test_entry_missing(self):
+        for rel in prconfig.LAYOUT:
+            self.refused({k: v for k, v in LAYOUT_FILES.items() if k != rel}, rel)
+        self.assertEqual(sorted(prconfig.LAYOUT), sorted(LAYOUT_FILES))
+        files = {k: v for k, v in LAYOUT_FILES.items() if not k.startswith("blocks/")}
+        self.refused(dict(files, blocks=b"a file"), "blocks/blk00000.dat")
+        self.refused(dict(files, **{"blocks/blk00001.dat": b"block file"}), "blocks/blk00000.dat")
+
+    def test_stored_reports(self):
+        digest, master = json.loads(LAYOUT_FILES["digest/report.json"]), json.loads(LAYOUT_FILES["master/report.json"])
+        for rel, data in (("digest/report.json", b"{"), ("digest/report.json", b"[]"),
+                          ("digest/report.json", json.dumps(dict(digest, kind="run")).encode()),
+                          ("digest/report.json", json.dumps(dict(digest, status="incomplete")).encode()),
+                          ("master/report.json", json.dumps(dict(master, kind="digest")).encode()),
+                          ("master/report.json", json.dumps(dict(master, status="incomplete")).encode()),
+                          ("master/report.json", json.dumps({k: v for k, v in master.items() if k != "status"}).encode())):
+            self.refused(dict(LAYOUT_FILES, **{rel: data}), rel)
+
+    def test_expected_failures(self):
+        for data in (b"%s script\n" % (b"c3" * 32), b"not-a-hash script - -\n", b"\xff\xfe\n"):
+            self.refused(dict(LAYOUT_FILES, **{"expected-failures": data}), "expected-failures")
 
 
 LOCK_CHILD = """

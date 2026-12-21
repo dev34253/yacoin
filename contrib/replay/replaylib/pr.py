@@ -229,7 +229,7 @@ class Run:
         rep["programs"] = {"candidates": len(candidates)}
         self.step("reference")
         reference = prconfig.check_reference(c.reference_dir, c.reference_sums_sha256)
-        rep["reference"] = {"files": len(reference)}
+        rep["reference"] = {"files": len(reference), "master": prconfig.stored_origin(c.reference_dir)}
         self.step("build and replay")
         rep["build"] = {}
         result = self.build_and_replay(Request(n, head, base, master, self.git_dir, self.run_dir, c, reference, log,

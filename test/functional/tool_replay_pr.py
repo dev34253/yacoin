@@ -17,7 +17,8 @@ program at the make step, or fails a chosen step.
 An identical result sets the status success with the kind and the commit,
 a different or build-incomplete result sets failure "not identical", any
 other result sets nothing, also when the step raises. Each refusal
-(configuration, run slots, free space, the reference folder, the pull
+(configuration, run slots, free space, the reference folder and its
+layout, the pull
 request, CI, an earlier replay failure, a moved head, redirects, server
 errors and fetch failures beyond the retries) sets nothing and, where it
 comes before the build-and-replay step, does not call the stub. The
@@ -330,7 +331,13 @@ class ToolReplayPrTest(BitcoinTestFramework):
 
     def make_reference(self):
         self.reference = os.path.join(self.tmp, "reference")
-        files = {"chain/blk00000.dat": b"block file", "digest/report.json": b"{}\n", "known-differences.txt": b""}
+        master = {"format": 1, "kind": "run", "status": "complete", "binary": {"path": "/yacoind", "sha256": "e6" * 32},
+                  "start_time": "2026-01-01T00:00:00Z", "end_time": "2026-01-01T01:00:00Z"}
+        files = {"blocks/blk00000.dat": b"block file", "digest/report.json": b'{"kind": "digest", "status": "complete"}',
+                 "digest/heights.tsv.gz": b"heights", "master/report.json": json.dumps(master).encode(),
+                 "master/heights.tsv.gz": b"heights", "expected-failures": b""}
+        self.master_origin = {"binary": master["binary"], "commit": None, "start_time": master["start_time"],
+                              "end_time": master["end_time"]}
         for rel, data in files.items():
             os.makedirs(os.path.dirname(os.path.join(self.reference, rel)), exist_ok=True)
             with open(os.path.join(self.reference, rel), "wb") as f:
@@ -515,7 +522,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(rep["git"], {"remote": self.remote, "master": self.master, "head": self.head,
                                   "merge_base": self.base})
         assert_equal(rep["product_tree"], ["src/main.cpp"])
-        assert_equal(rep["reference"], {"files": 3})
+        assert_equal(rep["reference"], {"files": 6, "master": self.master_origin})
         assert_equal(rep["result"], {"outcome": "identical", "kind": "full replay", "compared_with": None,
                                      "detail": "", "commit": self.head})
         assert_equal(rep["status"], {"state": "success", "description": "full replay of %s: identical" % self.head[:8],
@@ -534,8 +541,9 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(r.calls["base"], self.base)
         assert_equal(r.calls["master"], self.master)
         assert_equal(r.calls["number"], 7)
-        assert_equal(sorted(r.calls["reference"]), ["chain/blk00000.dat", "digest/report.json",
-                                                    "known-differences.txt"])
+        assert_equal(sorted(r.calls["reference"]), ["blocks/blk00000.dat", "digest/heights.tsv.gz",
+                                                    "digest/report.json", "expected-failures",
+                                                    "master/heights.tsv.gz", "master/report.json"])
         assert_equal(r.calls["git_dir"], os.path.join(self.case, "state", "git"))
         assert r.calls["run_dir"].startswith(os.path.join(self.case, "state", "runs") + os.sep)
         assert "identical" in r.out
@@ -802,15 +810,50 @@ class ToolReplayPrTest(BitcoinTestFramework):
                     f.write(data)
             return change
 
-        check("a listed file changed", edit("chain/blk00000.dat", b"block filE"), "chain/blk00000.dat")
-        check("an unlisted file added", edit("chain/blk00001.dat", b"x"), "chain/blk00001.dat")
+        check("a listed file changed", edit("blocks/blk00000.dat", b"block filE"), "blocks/blk00000.dat")
+        check("an unlisted file added", edit("blocks/blk00001.dat", b"x"), "blocks/blk00001.dat")
         check("a listed file missing", lambda ref: os.remove(os.path.join(ref, "digest", "report.json")),
               "digest/report.json")
-        changed = self.sums.replace(b"known-differences.txt", b"chain/blk00000.dat", 1)
+        changed = self.sums.replace(b"expected-failures", b"blocks/blk00000.dat", 1)
         check("SHA256SUMS changed", edit("SHA256SUMS", changed), sha256(changed))
         lines = self.sums.splitlines(True)
         reordered = b"".join(reversed(lines))
         check("SHA256SUMS lines reordered", edit("SHA256SUMS", reordered), sha256(reordered))
+
+        def layout_case(name, rel, data, reason):
+            """A build case whose reference folder has rel removed (data None)
+            or replaced, with its SHA256SUMS made again: refused before the
+            build."""
+            self.build_case(name)
+            ref = os.path.join(self.case, "reference")
+            if data is None:
+                os.remove(os.path.join(ref, rel))
+            else:
+                with open(os.path.join(ref, rel), "wb") as f:
+                    f.write(data)
+            sums = []
+            for root, _, files in os.walk(ref):
+                for f in files:
+                    full = os.path.join(root, f)
+                    if f != "SHA256SUMS":
+                        with open(full, "rb") as fh:
+                            sums.append("%s  %s\n" % (sha256(fh.read()), os.path.relpath(full, ref)))
+            sums = "".join(sorted(sums, key=lambda line: line[66:])).encode()
+            with open(os.path.join(ref, "SHA256SUMS"), "wb") as f:
+                f.write(sums)
+            self.config["reference_sums_sha256"] = sha256(sums)
+            self.write_config()
+            r = self.run(2)
+            self.refused(r, reason)
+            assert_equal(r.report["step"], "reference")
+            assert_equal(self.runtime_calls_made(), [])
+
+        layout_case("master's stored report missing: refused before the build", "master/report.json", None,
+                    "master/report.json is not listed")
+        layout_case("master's stored report of an incomplete run: refused", "master/report.json",
+                    b'{"kind": "run", "status": "incomplete"}', "master/report.json is not the report of a complete run")
+        layout_case("a malformed expected-failures file: refused before the build", "expected-failures",
+                    b"one two three\n", "expected-failures")
 
     def programs_dir(self, sums=None):
         d = os.path.join(self.case, "state", "programs", sums or self.config["reference_sums_sha256"])
