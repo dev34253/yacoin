@@ -215,7 +215,6 @@ public :
     size_t DynamicMemoryUsage() const;
 
     //! Get the size of the none databased cache
-    size_t GetCacheSize() const;
     size_t GetCacheSizeV2() const;
 
     //! Flush all new cache entries into the ptokens global cache
