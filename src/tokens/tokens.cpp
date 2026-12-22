@@ -1809,42 +1809,6 @@ size_t CTokensCache::DynamicMemoryUsage() const
 }
 
 //! Get an estimated size of the cache in bytes that will be needed inorder to save to database
-size_t CTokensCache::GetCacheSize() const
-{
-    // COutPoint: 32 bytes
-    // CNewToken: Max 80 bytes
-    // CTokenTransfer: Token Name, CAmount ( 40 bytes)
-    // CReissueToken: Max 80 bytes
-    // CAmount: 8 bytes
-    // Token Name: Max 32 bytes
-    // Address: 40 bytes
-    // Block hash: 32 bytes
-    // CTxOut: CAmount + CScript (105 + 8 = 113 bytes)
-
-    size_t size = 0;
-
-    size += (32 + 40 + 8) * vUndoTokenAmount.size(); // Token Name, Address, CAmount
-
-    size += (40 + 40 + 32) * setNewTransferTokensToRemove.size(); // CTokenTrasnfer, Address, COutPoint
-    size += (40 + 40 + 32) * setNewTransferTokensToAdd.size(); // CTokenTrasnfer, Address, COutPoint
-
-    size += 72 * setNewOwnerTokensToAdd.size(); // Token Name, Address
-    size += 72 * setNewOwnerTokensToRemove.size(); // Token Name, Address
-
-    size += (32 + 40 + 8) * vSpentTokens.size(); // Token Name, Address, CAmount
-
-    size += (80 + 40 + 32 + sizeof(int)) * setNewTokensToAdd.size(); // CNewToken, Address, Block hash, int
-    size += (80 + 40 + 32 + sizeof(int)) * setNewTokensToRemove.size(); // CNewToken, Address, Block hash, int
-
-    size += (80 + 40 + 32 + 32 + sizeof(int)) * setNewReissueToAdd.size(); // CReissueToken, Address, COutPoint, Block hash, int
-    size += (80 + 40 + 32 + 32 + sizeof(int)) * setNewReissueToRemove.size(); // CReissueToken, Address, COutPoint, Block hash, int
-
-    // TODO add the qualfier, and restricted sets into this calculation
-
-    return size;
-}
-
-//! Get an estimated size of the cache in bytes that will be needed inorder to save to database
 size_t CTokensCache::GetCacheSizeV2() const
 {
     // COutPoint: 32 bytes

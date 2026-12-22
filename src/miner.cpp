@@ -38,7 +38,6 @@
 #include "txdb.h"
 #include "kernel.h"
 #include "init.h"
-#include "random_nonce.h"
 
 #include "wallet/wallet.h"
 #include "wallet/rpcwallet.h"

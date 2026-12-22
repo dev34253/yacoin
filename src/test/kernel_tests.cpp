@@ -37,10 +37,6 @@
 
 #include <boost/test/unit_test.hpp>
 
-// Defined in kernel.cpp, not declared in kernel.h
-uint256 GetProofOfStakeHash(::uint64_t nStakeModifier, ::uint32_t nTimeBlockFrom, ::uint32_t nTxPrevOffset,
-                            ::uint32_t nTxPrevTime, ::uint32_t nPrevoutn, ::uint32_t nTimeTx, ::uint64_t nCoinDayWeight);
-
 namespace {
 
 const ::int64_t MODIFIER_INTERVAL = 6 * 60 * 60;

@@ -954,31 +954,12 @@ BOOST_AUTO_TEST_CASE(dump_cache_to_database)
     for (size_t i = 1; i < a.size(); i++)
         BOOST_CHECK_MESSAGE(DbQuantity("DUMPKEPT", a[i]) == want[i - 1], "address " << i);
     BOOST_CHECK_EQUAL(DbQuantity("DUMPUNKNOWN", a[10]), -1);
-    BOOST_CHECK_EQUAL(c.GetCacheSize(), 0U);
+    BOOST_CHECK(c.vUndoTokenAmount.empty() && c.vSpentTokens.empty() &&
+                c.setNewTransferTokensToAdd.empty() && c.setNewTransferTokensToRemove.empty() &&
+                c.setNewOwnerTokensToAdd.empty() && c.setNewOwnerTokensToRemove.empty() &&
+                c.setNewTokensToAdd.empty() && c.setNewTokensToRemove.empty() &&
+                c.setNewReissueToAdd.empty() && c.setNewReissueToRemove.empty());
     BOOST_CHECK(c.mapTokensAddressAmount.empty() && c.mapReissuedTokenData.empty());
-}
-
-/* The estimate of the bytes a cache will write, per dirty entry */
-BOOST_AUTO_TEST_CASE(cache_size_estimate)
-{
-    const std::string addr = TestTokenAddress(9);
-    const CTokenTransfer transfer("SIZE", COIN);
-    const CNewToken token("SIZE", COIN);
-    const CReissueToken reissue("SIZE", COIN, -1, 1, "");
-    CTokensCache cache;
-    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 0U);
-    cache.vUndoTokenAmount.emplace_back("SIZE", addr, COIN);
-    cache.vSpentTokens.emplace_back("SIZE", addr, COIN);
-    cache.setNewTransferTokensToAdd.insert(CTokenCacheNewTransfer(transfer, addr, COutPoint(InsecureRand256(), 0)));
-    cache.setNewTransferTokensToRemove.insert(CTokenCacheNewTransfer(transfer, addr, COutPoint(InsecureRand256(), 0)));
-    cache.setNewOwnerTokensToAdd.insert(CTokenCacheNewOwner("SIZE!", addr));
-    cache.setNewOwnerTokensToRemove.insert(CTokenCacheNewOwner("SIZE!", addr));
-    cache.setNewTokensToAdd.insert(CTokenCacheNewToken(token, addr, 1, BLOCK_HASH));
-    cache.setNewTokensToRemove.insert(CTokenCacheNewToken(token, addr, 1, BLOCK_HASH));
-    cache.setNewReissueToAdd.insert(CTokenCacheReissueToken(reissue, addr, COutPoint(InsecureRand256(), 2), 1, BLOCK_HASH));
-    cache.setNewReissueToRemove.insert(CTokenCacheReissueToken(reissue, addr, COutPoint(InsecureRand256(), 2), 1, BLOCK_HASH));
-    // Undo and spent entries 80 bytes, transfers 112, owners 72, new tokens 152 + int, reissues 184 + int
-    BOOST_CHECK_EQUAL(cache.GetCacheSize(), 2 * (80 + 112 + 72 + 152 + 184 + sizeof(int) + sizeof(int)));
 }
 
 /* AddCoins logs a failing token cache call and still adds the coins. A node
