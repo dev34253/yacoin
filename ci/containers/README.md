@@ -305,7 +305,7 @@ to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `
 
 ## Lint
 
-`check.sh --steps lint` checks the shell scripts that build and test the tree, the workflows and the sources:
+`check.sh --steps lint` checks the shell scripts that build and test the tree, the workflows, the sources and the attribution list:
 
 - the scripts of this directory, `dev.sh`, `contrib/devtools/run-unit-suites.sh`, `contrib/devtools/coverage-capture.sh`,
   `ci/depends-sources.sh` and the image action's `registry-state.sh` (`LINT_SCRIPTS` in `check.sh`): `bash -n`, shellcheck 0.11.0
@@ -320,6 +320,13 @@ to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `
 - the Boost includes (active `#include` lines naming `boost/`, in `<>` or `""`) of the C and C++ files under `src/` outside those
   directories: at most the value in `contrib/devtools/lint-counts.json`. The step prints the count and the value; when the count is
   lower, it says the value can be lowered, and a change that removes Boost includes lowers it to the count;
+- `doc/assets-attribution.txt` (`lint-tree.py`): from its first field on, each line that is not blank is one of the fields
+  `Files:`, `Copyright:`, `License:`, `License text:` and `Comment:` or an indented line continuing one, so a misspelled field
+  such as `files:`, an `Icon:` line or a continuation line without indent fails; each path or glob of its `Files:` fields, and
+  each `License text:` value that is a single word without `://`, matches at least one tracked file (git glob rules: `?` and
+  `*` do not match `/`, `**` matches any depth, a path ending in `/` matches the files below it); every tracked file whose name
+  starts with `LICENSE` or `COPYING` (in any case), other than the top-level `COPYING`, is matched by one of them; a missing
+  list fails. A FAIL line names the line and its number, the path or glob with its line, or the license file;
 - the Python files under `test/functional/` and `contrib/` (`.py`, and scripts without an extension whose `#!` line names
   `python`): ruff 0.17.5, from its release archive, checked against the SHA-256 in `check.sh` before use, like shellcheck and
   actionlint, with the rule set of `contrib/devtools/lint-ruff.toml`; syntax errors always fail.

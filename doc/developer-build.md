@@ -168,12 +168,12 @@ cross-arm64 images refuse `build` and `build-low-difficulty`.
   with the images CI uses (`parity.sh`).
 - Lint: `ci/containers/check.sh --steps lint` checks the CI and developer shell scripts (`dev.sh` among them) with `bash -n`,
   shellcheck 0.11.0 at `--severity=warning` and the pipe check, the workflows with actionlint 1.7.12, the include guards, `using
-  namespace` and Boost includes of `src/` with `contrib/devtools/lint-tree.py`, and the Python files of `test/functional/` and
-  `contrib/` with ruff 0.17.5. The tools run in the pinned Ubuntu 22.04 base, so local and CI runs use the same versions; the archives
-  are checked against pinned SHA-256 hashes before use. It needs Docker, curl, git and Python 3.10 or newer; the first run downloads
-  the archives and the Ubuntu 22.04 base image. The lint runs right after the checkout in
-  `unit-tests`, a job that runs on every pull request commit and push. The scripts and checks are listed in
-  `ci/containers/README.md` (Lint), with the allow file and how to lower the recorded Boost value.
+  namespace` and Boost includes of `src/` and the paths and license files of `doc/assets-attribution.txt` with
+  `contrib/devtools/lint-tree.py`, and the Python files of `test/functional/` and `contrib/` with ruff 0.17.5. The tools run in the
+  pinned Ubuntu 22.04 base, so local and CI runs use the same versions; the archives are checked against pinned SHA-256 hashes
+  before use. It needs Docker, curl, git and Python 3.10 or newer; the first run downloads the archives and the Ubuntu 22.04 base
+  image. The lint runs right after the checkout in `unit-tests`, a job that runs on every pull request commit and push. The scripts
+  and checks are listed in `ci/containers/README.md` (Lint), with the allow file and how to lower the recorded Boost value.
 - Format: `ci/containers/check.sh --steps format` checks only the C and C++ lines a change adds or modifies, with clang-format 19.1.7 and
   the style of `.clang-format` at the repository root, from the merge base of `HEAD` and `origin/master` to the work tree (uncommitted
   changes and untracked files count; `FORMAT_BASE` names another base). It runs the `clang-format-19` of the `debian.13` image built from

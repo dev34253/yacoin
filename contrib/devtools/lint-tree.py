@@ -15,6 +15,7 @@ import sys
 ALLOW = "contrib/devtools/lint-allow.txt"
 COUNTS = "contrib/devtools/lint-counts.json"
 RUFF_CONFIG = "contrib/devtools/lint-ruff.toml"
+ATTRIBUTION = "doc/assets-attribution.txt"
 VENDORED = ("src/leveldb/", "src/secp256k1/", "src/univalue/", "src/crypto/ctaes/", "src/scrypt-jane/")
 CPP_RULES = ("include-guard", "using-namespace")
 NOT_NEEDED = "not needed (the rule reports nothing for this file)"
@@ -23,6 +24,9 @@ TOKEN = re.compile(r"""(^[ \t]*#[ \t]*include[ \t]*["<][^\n]*)|//[^\n]*|/\*.*?(?
                    re.S | re.M)
 BOOST = re.compile(r'\s*#\s*include\s*[<"]boost/')
 FINDING = re.compile(r"(.+?):\d+:\d+: (invalid-syntax:|[A-Z]+[0-9]+(?: \[\*\])?) ")
+# A field of the attribution list at the start of a line; a line that starts with a blank continues the field.
+FIELD = re.compile(r"(Files|Copyright|License text|License|Comment):(.*)")
+NOT_FIELD = "not a field (Files:, Copyright:, License:, License text:, Comment:) or an indented line continuing one"
 LINES = []
 
 
@@ -40,8 +44,9 @@ def tracked(root, *paths):
     out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--"] + list(paths), env=env, capture_output=True, check=True)
     files = out.stdout.decode().split("\0")[:-1]
     for f in files:
-        if not os.path.isfile(os.path.join(root, f)):
-            fail(f + ": tracked by git but missing from the work tree")
+        text = f + ": tracked by git but missing from the work tree"
+        if not os.path.isfile(os.path.join(root, f)) and "FAIL " + text not in LINES:
+            fail(text)
     return [f for f in files if os.path.isfile(os.path.join(root, f))]
 
 
@@ -110,6 +115,48 @@ def not_needed(entries, rules, used):
 
 
 def check(root):
+    source_checks(root)
+    attribution(root)
+
+
+def attribution(root):
+    """From the first field on, each line that is not blank is a field or an
+    indented line continuing one. Each token of a Files: field and a License
+    text: value of one token without :// match a tracked file; every tracked
+    license file but the top-level COPYING is matched by one of them."""
+    if not os.path.isfile(os.path.join(root, ATTRIBUTION)):
+        return fail(ATTRIBUTION + ": no such file")
+    fields, field, failed = [], None, []
+    with open(os.path.join(root, ATTRIBUTION), encoding="utf8") as f:
+        for n, line in enumerate(f, 1):
+            m = FIELD.match(line)
+            if m:
+                field = (m.group(1), [])
+                fields.append(field)
+            elif not line.strip():
+                field = None
+            elif fields and (field is None or not line[:1].isspace()):
+                field = None
+                failed.append("%s:%d: %s: %s" % (ATTRIBUTION, n, line.strip(), NOT_FIELD))
+            if field:
+                field[1].extend((word, n) for word in re.split(r"[\s,]+", m.group(2) if m else line) if word)
+    tokens = [t for name, words in fields if name == "Files" or name == "License text" and len(words) == 1
+              and "://" not in words[0][0] for t in words]
+    named = set()
+    for token, n in tokens:
+        matches = tracked(root, ":(glob)" + token)
+        named.update(matches)
+        if not matches:
+            failed.append("%s:%d: %s: no tracked file matches" % (ATTRIBUTION, n, token))
+    licenses = [p for p in tracked(root, ":(glob,icase)**/license*", ":(glob,icase)**/copying*") if p != "COPYING"]
+    failed += ["%s: license file not named in %s" % (p, ATTRIBUTION) for p in licenses if p not in named]
+    for text in failed:
+        fail(text)
+    if not failed:
+        ok("%s: %d paths and globs match tracked files, %d license files named" % (ATTRIBUTION, len(tokens), len(licenses)))
+
+
+def source_checks(root):
     files = tracked(root, "src")
     entries = read_allow(root, CPP_RULES + ruff_rules(root))
     sources = [f for f in files if f.endswith((".h", ".hpp", ".c", ".cpp", ".cc", ".mm")) and not f.startswith(VENDORED)]
