@@ -79,6 +79,9 @@ Unreleased
   the missing `config.log`), when the build or one of its sub-configures (`src/secp256k1`, `src/univalue`) answered as
   for a cross build, a big-endian host or, where it checks for one, a native compiler that does not work, or has no
   answer to the cross-compiling or byte-order check.
+- `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
+  file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
+  their designers, with their files, license and where the license text is.
 
 ### Build changes
 
