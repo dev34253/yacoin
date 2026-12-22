@@ -481,7 +481,6 @@ bool Consensus::CheckTxTokens(const CTransaction& tx, CValidationState& state, c
     // Create map that stores the amount of an token transaction output. Used to verify no tokens are burned
     std::map<std::string, CAmount> totalOutputs;
     int index = 0;
-    int64_t currentTime = GetTime();
     std::string strError = "";
     int i = 0;
     for (const auto& txout : tx.vout) {

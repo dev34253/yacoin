@@ -1115,7 +1115,6 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                 // failures through additional data in, eg, the coins being
                 // spent being checked as a part of CScriptCheck.
                 const CScript& scriptPubKey = coin.out.scriptPubKey;
-                const CAmount amount = coin.out.nValue;
 
                 // Verify signature
                 CScriptCheck check(scriptPubKey, tx, i, flags, cacheSigStore);
@@ -2392,7 +2391,6 @@ bool static DisconnectTip(CValidationState& state, const CChainParams& chainpara
         return AbortNode(state, "DisconnectTip(): Failed to read block");
 
     // Apply the block atomically to the chain state.
-    int64_t nStart = GetTimeMicros();
     {
         CCoinsViewCache view(pcoinsTip);
         CTokensCache tokenCache;
@@ -2441,8 +2439,6 @@ bool static DisconnectTip(CValidationState& state, const CChainParams& chainpara
 static int64_t nTimeReadFromDisk = 0;
 static int64_t nTimeConnectTotal = 0;
 static int64_t nTimeFlush = 0;
-static int64_t nTimeTokenFlush = 0;
-static int64_t nTimeTokenTasks = 0;
 static int64_t nTimeChainState = 0;
 static int64_t nTimePostConnect = 0;
 
