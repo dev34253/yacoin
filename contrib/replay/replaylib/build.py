@@ -2,8 +2,9 @@
 a container from the head's own ci/containers/Dockerfile.debian.13 and
 compares it with the replayed programs; without an equal one, replays it
 with this directory's replay.py on the host, the node in a container of
-the same image, and compares the replay with the reference folder's
-digest and master's report."""
+the same image, while it reads the free space of the state folder, checks
+the reference folder again and compares the replay with the reference
+folder's digest and master's report."""
 
 import hashlib
 import json
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from . import pr, programs
+from . import pr, prconfig, programs
 from .runner import CONTAINER_BINARY, CONTAINER_DATADIR, file_sha256
 
 DOCKERFILE = os.path.join("ci", "containers", "Dockerfile.debian.13")
@@ -32,6 +33,10 @@ STEPS = (
     ("make", False, (), ["make", "-j4"]))
 IMAGE_ID = re.compile("(sha256:)?[0-9a-f]{64}")
 RM_TIMEOUT = 60
+# Seconds between two readings of the free space during the replay step,
+# and the most seconds a stop removes the container while a process names it.
+WATCH_INTERVAL = 5
+STOP_SECONDS = 60
 # The command's own replay.py, which replays and compares.
 HARNESS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 REPORT_FILES = ("report.json", "heights.tsv.gz", "failures.tsv")
@@ -108,14 +113,33 @@ def rm_argv(config, name):
     return list(config.container_command) + ["rm", "-f", name]
 
 
+def naming(name):
+    """The IDs of the processes whose command line holds name."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc") if os.path.isdir("/proc") else ()):
+        try:
+            with open(os.path.join("/proc", pid, "cmdline"), "rb") as f:
+                if name.encode() in f.read():
+                    found.append(int(pid))
+        except OSError:
+            pass
+    return found
+
+
+def free_space(path):
+    return shutil.disk_usage(path).free
+
+
 class Backend:
     """The build-and-replay step; options and node_args go to replay.py run
-    (before the program, and after --)."""
-    def __init__(self, options=(), node_args=()):
+    (before the program, and after --); during the replay step free_space
+    (a function of the state folder) is read every interval seconds."""
+    def __init__(self, options=(), node_args=(), interval=WATCH_INTERVAL, free_space=free_space):
         self.options, self.node_args = list(options), list(node_args)
+        self.interval, self.free_space = interval, free_space
 
     def run(self, request):
-        build = Build(request, self.options, self.node_args)
+        build = Build(request, self.options, self.node_args, self.interval, self.free_space)
         try:
             return build.go()
         finally:
@@ -123,9 +147,10 @@ class Backend:
 
 
 class Build:
-    def __init__(self, request, options=(), node_args=()):
+    def __init__(self, request, options=(), node_args=(), interval=WATCH_INTERVAL, free_space=free_space):
         self.r, self.rec = request, request.record
         self.options, self.node_args = options, node_args
+        self.interval, self.free_space = interval, free_space
         self.src = os.path.join(request.run_dir, "src")
         self.logs = os.path.join(request.run_dir, "build")
 
@@ -166,25 +191,35 @@ class Build:
         return self.replay(image)
 
     def replay(self, image):
-        """Replays RUN/yacoind, the node in a container, and compares the
-        replay with the reference digest and master's report."""
+        """Replays RUN/yacoind, the node in a container, while it reads the
+        free space, checks the reference folder again and compares the replay
+        with the reference digest and master's report; a failed check raises
+        Refused."""
         r, c = self.r, self.r.config
         out = os.path.join(r.run_dir, "replay")
         os.mkdir(out, 0o700)
         name = "yacoin-replay-%s-replay" % os.path.basename(r.run_dir)
         rec = self.rec["replay"] = {"report": None, "comparisons": []}
         try:
-            code = self.step("replay", replay_argv(c, name, image, r.run_dir, os.path.join(c.reference_dir, "blocks"),
-                                                   self.options, self.node_args), name, check=False)
+            code, stopped = self.step("replay", replay_argv(c, name, image, r.run_dir, os.path.join(
+                c.reference_dir, "blocks"), self.options, self.node_args), name, check=False, watch=True)
         except StepFailed as e:
             return self.fail(str(e), r.head)
         self.remove_container(name)
+        if stopped:
+            left = stopped["processes_left"]
+            return self.fail("stopped: %s%s" % (stopped["reason"], "; processes still naming the container: %s" % left
+                                                if left else ""), r.head)
         rep = self.replay_report(out)
         if code in (0, 1) and rep is not None:
             rec.update(report=os.path.join(out, "out", "report.json"), status=rep.get("status"),
                        incomplete_reasons=rep.get("incomplete_reasons"), tip=rep.get("tip"),
                        node_exit_status=rep.get("exit_status"), node_exit_signal=rep.get("exit_signal"))
         if (code, rec.get("status")) in AGREE:
+            try:
+                prconfig.check_reference(c.reference_dir, c.reference_sums_sha256)
+            except prconfig.Refused as e:
+                raise prconfig.Refused("after the replay: %s" % e)
             for ref in ("digest", "master"):
                 rec["comparisons"].append(self.compare(ref, os.path.dirname(rec["report"])))
         result = outcome(code, rec.get("status"), {x["with"]: (x["exit_status"], x["output"]) for x in rec["comparisons"]})
@@ -251,33 +286,84 @@ class Build:
         self.git("fetch", "-q", "--no-tags", self.r.git_dir, self.r.head_ref)
         self.git("checkout", "-q", "--detach", self.r.head)
 
-    def step(self, name, argv, container=None, check=True):
+    def step(self, name, argv, container=None, check=True, watch=False):
+        """Runs argv; with watch, reads the free space of the state folder at
+        the start, every interval seconds and at the end, and stops the step
+        at a reading below the floor or a failed reading. Returns the exit
+        status and the record of such a stop (None without one)."""
         entry = {"step": name, "argv": argv, "log": os.path.join(self.logs, name + ".log"), "exit_status": None}
         self.rec["steps"].append(entry)
-        start = time.time()
+        if watch:
+            entry["free_space"] = {"floor_bytes": self.r.config.free_space_floor_gb * 10 ** 9,
+                                   "interval_seconds": self.interval, "readings": 0, "lowest_bytes": None,
+                                   "stopped": None}
+        start, p = time.time(), None
         try:
             with open(entry["log"], "wb") as log:
-                p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-        except OSError as e:
-            raise StepFailed("the %s step cannot run the container command: %s" % (name, e.strerror))
-        except BaseException:
-            if container:
-                self.remove_container(container)
+                p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+            while not (watch and self.below_floor(entry["free_space"], start)) and p.poll() is None:
+                try:
+                    p.wait(self.interval if watch else None)
+                except subprocess.TimeoutExpired:
+                    pass
+            if watch and entry["free_space"]["stopped"]:
+                self.stop(p, container, entry["free_space"]["stopped"])
+        except BaseException as e:
+            self.stop(p, container, entry.setdefault("stop", {}))
+            if p is None and isinstance(e, OSError):
+                raise StepFailed("the %s step cannot run the container command: %s" % (name, e.strerror))
             raise
         finally:
             entry["seconds"] = round(time.time() - start)
         entry["exit_status"] = p.returncode
         if p.returncode and check:
             raise StepFailed("the %s step failed with exit status %d; its log is %s" % (name, p.returncode, entry["log"]))
-        return p.returncode
+        return p.returncode, entry.get("free_space", {}).get("stopped")
+
+    def below_floor(self, watch, start):
+        """Reads the free space into watch; whether it is below the floor or
+        cannot be read."""
+        try:
+            free = self.free_space(self.r.config.state_dir)
+        except OSError as e:
+            watch["stopped"] = {"seconds": round(time.time() - start), "bytes": None,
+                                "reason": "the free space cannot be read: %s" % e.strerror}
+            return True
+        watch["readings"] += 1
+        watch["lowest_bytes"] = min(free, free if watch["lowest_bytes"] is None else watch["lowest_bytes"])
+        if free < watch["floor_bytes"]:
+            watch["stopped"] = {"seconds": round(time.time() - start), "bytes": free,
+                                "reason": "free space below the floor: %d bytes, the floor %d bytes"
+                                % (free, watch["floor_bytes"])}
+        return watch["stopped"] is not None
+
+    def stop(self, p, container, record):
+        """Kills and reaps p, then removes the container until no process
+        names it (for at most STOP_SECONDS) and once more a second later;
+        records the exit statuses of rm -f and the processes still naming it."""
+        if p is not None:
+            p.kill()
+            p.wait()
+        record.update(rm_exit_statuses=[], processes_left=[])
+        deadline = time.monotonic() + STOP_SECONDS
+        while container:
+            record["rm_exit_statuses"].append(self.remove_container(container))
+            record["processes_left"] = naming(container)
+            if not record["processes_left"]:
+                time.sleep(1)
+                record["rm_exit_statuses"].append(self.remove_container(container))
+            if not record["processes_left"] or time.monotonic() > deadline:
+                break
+            time.sleep(1)
 
     def remove_container(self, name):
-        """Removes the container name, whether or not it is still there."""
+        """Removes the container name, whether or not it is still there; the
+        exit status of rm -f, None when it did not run or did not end."""
         try:
-            subprocess.run(rm_argv(self.r.config, name), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=RM_TIMEOUT)
+            return subprocess.run(rm_argv(self.r.config, name), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=RM_TIMEOUT).returncode
         except (OSError, subprocess.SubprocessError):
-            pass
+            return None
 
     def image(self):
         try:

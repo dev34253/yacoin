@@ -11,6 +11,7 @@ Run: python3 -I -m unittest discover -s contrib/devtools/test
 """
 
 import collections
+import errno
 import hashlib
 import http.client
 import io
@@ -22,6 +23,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -837,31 +839,53 @@ class OutcomeTest(unittest.TestCase):
             self.assertEqual(pr.status_for(R(result, "full replay", None, "", HEAD), HEAD), want)
 
 
-class ReplayStepTest(TempDirTest):
-    """Build.replay with the replay step and the comparisons stubbed."""
+class ReferenceDirTest(TempDirTest):
+    def reference(self):
+        """The reference folder ref/ with the layout's files and its
+        SHA256SUMS, made again for each call; the SHA-256 of SHA256SUMS."""
+        if os.path.exists(self.path("ref")):
+            shutil.rmtree(self.path("ref"))
+        for rel, data in LAYOUT_FILES.items():
+            self.write(os.path.join("ref", rel), data, 0o644)
+        sums = "".join("%s  %s\n" % (sha(data), rel) for rel, data in sorted(LAYOUT_FILES.items())).encode()
+        self.write(os.path.join("ref", "SHA256SUMS"), sums, 0o644)
+        return sha(sums)
 
-    def replay(self, run, code, status):
+
+class ReplayStepTest(ReferenceDirTest):
+    """Build.replay with the replay step and the comparisons stubbed, on a
+    reference folder made by the test."""
+
+    def replay(self, run, code, status, change=None):
+        """The result of Build.replay when the stubbed replay step ends with
+        code and writes a report of status (none for None) and then applies
+        change to the reference folder; the number of comparisons."""
         run_dir = self.path(run)
         os.makedirs(run_dir)
-        config = collections.namedtuple("C", "container_runtime container_command reference_dir")(
-            "docker", ["/usr/bin/docker"], self.path("ref"))
+        config = collections.namedtuple("C", "container_runtime container_command reference_dir reference_sums_sha256")(
+            "docker", ["/usr/bin/docker"], self.path("ref"), self.reference())
         request = collections.namedtuple("R", "run_dir config head record")(run_dir, config, HEAD, {"steps": []})
         b = build.Build(request)
         os.makedirs(b.logs)
 
-        def step(name, argv, container, check):
+        def step(name, argv, container, check=True, watch=False):
             if status is not None:
                 for name, data in (("report.json", json.dumps({"status": status})), ("heights.tsv.gz", "h"),
                                    ("failures.tsv", "f")):
                     self.write(os.path.join(run, "replay", "out", name), data)
-            return code
+            if change:
+                change(self.path("ref"))
+            return code, None
 
         with unittest.mock.patch.object(b, "step", side_effect=step), \
                 unittest.mock.patch.object(b, "remove_container") as rm, \
                 unittest.mock.patch.object(b, "compare", side_effect=lambda ref, out: {
                     "with": ref, "argv": [], "exit_status": 0, "output": "identical\n"}) as compare:
-            result = b.replay("sha256:" + "ab" * 32)
-        rm.assert_called_once_with("yacoin-replay-%s-replay" % run)
+            try:
+                result = b.replay("sha256:" + "ab" * 32)
+            finally:
+                rm.assert_called_once_with("yacoin-replay-%s-replay" % run)
+                self.compared = compare.call_count
         return result, compare.call_count
 
     def test_exit_status_and_report_status(self):
@@ -881,6 +905,293 @@ class ReplayStepTest(TempDirTest):
                                     result.detail)
                 else:
                     self.assertEqual(result.detail, detail)
+
+    def test_reference_checked_again(self):
+        def flip(rel):
+            def change(ref):
+                with open(os.path.join(ref, rel), "r+b") as f:
+                    data = f.read()
+                    f.seek(len(data) - 1)
+                    f.write(bytes([data[-1] ^ 1]))
+            return change
+
+        def remove(rel):
+            return lambda ref: os.remove(os.path.join(ref, rel))
+
+        def add(rel):
+            return lambda ref: open(os.path.join(ref, rel), "wb").close()
+
+        n = 0
+        for code, status, change, reason in (
+                (0, "complete", flip("blocks/blk00000.dat"), "blocks/blk00000.dat does not match SHA256SUMS"),
+                (0, "complete", remove("digest/heights.tsv.gz"), "digest/heights.tsv.gz is missing"),
+                (0, "complete", add("blocks/blk00001.dat"), "blocks/blk00001.dat is not listed in SHA256SUMS"),
+                (0, "complete", flip("SHA256SUMS"), "SHA256SUMS has SHA-256 "),
+                (1, "incomplete", flip("blocks/blk00000.dat"), "blocks/blk00000.dat does not match SHA256SUMS")):
+            n += 1
+            with self.subTest(code=code, reason=reason):
+                with self.assertRaises(prconfig.Refused) as cm:
+                    self.replay("c%d" % n, code, status, change)
+                self.assertTrue(str(cm.exception).startswith("after the replay: reference: " + reason),
+                                str(cm.exception))
+                self.assertEqual(self.compared, 0)
+
+    def test_reference_not_checked_without_comparisons(self):
+        def change(ref):
+            os.remove(os.path.join(ref, "blocks", "blk00000.dat"))
+
+        for run, code, status in (("n1", 3, None), ("n2", 0, "incomplete"), ("n3", 1, "complete")):
+            with self.subTest(code=code, status=status), \
+                    unittest.mock.patch.object(prconfig, "check_reference") as check:
+                result, called = self.replay(run, code, status, change)
+                self.assertEqual((result.outcome, called), ("incomplete-other", 0))
+                check.assert_not_called()
+
+
+# The stand-in of replay.py in WatchTest: writes the report files into
+# argv[1] (report.json last), then sleeps argv[2] seconds; argv[3] is the
+# container's name, as in replay.py's command line.
+CHILD = """import json, os, sys, time
+out = sys.argv[1]
+os.makedirs(out, exist_ok=True)
+for name, data in (("heights.tsv.gz", "h"), ("failures.tsv", "f"), ("report.json", json.dumps({"status": "complete"}))):
+    with open(os.path.join(out, name), "w") as f:
+        f.write(data)
+time.sleep(float(sys.argv[2]))
+"""
+FLOOR = 10 ** 9
+
+
+class WatchTest(ReferenceDirTest):
+    """Build.replay with a Python child in place of replay.py, a fake
+    reading of the free space and the container removal spied; the
+    comparisons are stubbed."""
+
+    def setUp(self):
+        super().setUp()
+        # Unique on the host: the removal looks for the name in every process.
+        self.run_name = os.path.basename(self.tmp) + "-w"
+        self.run_dir = self.path(self.run_name)
+        os.makedirs(self.run_dir)
+        self.name = "yacoin-replay-%s-replay" % self.run_name
+        self.report = os.path.join(self.run_dir, "replay", "out", "report.json")
+        self.events, self.paths, self.helpers = [], [], []
+        self.addCleanup(self.end_helpers)
+
+    def end_helpers(self):
+        for h in self.helpers:
+            if h.poll() is None:
+                h.kill()
+                h.wait()
+
+    def helper(self):
+        """A process whose command line holds the container's name."""
+        h = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)", self.name])
+        self.helpers.append(h)
+        return h
+
+    def replay(self, readings, interval=0.05, seconds=30.0, rm=None):
+        """The result of Build.replay and the replay step's entry; readings
+        is a function of the reading's number (from 1) giving the bytes free
+        or raising."""
+        config = collections.namedtuple("C", "container_runtime container_command reference_dir reference_sums_sha256 "
+                                        "state_dir free_space_floor_gb")(
+            "docker", ["/usr/bin/docker"], self.path("ref"), self.reference(), self.path("state"), FLOOR // 10 ** 9)
+        request = collections.namedtuple("R", "run_dir config head record")(self.run_dir, config, HEAD, {"steps": []})
+
+        def free_space(path):
+            self.paths.append(path)
+            return readings(len(self.paths))
+
+        b = build.Build(request, interval=interval, free_space=free_space)
+        os.makedirs(b.logs)
+
+        def remove(name):
+            self.events.append(("rm", name))
+            if rm:
+                rm(len([e for e in self.events if e[0] == "rm"]))
+            return 0
+
+        real_sleep, real_naming = time.sleep, build.naming
+
+        def sleep(seconds):
+            if seconds >= 1:
+                self.events.append(("sleep", seconds))
+            else:
+                real_sleep(seconds)
+
+        def naming(name):
+            found = real_naming(name)
+            self.events.append(("scan", found))
+            return found
+
+        argv = [sys.executable, "-I", "-c", CHILD, os.path.join(self.run_dir, "replay", "out"), str(seconds), self.name]
+        self.start = time.monotonic()
+        with unittest.mock.patch.object(build, "replay_argv", return_value=argv), \
+                unittest.mock.patch.object(b, "remove_container", side_effect=remove), \
+                unittest.mock.patch.object(build.time, "sleep", side_effect=sleep), \
+                unittest.mock.patch.object(build, "naming", side_effect=naming), \
+                unittest.mock.patch.object(b, "compare", side_effect=lambda ref, out: {
+                    "with": ref, "argv": [], "exit_status": 0, "output": "identical\n"}) as compare:
+            try:
+                result = b.replay("sha256:" + "ab" * 32)
+            finally:
+                self.seconds = time.monotonic() - self.start
+                self.compared = compare.call_count
+                self.rec = request.record
+        return result, request.record["steps"][-1]
+
+    def assert_stopped(self, result, entry, detail):
+        self.assertEqual((result.outcome, result.kind, result.commit), ("incomplete-other", None, HEAD))
+        self.assertEqual(result.detail, detail)
+        self.assertEqual(self.compared, 0)
+        self.assertEqual(self.rec["replay"], {"report": None, "comparisons": []})
+        self.assertEqual(entry["exit_status"], -9)
+        self.assertLess(self.seconds, 20)
+        self.assertEqual(build.naming(self.name), [])
+        self.assertEqual(self.events[-1], ("rm", self.name))
+
+    def test_at_or_above_the_floor(self):
+        for free in (FLOOR, 2 * FLOOR):
+            with self.subTest(free=free):
+                self.paths = []
+                shutil.rmtree(self.run_dir)
+                os.makedirs(self.run_dir)
+                result, entry = self.replay(lambda n: free, seconds=0.5)
+                self.assertEqual(result.outcome, "identical")
+                self.assertEqual(self.compared, 2)
+                self.assertEqual(entry["exit_status"], 0)
+                self.assertGreaterEqual(entry["free_space"]["readings"], 3)
+                self.assertEqual(entry["free_space"], {"floor_bytes": FLOOR, "interval_seconds": 0.05,
+                                                       "readings": len(self.paths), "lowest_bytes": free,
+                                                       "stopped": None})
+                self.assertEqual(set(self.paths), {self.path("state")})
+
+    def test_below_the_floor(self):
+        for k in (1, 3):
+            with self.subTest(k=k):
+                self.paths, self.events = [], []
+                shutil.rmtree(self.run_dir)
+                os.makedirs(self.run_dir)
+                result, entry = self.replay(lambda n: 2 * FLOOR if n < k else FLOOR - 1)
+                self.assert_stopped(result, entry, "stopped: free space below the floor: %d bytes, the floor %d bytes"
+                                    % (FLOOR - 1, FLOOR))
+                stopped = entry["free_space"].pop("stopped")
+                self.assertEqual(entry["free_space"], {"floor_bytes": FLOOR, "interval_seconds": 0.05, "readings": k,
+                                                       "lowest_bytes": FLOOR - 1})
+                self.assertEqual((stopped["bytes"], stopped["processes_left"], stopped["rm_exit_statuses"]),
+                                 (FLOOR - 1, [], [0, 0]))
+                self.assertLess(stopped["seconds"], 20)
+
+    def test_report_written_then_stopped(self):
+        result, entry = self.replay(lambda n: FLOOR - 1 if os.path.exists(self.report) else FLOOR)
+        self.assertTrue(os.path.exists(self.report))
+        self.assert_stopped(result, entry, "stopped: free space below the floor: %d bytes, the floor %d bytes"
+                            % (FLOOR - 1, FLOOR))
+
+    def test_reading_after_the_end(self):
+        result, entry = self.replay(lambda n: FLOOR if n == 1 else FLOOR - 1, interval=30, seconds=0)
+        self.assertEqual((result.outcome, self.compared, entry["exit_status"]), ("incomplete-other", 0, 0))
+        self.assertTrue(result.detail.startswith("stopped: free space below the floor: "), result.detail)
+        self.assertEqual(entry["free_space"]["readings"], 2)
+        self.assertEqual(self.rec["replay"], {"report": None, "comparisons": []})
+
+    def test_reading_fails(self):
+        def readings(n):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+        result, entry = self.replay(readings)
+        self.assert_stopped(result, entry, "stopped: the free space cannot be read: " + os.strerror(errno.EIO))
+        self.assertEqual((entry["free_space"]["stopped"]["bytes"], entry["free_space"]["readings"]), (None, 0))
+
+    def test_removed_until_no_process_names_the_container(self):
+        h = self.helper()
+
+        def rm(n):
+            if n == 2:
+                h.kill()
+                h.wait()
+
+        result, entry = self.replay(lambda n: FLOOR - 1, rm=rm)
+        self.assert_stopped(result, entry, "stopped: free space below the floor: %d bytes, the floor %d bytes"
+                            % (FLOOR - 1, FLOOR))
+        self.assertEqual(entry["free_space"]["stopped"]["processes_left"], [])
+        self.assertEqual(entry["free_space"]["stopped"]["rm_exit_statuses"], [0, 0, 0])
+        scans = [i for i, e in enumerate(self.events) if e[0] == "scan"]
+        self.assertEqual(self.events[scans[0]], ("scan", [h.pid]))
+        self.assertEqual(self.events[scans[-1]], ("scan", []))
+        # The last scan finds none: a second later one last rm -f.
+        self.assertEqual(self.events[scans[-1] + 1:scans[-1] + 3], [("sleep", 1), ("rm", self.name)])
+
+    def test_processes_left(self):
+        h = self.helper()
+        with unittest.mock.patch.object(build, "STOP_SECONDS", 0):
+            result, entry = self.replay(lambda n: FLOOR - 1)
+        self.assertEqual(entry["free_space"]["stopped"]["processes_left"], [h.pid])
+        self.assertEqual(result.detail, "stopped: free space below the floor: %d bytes, the floor %d bytes; processes "
+                         "still naming the container: [%d]" % (FLOOR - 1, FLOOR, h.pid))
+
+    def test_exception_during_the_step(self):
+        h = self.helper()
+
+        def readings(n):
+            if n == 2:
+                raise SystemExit(143)
+            return FLOOR
+
+        def rm(n):
+            if n == 2:
+                h.kill()
+                h.wait()
+
+        with self.assertRaises(SystemExit):
+            self.replay(readings, rm=rm)
+        entry = self.rec["steps"][-1]
+        self.assertEqual(entry["exit_status"], None)
+        self.assertLess(self.seconds, 20)
+        self.assertEqual(build.naming(self.name), [])
+        self.assertEqual(entry["stop"], {"rm_exit_statuses": [0, 0, 0], "processes_left": []})
+        scans = [i for i, e in enumerate(self.events) if e[0] == "scan"]
+        self.assertEqual(self.events[scans[-1] + 1:], [("sleep", 1), ("rm", self.name)])
+
+    def test_step_without_watch(self):
+        config = collections.namedtuple("C", "state_dir free_space_floor_gb")(self.path("state"), 1)
+        request = collections.namedtuple("R", "run_dir config record")(self.run_dir, config, {"steps": []})
+        b = build.Build(request, free_space=unittest.mock.Mock(side_effect=AssertionError))
+        os.makedirs(b.logs)
+        self.assertEqual(b.step("versions", [sys.executable, "-I", "-c", "pass"]), (0, None))
+        self.assertNotIn("free_space", request.record["steps"][0])
+
+    def test_defaults(self):
+        self.assertGreater(build.WATCH_INTERVAL, 0)
+        self.assertLessEqual(build.WATCH_INTERVAL, 5)
+        backend = build.Backend()
+        self.assertEqual((backend.interval, backend.free_space), (build.WATCH_INTERVAL, build.free_space))
+        usage = collections.namedtuple("U", "total used free")(3, 2, 1234)
+        with unittest.mock.patch.object(build.shutil, "disk_usage", return_value=usage) as disk_usage:
+            self.assertEqual(build.free_space("/some/state"), 1234)
+        disk_usage.assert_called_once_with("/some/state")
+        fake = unittest.mock.Mock()
+        with unittest.mock.patch.object(build, "Build") as b:
+            build.Backend(["--regtest"], ["-x"], interval=0.5, free_space=fake).run("request")
+        b.assert_called_once_with("request", ["--regtest"], ["-x"], 0.5, fake)
+
+
+class RemoveContainerTest(TempDirTest):
+    def test_exit_status(self):
+        """Build.remove_container's result: the exit status of rm -f, None
+        when the command cannot run or does not end in time."""
+        command = self.write("runtime", "#!/bin/sh\n[ \"$1 $2 $3\" = \"rm -f name\" ] || exit 9\n"
+                             "[ -e %s ] && sleep 5\nexit 7\n" % self.path("slow"), 0o700)
+        b = build.Build.__new__(build.Build)
+        for argv, slow, want in (([command], False, 7), ([self.path("missing")], False, None), ([command], True, None)):
+            with self.subTest(argv=argv, slow=slow):
+                if slow:
+                    self.write("slow", "")
+                b.r = collections.namedtuple("R", "config")(
+                    collections.namedtuple("C", "container_command")(argv))
+                with unittest.mock.patch.object(build, "RM_TIMEOUT", 0.5):
+                    self.assertEqual(b.remove_container("name"), want)
 
 
 class ReplayReportTest(TempDirTest):

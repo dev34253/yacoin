@@ -71,8 +71,8 @@ TOOLS = ["gcc (Debian 14.2.0-19) 14.2.0", "g++ (Debian 14.2.0-19) 14.2.0", "GNU 
 # checkout's HEAD in CALLS (JSON lines) and acts as the control file says.
 # A replay container (its name ends in -replay) records its options and
 # whether RUN/src still exists and keeps its process ID in
-# CALLS.<name>.pid while it runs; rm -f <name> ends that process with
-# SIGKILL and removes the file. With "plant": {"from": DIR, "then":
+# CALLS.<name>.pid while it runs, as the leader of its process group; rm -f
+# <name> ends that process group with SIGKILL and removes the file. With "plant": {"from": DIR, "then":
 # ...} it first writes copies of the report files in DIR into every
 # directory it can write (each read-write mount and its container root)
 # and into out/ and replay/out/ below each; "then": "exit" exits 0 at
@@ -81,10 +81,14 @@ TOOLS = ["gcc (Debian 14.2.0-19) 14.2.0", "g++ (Debian 14.2.0-19) 14.2.0", "GNU 
 # "replay": "run" it runs the command on the host, read-write mounts mapped
 # to their sources and read-only ones to copies in its container root
 # (also its working directory and HOME), passes SIGTERM on and exits with
-# the command's exit status (128 + N for signal N); with "replay": "signal"
+# the command's exit status (128 + N for signal N), and with "node_marker":
+# PATH it writes the command's process ID to PATH once it runs and, after
+# the command has ended, waits until it is killed, at most 30 seconds;
+# with "replay": "signal"
 # it sends its parent SIGTERM and exits 143 on the SIGTERM passed on; with
 # "replay_marker" it creates the marker and waits; otherwise it exits 125
-# without running anything.
+# without running anything. With "change_reference": PATH it first changes
+# the last byte of the file PATH.
 FAKE_RUNTIME = """#!%(python)s -I
 import json, os, shutil, signal, subprocess, sys, time
 CALLS, CONTROL = %(calls)r, %(control)r
@@ -111,7 +115,7 @@ if argv[0] == "rm":
     pid_file = CALLS + "." + argv[-1] + ".pid"
     try:
         with open(pid_file) as f:
-            os.kill(int(f.read()), signal.SIGKILL)
+            os.killpg(int(f.read()), signal.SIGKILL)
     except (OSError, ValueError):
         pass
     try:
@@ -135,6 +139,8 @@ if opts["--name"][0].endswith("-replay"):
     record(step="replay", opts=opts, image=image, nice=nice, command=command,
            src_left=os.path.lexists(os.path.join(run_dir, "src")))
     pid_file = CALLS + "." + name + ".pid"
+    if os.getpgid(0) != os.getpid():
+        os.setpgid(0, 0)
     with open(pid_file, "w") as f:
         f.write(str(os.getpid()))
     try:
@@ -180,13 +186,24 @@ if opts["--name"][0].endswith("-replay"):
                     return opt + eq + mapped + value[len(path):]
             return arg
 
+        if control.get("change_reference"):
+            with open(control["change_reference"], "r+b") as f:
+                data = f.read()
+                f.seek(len(data) - 1)
+                f.write(bytes([data[-1] ^ 1]))
         if control.get("replay_marker"):
             open(control["replay_marker"], "w").close()
             time.sleep(60)
         if control.get("replay") == "run":
             p = subprocess.Popen([host(a) for a in command], cwd=root, env=dict(os.environ, HOME=root))
             signal.signal(signal.SIGTERM, lambda *a: p.send_signal(signal.SIGTERM))
+            if control.get("node_marker"):
+                with open(control["node_marker"] + ".tmp", "w") as f:
+                    f.write(str(p.pid))
+                os.rename(control["node_marker"] + ".tmp", control["node_marker"])
             code = p.wait()
+            if control.get("node_marker"):
+                time.sleep(30)
             sys.exit(code if code >= 0 else 128 - code)
         if control.get("replay") == "signal":
             signal.signal(signal.SIGTERM, lambda *a: sys.exit(128 + signal.SIGTERM))
@@ -1459,7 +1476,12 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(r.report["outcome"], "interrupted")
         calls = self.runtime_calls_made()
         run_id = os.path.basename(self.the_run_dir()).rsplit(".done", 1)[0]
-        assert_equal([c["step"] for c in calls[-2:]], ["replay", "rm"])
+        # The replay call, then the removals: until no process names the
+        # container, and once more a second later.
+        steps = [c["step"] for c in calls]
+        removals = len(steps) - steps.index("replay") - 1
+        assert_greater_than(removals, 1)
+        assert_equal(steps[-removals - 1:], ["replay"] + ["rm"] * removals)
         assert_equal(calls[-1]["argv"], ["rm", "-f", "yacoin-replay-%s-replay" % run_id])
         assert_equal(r.report["pins"], "removed")
         assert_equal(self.replay_refs(), "")
