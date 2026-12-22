@@ -35,12 +35,6 @@ enum ActivationRule
  */
 struct Params {
     uint256 hashGenesisBlock;
-//    int nSubsidyHalvingInterval;
-//    /** Block height and hash at which BIP34 becomes active */
-//    int BIP34Height;
-//    uint256 BIP34Hash;
-//    /** Block height at which BIP66 becomes active */
-//    int BIP66Height;
     /** Block height at which each rule of ActivationRule activates */
     int nActivationHeight[MAX_ACTIVATION_RULES];
     int ActivationHeight(ActivationRule rule) const { return nActivationHeight[rule]; }

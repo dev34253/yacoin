@@ -1318,18 +1318,6 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                 // yac: Load block reward and highest difficulty when starting node
                 LoadBlockRewardAndHighestDiff();
 
-                // yac: don't need this because yac doesn't support segwit
-//                if (!fReset) {
-//                    // Note that RewindBlockIndex MUST run even if we're about to -reindex-chainstate.
-//                    // It both disconnects blocks based on chainActive, and drops block data in
-//                    // mapBlockIndex based on lack of available witness data.
-//                    uiInterface.InitMessage(_("Rewinding blocks..."));
-//                    if (!RewindBlockIndex(chainparams)) {
-//                        strLoadError = _("Unable to rewind the database to a pre-fork state. You will need to redownload the blockchain");
-//                        break;
-//                    }
-//                }
-
                 if (!is_coinsview_empty) {
                     uiInterface.InitMessage(_("Verifying blocks..."));
                     // TODO: Implement prune later
