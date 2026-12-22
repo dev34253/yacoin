@@ -32,11 +32,11 @@ from the build-info regions sets success with that program's commit and
 leaves the list unchanged; a program that is no build of the head or a
 failed step sets nothing; a candidate file changed during the build
 refuses. With no equal program (a byte outside the regions, no candidate)
-the command replays the program in a container of the image with the
-command's own replay.py: the fake container command ends that replay
-without a report, so no status is set, and the container is removed; a
-signal during the replay removes it too. replay-pr.py itself replays on
-the main chain. A reference entry missing, a stored report of an
+the command replays the program with its own replay.py on the host and
+the node in a container of the image: the fake container command fails
+to run the node, so no report is written, no status is set and the
+container is removed; a signal during the replay removes it too.
+replay-pr.py itself replays on the main chain. A reference entry missing, a stored report of an
 incomplete run or a malformed expected-failures file refuses before the
 build.
 """
@@ -61,15 +61,30 @@ REPO = "dev34253/yacoin"
 TOKEN = "test-token-7d41e2c9"
 DATE = "2026-01-01 00:00:00 -0500"
 IMAGE_ID = "sha256:" + "ab" * 32
+# The node's command line in the replay container of replay-pr.py.
+MAIN_NODE = ["/yacoind", "-datadir=/datadir", "-conf=/datadir/yacoin.conf", "-daemon=0", "-reindex",
+             "-replayvalidation=report", "-connect=0", "-listen=0", "-dnsseed=0", "-discover=0", "-upnp=0",
+             "-listenonion=0", "-server=0", "-disablewallet", "-printtoconsole=0", "-port=17788", "-rpcport=17789"]
 TOOLS = ["gcc (Debian 14.2.0-19) 14.2.0", "g++ (Debian 14.2.0-19) 14.2.0", "GNU ld (GNU Binutils for Debian) 2.44"]
 
 # The fake container command: records its arguments, the step and the
 # checkout's HEAD in CALLS (JSON lines) and acts as the control file says.
-# Its replay step records its options and whether RUN/src still exists;
-# with "replay": "run" it runs replay.py on the host with the container's
-# paths mapped to the mounted ones, with "replay": "signal" it ends that
-# run with SIGTERM at once, with "replay_marker" it creates the marker and
-# waits; otherwise it ends with exit status 2 without a report.
+# A replay container (its name ends in -replay) records its options and
+# whether RUN/src still exists and keeps its process ID in
+# CALLS.<name>.pid while it runs; rm -f <name> ends that process with
+# SIGKILL and removes the file. With "plant": {"from": DIR, "then":
+# ...} it first writes copies of the report files in DIR into every
+# directory it can write (each read-write mount and its container root)
+# and into out/ and replay/out/ below each; "then": "exit" exits 0 at
+# once, "drop-last-block" removes the last record of the last block file
+# of the mounted data directory, and any other value goes on. With
+# "replay": "run" it runs the command on the host, read-write mounts mapped
+# to their sources and read-only ones to copies in its container root
+# (also its working directory and HOME), passes SIGTERM on and exits with
+# the command's exit status (128 + N for signal N); with "replay": "signal"
+# it sends its parent SIGTERM and exits 143 on the SIGTERM passed on; with
+# "replay_marker" it creates the marker and waits; otherwise it exits 125
+# without running anything.
 FAKE_RUNTIME = """#!%(python)s -I
 import json, os, shutil, signal, subprocess, sys, time
 CALLS, CONTROL = %(calls)r, %(control)r
@@ -93,6 +108,16 @@ if argv[0] == "build":
     sys.exit(0)
 if argv[0] == "rm":
     record(step="rm")
+    pid_file = CALLS + "." + argv[-1] + ".pid"
+    try:
+        with open(pid_file) as f:
+            os.kill(int(f.read()), signal.SIGKILL)
+    except (OSError, ValueError):
+        pass
+    try:
+        os.remove(pid_file)
+    except OSError:
+        pass
     sys.exit(0)
 i, opts = 1, {}
 while argv[i].startswith("-"):
@@ -102,31 +127,79 @@ while argv[i].startswith("-"):
     opts.setdefault(argv[i], []).append(argv[i + 1])
     i += 2
 image, nice, command = argv[i], argv[i + 1:i + 3], argv[i + 3:]
-if command[0] == "python3":
+if opts["--name"][0].endswith("-replay"):
+    name = opts["--name"][0]
     mounts = [v.split(":") for v in opts["-v"]]
-    replay_dir = [m[0] for m in mounts if m[1] == "/replay"][0]
+    writable = [m[0] for m in mounts if len(m) == 2]
+    run_dir = writable[0][:writable[0].rindex(os.sep + "replay")]
     record(step="replay", opts=opts, image=image, nice=nice, command=command,
-           src_left=os.path.lexists(os.path.join(os.path.dirname(replay_dir), "src")))
-
-    def host(arg):
+           src_left=os.path.lexists(os.path.join(run_dir, "src")))
+    pid_file = CALLS + "." + name + ".pid"
+    with open(pid_file, "w") as f:
+        f.write(str(os.getpid()))
+    try:
+        root = os.path.join(os.path.dirname(CALLS), "root-" + name)
+        os.makedirs(root, exist_ok=True)
+        plant = control.get("plant")
+        if plant:
+            for d in writable + [root]:
+                for sub in ("", "out", os.path.join("replay", "out")):
+                    os.makedirs(os.path.join(d, sub), exist_ok=True)
+                    for n in ("report.json", "heights.tsv.gz", "failures.tsv"):
+                        shutil.copyfile(os.path.join(plant["from"], n), os.path.join(d, sub, n))
+            record(step="planted", dirs=writable + [root])
+            if plant["then"] == "exit":
+                sys.exit(0)
+            if plant["then"] == "drop-last-block":
+                datadir = [m[0] for m in mounts if m[1] == "/datadir"][0]
+                blocks = os.path.join(datadir, "regtest" if "-regtest" in command else "", "blocks")
+                last = os.path.join(blocks, sorted(n for n in os.listdir(blocks) if n.startswith("blk"))[-1])
+                with open(last, "rb") as f:
+                    data = f.read()
+                pos = start = 0
+                while pos + 8 <= len(data) and data[pos:pos + 4] == data[:4]:
+                    start, pos = pos, pos + 8 + int.from_bytes(data[pos + 4:pos + 8], "little")
+                with open(last, "r+b") as f:
+                    f.truncate(start)
+        maps = []
         for m in mounts:
-            if arg == m[1] or arg.startswith(m[1] + "/"):
-                return m[0] + arg[len(m[1]):]
-        return arg
+            if len(m) == 2:
+                maps.append((m[1], m[0]))
+            else:
+                copy = os.path.join(root, m[1].lstrip("/"))
+                if os.path.isdir(m[0]):
+                    shutil.copytree(m[0], copy)
+                else:
+                    shutil.copy2(m[0], copy)
+                maps.append((m[1], copy))
 
-    args = [sys.executable] + [host(a) for a in command[1:]]
-    if control.get("replay_marker"):
-        open(control["replay_marker"], "w").close()
-        time.sleep(60)
-    if control.get("replay") == "run":
-        sys.exit(subprocess.call(args))
-    if control.get("replay") == "signal":
-        p = subprocess.Popen(args)
-        p.send_signal(signal.SIGTERM)
-        p.wait()
-        sys.exit(128 + signal.SIGTERM)
-    print("no replay")
-    sys.exit(2)
+        def host(arg):
+            opt, eq, value = arg.partition("=") if arg.startswith("-") else ("", "", arg)
+            for path, mapped in maps:
+                if value == path or value.startswith(path + "/"):
+                    return opt + eq + mapped + value[len(path):]
+            return arg
+
+        if control.get("replay_marker"):
+            open(control["replay_marker"], "w").close()
+            time.sleep(60)
+        if control.get("replay") == "run":
+            p = subprocess.Popen([host(a) for a in command], cwd=root, env=dict(os.environ, HOME=root))
+            signal.signal(signal.SIGTERM, lambda *a: p.send_signal(signal.SIGTERM))
+            code = p.wait()
+            sys.exit(code if code >= 0 else 128 - code)
+        if control.get("replay") == "signal":
+            signal.signal(signal.SIGTERM, lambda *a: sys.exit(128 + signal.SIGTERM))
+            os.kill(os.getppid(), signal.SIGTERM)
+            time.sleep(60)
+            sys.exit(2)
+        print("no replay")
+        sys.exit(125)
+    finally:
+        try:
+            os.remove(pid_file)
+        except OSError:
+            pass
 src = opts["-v"][0][:-len(":/src")]
 step = ("versions" if command[0] == "sh" else "depends-download" if "download-one" in command else
         "depends" if command[:3] == ["make", "-C", "depends"] else "autogen" if command[0] == "./autogen.sh" else
@@ -1174,26 +1247,30 @@ class ToolReplayPrTest(BitcoinTestFramework):
         return os.path.join(runs, dirs[0])
 
     def assert_replay_failed(self, r, run_dir):
-        """The replay ran in a container with the command's own replay.py,
-        ended without a report, and the container was removed."""
-        self.assert_no_status(r, "no report")
-        assert_equal(r.report["build"]["steps"][-1]["step"], "replay")
-        assert_equal(r.report["build"]["steps"][-1]["exit_status"], 2)
+        """The command's own replay.py ran on the host, its node's container
+        command failed, no report was written, and the container was
+        removed."""
+        self.assert_no_status(r, "exit status 3 and no report")
+        step = r.report["build"]["steps"][-1]
+        assert_equal((step["step"], step["exit_status"]), ("replay", 3))
+        assert_equal(step["argv"][:8], ["nice", "-n", "19", sys.executable, "-I",
+                                        os.path.join(self.harness, "replay.py"), "run", "--node-container"])
         assert_equal(r.report["build"]["replay"], {"report": None, "comparisons": []})
         calls = self.runtime_calls_made()
         assert_equal([c["step"] for c in calls[-2:]], ["replay", "rm"])
         replay = calls[-2]
         name = "yacoin-replay-%s-replay" % os.path.basename(run_dir)
         assert_equal(calls[-1]["argv"], ["rm", "-f", name])
+        assert_equal(json.loads(step["argv"][8]), [self.runtime] + replay["argv"][:-len(replay["command"])])
         assert_equal(replay["argv"][:6], ["run", "--rm", "--pull", "never", "--name", name])
-        assert_equal(replay["opts"]["-v"], [os.path.join(self.case, "reference", "blocks") + ":/blocks:ro",
-                                            self.harness + ":/harness:ro",
-                                            os.path.join(run_dir, "yacoind") + ":/yacoind:ro",
-                                            os.path.join(run_dir, "replay") + ":/replay"])
+        assert_equal(replay["opts"]["-v"], [os.path.join(run_dir, "replay", "out", "datadir") + ":/datadir",
+                                            os.path.join(run_dir, "yacoind") + ":/yacoind:ro"])
         assert_equal(replay["opts"]["--network"], ["none"])
+        assert_equal(replay["opts"]["--stop-signal"], ["SIGKILL"])
         assert_equal(replay["image"], IMAGE_ID)
         assert_equal(replay["nice"], ["-n", "19"])
         assert_equal(replay["src_left"], False)
+        assert not os.path.exists(os.path.join(run_dir, "replay", "out", "report.json"))
         return replay
 
     def assert_no_status(self, r, code_detail):
@@ -1279,8 +1356,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         replay = self.assert_replay_failed(r, r.report["build"]["program"]["path"][:-len("/yacoind")])
         assert_equal(r.report["build"]["comparisons"], [])
         assert_equal(r.report["result"]["commit"], self.head)
-        assert_equal(replay["command"], ["python3", "-I", "/harness/replay.py", "run", "/yacoind", "/blocks",
-                                         "/replay/out"])
+        assert_equal(replay["command"], MAIN_NODE)
         assert_equal([st["step"] for st in r.report["build"]["steps"]], steps + ["replay"])
 
         self.build_case("equal only to a listed program whose replay was not identical: not used")
@@ -1389,6 +1465,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(self.replay_refs(), "")
         assert not os.path.lexists(os.path.join(self.the_run_dir(), "src"))
         assert os.path.isdir(os.path.join(self.the_run_dir(), "replay"))
+        assert_equal([n for n in os.listdir(self.case) if n.endswith(".pid")], [])
 
     def test_entry_point(self):
         self.build_case("the command itself builds and compares")
@@ -1401,8 +1478,11 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.build_case("the command itself replays on the main chain")
         r = self.run(1, entry=True)
         assert_equal(r.posts(), [])
-        assert_equal(self.runtime_calls_made()[-2]["command"], ["python3", "-I", "/harness/replay.py", "run",
-                                                                "/yacoind", "/blocks", "/replay/out"])
+        assert_equal(self.runtime_calls_made()[-2]["command"], MAIN_NODE)
+        step = r.report["build"]["steps"][-1]["argv"]
+        assert_equal(step[9:], [os.path.join(r.report["build"]["program"]["path"]),
+                                os.path.join(self.case, "reference", "blocks"),
+                                os.path.join(os.path.dirname(r.report["build"]["program"]["path"]), "replay", "out")])
 
         self.build_case("the command itself: SIGTERM during the make step")
         marker = os.path.join(self.case, "make-started")

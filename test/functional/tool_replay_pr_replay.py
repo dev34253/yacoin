@@ -7,13 +7,19 @@
 The runs use the fixtures of tool_replay_pr.py: a local server that answers
 as the GitHub API does, a local git remote and a fake container command.
 replay_pr_driver.py runs the build backend with the test's yacoind in place
-of the build; the fake container command runs the replay with the
-command's own replay.py on the host, with the container's paths mapped to
-the mounted ones.
+of the build; the command's own replay.py runs the replay on the host,
+and the fake container command runs the node on the host, with the
+container's paths mapped to the mounted ones.
 
 The reference folder is made from a chain of at least a few dozen blocks
 with wallet payments: a copy of its block files, the digest of the node's
 data directory, and a replay of the same block files as master's report.
+
+A container that first writes copies of the reference digest's report
+files into every directory it can write: when it then exits 0 without
+running the node, failure; when it then runs the node, success with the
+command's own report; when it removes the last block from the node's block
+files and runs the node, failure.
 
 A replay identical to both sets success, appends the program to the list
 of replayed programs, and the list then offers it as a candidate. With
@@ -67,6 +73,9 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         self.binary = os.path.abspath(self.options.bitcoind)
         try:
             self.make_chain()
+            self.test_planted_without_the_node()
+            self.test_planted_with_the_node()
+            self.test_planted_with_a_block_removed()
             self.test_identical()
             self.test_replaced_tip()
             self.test_master_differs()
@@ -169,11 +178,66 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
             self.change_reference(blocks)
 
     def replay_record(self, r):
-        """The build record's replay, and the fake's calls: one replay call,
-        and no other unless the container was removed."""
+        """The build record's replay, and the fake's calls: the replay call
+        first and the removal of the container last."""
         calls = self.runtime_calls_made()
-        assert_equal(calls[0]["step"], "replay")
+        assert_equal((calls[0]["step"], calls[-1]["step"]), ("replay", "rm"))
+        assert_equal(calls[-1]["argv"], ["rm", "-f", calls[0]["opts"]["--name"][0]])
         return r.report["build"]["replay"], calls
+
+    def plant(self, then):
+        """The fake container first writes copies of the reference digest's
+        report files, then goes on as then says."""
+        self.control["plant"] = {"from": os.path.join(self.case, "reference", "digest"), "then": then}
+
+    def test_planted_without_the_node(self):
+        self.replay_case("copies of the digest's report files written, the node not run: failure")
+        self.plant("exit")
+        r = self.run(1)
+        self.status_posted(r, "failure", "not identical")
+        assert_equal(r.report["outcome"], "incomplete-build")
+        rec, calls = self.replay_record(r)
+        assert_equal([c["step"] for c in calls], ["replay", "planted", "rm"])
+        assert_equal((rec["status"], rec["node_exit_status"]), ("incomplete", 0))
+        assert "no \"Reindexing finished\" in debug.log" in rec["incomplete_reasons"], rec["incomplete_reasons"]
+        assert not os.path.exists(self.list_path())
+
+    def test_planted_with_the_node(self):
+        self.replay_case("copies of the digest's report files written, then the node run: success")
+        self.plant("run")
+        r = self.run(0)
+        self.status_posted(r, "success", "full replay of %s: identical" % self.head[:8])
+        rec, calls = self.replay_record(r)
+        assert_equal([c["step"] for c in calls], ["replay", "planted", "rm"])
+        run_dir = r.report["build"]["program"]["path"][:-len("/yacoind")]
+        out = os.path.join(run_dir, "replay", "out")
+        with open(os.path.join(self.case, "reference", "digest", "report.json"), "rb") as f:
+            planted = f.read()
+        assert_equal(calls[1]["dirs"][0], os.path.join(out, "datadir"))
+        assert_equal(rec["report"], os.path.join(out, "report.json"))
+        # The run's directory, renamed after the run.
+        out = os.path.join(self.the_run_dir(), "replay", "out")
+        for sub in ("", "out", os.path.join("replay", "out")):
+            with open(os.path.join(out, "datadir", sub, "report.json"), "rb") as f:
+                assert_equal(f.read(), planted)
+        with open(os.path.join(out, "report.json"), "rb") as f:
+            data = f.read()
+        assert data != planted
+        assert_equal(json.loads(data.decode())["binary"], {"path": os.path.join(run_dir, "yacoind"),
+                                                           "sha256": r.report["build"]["program"]["sha256"]})
+        assert_equal(r.report["programs"]["append"], "appended")
+
+    def test_planted_with_a_block_removed(self):
+        self.replay_case("copies of the digest's report files written, the last block removed from the node's "
+                         "block files, then the node run: failure")
+        self.plant("drop-last-block")
+        r = self.run(1)
+        self.status_posted(r, "failure", "not identical")
+        assert_equal(r.report["outcome"], "different")
+        rec, _ = self.replay_record(r)
+        assert_equal((rec["status"], rec["tip"]["height"]), ("complete", self.tip_height - 1))
+        assert_equal([c["exit_status"] for c in rec["comparisons"]], [1, 1])
+        assert not os.path.exists(self.list_path())
 
     def list_path(self):
         return os.path.join(self.case, "state", "programs", self.config["reference_sums_sha256"], "list.jsonl")
@@ -187,16 +251,21 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
                                           "detail": "the replay is identical to the reference digest and to "
                                                     "master's report", "commit": self.head})
         rec, calls = self.replay_record(r)
-        assert_equal(len(calls), 1)
+        assert_equal(len(calls), 2)
         run_dir = r.report["build"]["program"]["path"][:-len("/yacoind")]
         ref = os.path.join(self.case, "reference")
-        assert_equal(calls[0]["opts"]["-v"], [os.path.join(ref, "blocks") + ":/blocks:ro",
-                                              self.harness + ":/harness:ro",
-                                              os.path.join(run_dir, "yacoind") + ":/yacoind:ro",
-                                              os.path.join(run_dir, "replay") + ":/replay"])
-        assert_equal(calls[0]["command"][:6], ["python3", "-I", "/harness/replay.py", "run", "--regtest", "--port"])
+        assert_equal(calls[0]["opts"]["-v"], [os.path.join(run_dir, "replay", "out", "datadir") + ":/datadir",
+                                              os.path.join(run_dir, "yacoind") + ":/yacoind:ro"])
+        assert_equal(calls[0]["opts"]["--stop-signal"], ["SIGKILL"])
+        assert_equal(calls[0]["command"][:5], ["/yacoind", "-datadir=/datadir", "-conf=/datadir/yacoin.conf",
+                                               "-daemon=0", "-regtest"])
         step = r.report["build"]["steps"][-1]
-        assert_equal((step["step"], step["exit_status"], step["argv"][1:]), ("replay", 0, calls[0]["argv"]))
+        assert_equal((step["step"], step["exit_status"]), ("replay", 0))
+        assert_equal(step["argv"][:8], ["nice", "-n", "19", sys.executable, "-I",
+                                        os.path.join(self.harness, "replay.py"), "run", "--node-container"])
+        assert_equal(json.loads(step["argv"][8]), [self.runtime] + calls[0]["argv"][:-len(calls[0]["command"])])
+        assert_equal(step["argv"][9:15], ["--regtest", "--port", str(p2p_port(1)), "--rpcport", str(rpc_port(1)),
+                                          os.path.join(run_dir, "yacoind")])
         assert_equal((rec["status"], rec["tip"]["height"], rec["node_exit_status"]), ("complete", self.tip_height, 0))
         out = os.path.join(run_dir, "replay", "out")
         assert_equal(rec["report"], os.path.join(out, "report.json"))
@@ -221,7 +290,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         self.status_posted(r, "failure", "not identical")
         assert_equal(r.report["outcome"], "different")
         rec, calls = self.replay_record(r)
-        assert_equal(len(calls), 1)
+        assert_equal(len(calls), 2)
         assert_equal((rec["status"], rec["tip"]["height"]), ("complete", self.tip_height))
         assert_equal([c["exit_status"] for c in rec["comparisons"]], [1, 1])
         for c in rec["comparisons"]:
@@ -248,7 +317,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         self.status_posted(r, "failure", "not identical")
         assert_equal(r.report["outcome"], "incomplete-build")
         rec, calls = self.replay_record(r)
-        assert_equal(len(calls), 1)
+        assert_equal(len(calls), 2)
         assert_equal(r.report["build"]["steps"][-1]["exit_status"], 1)
         assert_equal((rec["status"], rec["tip"]["height"], rec["node_exit_status"], rec["node_exit_signal"]),
                      ("incomplete", self.tip_height, 0, None))

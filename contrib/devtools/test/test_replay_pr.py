@@ -752,18 +752,25 @@ class ContainerArgvTest(unittest.TestCase):
                              command + ["build", "--iidfile", "/s/runs/r1/build/image-id", "-f",
                                         src + "/ci/containers/Dockerfile.debian.13", "-t", "t:1", src + "/ci/containers"])
             self.assertEqual(build.rm_argv(c, "n-make"), command + ["rm", "-f", "n-make"])
-            prefix = command + ["run", "--rm", "--pull", "never", "--name", "n-replay", "--network", "none", "--cpus",
-                                "4", "--security-opt", "no-new-privileges"] + user + ["-e", "HOME=/tmp",
-                                "-v", "/ref/blocks:/blocks:ro", "-v", build.HARNESS + ":/harness:ro",
-                                "-v", "/s/runs/r1/yacoind:/yacoind:ro", "-v", "/s/runs/r1/replay:/replay",
-                                "--entrypoint", "nice", image, "-n", "19", "python3", "-I", "/harness/replay.py", "run"]
+            node = command + ["run", "--rm", "--pull", "never", "--name", "n-replay", "--network", "none", "--cpus",
+                              "4", "--security-opt", "no-new-privileges"] + user + ["-e", "HOME=/tmp",
+                              "-v", "/s/runs/r1/replay/out/datadir:/datadir", "-v", "/s/runs/r1/yacoind:/yacoind:ro",
+                              "--stop-signal", "SIGKILL", "--entrypoint", "nice", image, "-n", "19"]
+            harness = ["nice", "-n", "19", sys.executable, "-I", os.path.join(build.HARNESS, "replay.py"), "run",
+                       "--node-container", json.dumps(node)]
             with unittest.mock.patch("os.getgid", return_value=gid):
+                self.assertEqual(build.node_container_argv(c, "n-replay", image, "/s/runs/r1"), node)
                 self.assertEqual(build.replay_argv(c, "n-replay", image, "/s/runs/r1", "/ref/blocks"),
-                                 prefix + ["/yacoind", "/blocks", "/replay/out"])
+                                 harness + ["/s/runs/r1/yacoind", "/ref/blocks", "/s/runs/r1/replay/out"])
                 self.assertEqual(build.replay_argv(c, "n-replay", image, "/s/runs/r1", "/ref/blocks",
                                                    ["--regtest", "--port", "1"], ["-par=1", "-x=2"]),
-                                 prefix + ["--regtest", "--port", "1", "/yacoind", "/blocks", "/replay/out", "--",
-                                           "-par=1", "-x=2"])
+                                 harness + ["--regtest", "--port", "1", "/s/runs/r1/yacoind", "/ref/blocks",
+                                            "/s/runs/r1/replay/out", "--", "-par=1", "-x=2"])
+            # The report directory is in no mount source.
+            sources = [node[i + 1].split(":")[0] for i, w in enumerate(node) if w == "-v"]
+            self.assertEqual(len(sources), 2)
+            for source in sources:
+                self.assertFalse(("/s/runs/r1/replay/out" + os.sep).startswith(source + os.sep), source)
         self.assertEqual(build.HARNESS, os.path.realpath(os.path.join(os.path.dirname(build.__file__), "..")))
         self.assertTrue(os.path.isfile(os.path.join(build.HARNESS, "replay.py")))
 
@@ -783,8 +790,13 @@ class OutcomeTest(unittest.TestCase):
                 (0, "complete", DIFFERS, DIFFERS, "different"),
                 (0, "complete", (1, "sections that differ: coins\n"), IDENTICAL, "different"),
                 (1, "incomplete", status_only, status_only, "incomplete-build"),
-                (0, "incomplete", status_only, status_only, "incomplete-build"),
-                (1, "complete", IDENTICAL, IDENTICAL, "incomplete-build"),
+                (0, "incomplete", status_only, status_only, "incomplete-other"),
+                (0, "incomplete", IDENTICAL, IDENTICAL, "incomplete-other"),
+                (1, "complete", IDENTICAL, IDENTICAL, "incomplete-other"),
+                (1, "complete", DIFFERS, DIFFERS, "incomplete-other"),
+                (0, "x", IDENTICAL, IDENTICAL, "incomplete-other"),
+                (1, "x", status_only, status_only, "incomplete-other"),
+                (3, None, None, None, "incomplete-other"),
                 (2, "complete", IDENTICAL, IDENTICAL, "incomplete-other"),
                 (143, "complete", IDENTICAL, IDENTICAL, "incomplete-other"),
                 (125, None, None, None, "incomplete-other"),
@@ -823,6 +835,52 @@ class OutcomeTest(unittest.TestCase):
                                                                                     "master": DIFFERS})}[result]),
                              result)
             self.assertEqual(pr.status_for(R(result, "full replay", None, "", HEAD), HEAD), want)
+
+
+class ReplayStepTest(TempDirTest):
+    """Build.replay with the replay step and the comparisons stubbed."""
+
+    def replay(self, run, code, status):
+        run_dir = self.path(run)
+        os.makedirs(run_dir)
+        config = collections.namedtuple("C", "container_runtime container_command reference_dir")(
+            "docker", ["/usr/bin/docker"], self.path("ref"))
+        request = collections.namedtuple("R", "run_dir config head record")(run_dir, config, HEAD, {"steps": []})
+        b = build.Build(request)
+        os.makedirs(b.logs)
+
+        def step(name, argv, container, check):
+            if status is not None:
+                for name, data in (("report.json", json.dumps({"status": status})), ("heights.tsv.gz", "h"),
+                                   ("failures.tsv", "f")):
+                    self.write(os.path.join(run, "replay", "out", name), data)
+            return code
+
+        with unittest.mock.patch.object(b, "step", side_effect=step), \
+                unittest.mock.patch.object(b, "remove_container") as rm, \
+                unittest.mock.patch.object(b, "compare", side_effect=lambda ref, out: {
+                    "with": ref, "argv": [], "exit_status": 0, "output": "identical\n"}) as compare:
+            result = b.replay("sha256:" + "ab" * 32)
+        rm.assert_called_once_with("yacoin-replay-%s-replay" % run)
+        return result, compare.call_count
+
+    def test_exit_status_and_report_status(self):
+        for run, code, status, outcome, comparisons, detail in (
+                ("r1", 0, "complete", "identical", 2,
+                 "the replay is identical to the reference digest and to master's report"),
+                ("r2", 0, "incomplete", "incomplete-other", 0,
+                 "the replay ended with exit status 0 and a report of status incomplete"),
+                ("r3", 1, "complete", "incomplete-other", 0,
+                 "the replay ended with exit status 1 and a report of status complete"),
+                ("r4", 3, None, "incomplete-other", 0, None)):
+            with self.subTest(code=code, status=status):
+                result, called = self.replay(run, code, status)
+                self.assertEqual((result.outcome, called), (outcome, comparisons))
+                if detail is None:
+                    self.assertTrue(result.detail.startswith("the replay ended with exit status 3 and no report"),
+                                    result.detail)
+                else:
+                    self.assertEqual(result.detail, detail)
 
 
 class ReplayReportTest(TempDirTest):

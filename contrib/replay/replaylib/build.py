@@ -1,9 +1,9 @@
 """The build-and-replay step of replay-pr.py: builds the head's yacoind in
 a container from the head's own ci/containers/Dockerfile.debian.13 and
 compares it with the replayed programs; without an equal one, replays it
-with this directory's replay.py in a container of the same image and
-compares the replay with the reference folder's digest and master's
-report."""
+with this directory's replay.py on the host, the node in a container of
+the same image, and compares the replay with the reference folder's
+digest and master's report."""
 
 import hashlib
 import json
@@ -16,7 +16,7 @@ import sys
 import time
 
 from . import pr, programs
-from .runner import file_sha256
+from .runner import CONTAINER_BINARY, CONTAINER_DATADIR, file_sha256
 
 DOCKERFILE = os.path.join("ci", "containers", "Dockerfile.debian.13")
 HOST = "x86_64-pc-linux-gnu"
@@ -37,32 +37,43 @@ HARNESS = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 REPORT_FILES = ("report.json", "heights.tsv.gz", "failures.tsv")
 # The beginnings of the lines that replay.py compare prints for a difference.
 DIFFERENCE_LINES = ("first difference at height ", "status: ", "tip: ", "sections that differ: ")
+# The exit statuses of replay.py run with the status of its report.
+AGREE = ((0, "complete"), (1, "incomplete"))
 
 
 class StepFailed(Exception):
     pass
 
 
-def run_argv(config, name, image, volumes, network, env, command, workdir="/src"):
+def run_argv(config, name, image, volumes, network, env, command, workdir="/src", options=()):
     """The container command running command in the image under nice -n 19
-    with the volumes (host:container[:ro])."""
+    with the volumes (host:container[:ro]) and the further run options."""
     argv = list(config.container_command) + ["run", "--rm", "--pull", "never", "--name", name]
     argv += ([] if network else ["--network", "none"]) + ["--cpus", "4", "--security-opt", "no-new-privileges"]
     argv += (["--user", "%d:%d" % (os.getuid(), os.getgid())] if config.container_runtime == "docker"
              else ["--userns", "keep-id"])
     argv += [w for e in ("HOME=/tmp",) + tuple(env) for w in ("-e", e)]
-    argv += [w for v in volumes for w in ("-v", v)] + (["-w", workdir] if workdir else [])
+    argv += [w for v in volumes for w in ("-v", v)] + (["-w", workdir] if workdir else []) + list(options)
     return argv + ["--entrypoint", "nice", image, "-n", "19"] + command
 
 
+def node_container_argv(config, name, image, run_dir):
+    """The container command, up to the node's command line, in which
+    replay.py runs the node: run_dir/replay/out/datadir read-write and
+    run_dir/yacoind read-only, stopped from outside with SIGKILL."""
+    volumes = [os.path.join(run_dir, "replay", "out", "datadir") + ":" + CONTAINER_DATADIR,
+               os.path.join(run_dir, "yacoind") + ":" + CONTAINER_BINARY + ":ro"]
+    return run_argv(config, name, image, volumes, False, (), [], workdir=None, options=("--stop-signal", "SIGKILL"))
+
+
 def replay_argv(config, name, image, run_dir, blocks, options=(), node_args=()):
-    """The container command replaying run_dir/yacoind on the block files
-    blocks into run_dir/replay/out with the command's own replay.py."""
-    volumes = [blocks + ":/blocks:ro", HARNESS + ":/harness:ro", os.path.join(run_dir, "yacoind") + ":/yacoind:ro",
-               os.path.join(run_dir, "replay") + ":/replay"]
-    command = ["python3", "-I", "/harness/replay.py", "run"] + list(options) + ["/yacoind", "/blocks", "/replay/out"]
-    return run_argv(config, name, image, volumes, False, (), command + (["--"] + list(node_args) if node_args else []),
-                    workdir=None)
+    """The command replaying run_dir/yacoind on the block files blocks into
+    run_dir/replay/out with the command's own replay.py on the host under
+    nice -n 19, the node in the container name of the image."""
+    return (["nice", "-n", "19", sys.executable, "-I", os.path.join(HARNESS, "replay.py"), "run", "--node-container",
+             json.dumps(node_container_argv(config, name, image, run_dir))] + list(options)
+            + [os.path.join(run_dir, "yacoind"), blocks, os.path.join(run_dir, "replay", "out")]
+            + (["--"] + list(node_args) if node_args else []))
 
 
 def compared(code, output):
@@ -78,14 +89,14 @@ def compared(code, output):
 def outcome(code, status, comparisons):
     """The outcome of a replay that ended with exit status code and wrote
     a report of status (None without one), compared with the reference
-    as {"digest" and "master": (exit status, output)}."""
+    as {"digest" and "master": (exit status, output)}; exit status 0 needs
+    a complete report and 1 an incomplete one."""
     results = [compared(*c) for c in comparisons.values()]
-    if code not in (0, 1) or status is None or sorted(comparisons) != ["digest", "master"] or None in results:
+    if (code, status) not in AGREE or sorted(comparisons) != ["digest", "master"] or None in results:
         return "incomplete-other"
-    complete = code == 0 and status == "complete"
-    if complete and results == ["identical", "identical"]:
+    if code == 0 and results == ["identical", "identical"]:
         return "identical"
-    return "different" if complete else "incomplete-build"
+    return "different" if code == 0 else "incomplete-build"
 
 
 def image_argv(config, src, tag, iidfile):
@@ -155,8 +166,8 @@ class Build:
         return self.replay(image)
 
     def replay(self, image):
-        """Replays RUN/yacoind in a container and compares the replay with
-        the reference digest and master's report."""
+        """Replays RUN/yacoind, the node in a container, and compares the
+        replay with the reference digest and master's report."""
         r, c = self.r, self.r.config
         out = os.path.join(r.run_dir, "replay")
         os.mkdir(out, 0o700)
@@ -167,13 +178,13 @@ class Build:
                                                    self.options, self.node_args), name, check=False)
         except StepFailed as e:
             return self.fail(str(e), r.head)
-        if code not in (0, 1):
-            self.remove_container(name)
+        self.remove_container(name)
         rep = self.replay_report(out)
         if code in (0, 1) and rep is not None:
             rec.update(report=os.path.join(out, "out", "report.json"), status=rep.get("status"),
                        incomplete_reasons=rep.get("incomplete_reasons"), tip=rep.get("tip"),
                        node_exit_status=rep.get("exit_status"), node_exit_signal=rep.get("exit_signal"))
+        if (code, rec.get("status")) in AGREE:
             for ref in ("digest", "master"):
                 rec["comparisons"].append(self.compare(ref, os.path.dirname(rec["report"])))
         result = outcome(code, rec.get("status"), {x["with"]: (x["exit_status"], x["output"]) for x in rec["comparisons"]})
@@ -219,9 +230,11 @@ class Build:
         if result == "different":
             return "the replay differs: " + "; ".join("%s: %s" % (x["with"], x["output"].splitlines()[0])
                                                       for x in rec["comparisons"] if x["exit_status"])
-        if not rec["comparisons"]:
+        if rec["report"] is None:
             return "the replay ended with exit status %d and no report; its log is %s" % (
                 code, os.path.join(self.logs, "replay.log"))
+        if not rec["comparisons"]:
+            return "the replay ended with exit status %d and a report of status %s" % (code, rec["status"])
         return "a comparison was refused or printed no result: " + "; ".join(
             "%s: exit status %d" % (x["with"], x["exit_status"]) for x in rec["comparisons"])
 

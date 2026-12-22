@@ -8,6 +8,7 @@
   replay.py run --up-to-height H --chain DATADIR [options] YACOIND SOURCE_BLOCKS OUT [-- NODE_ARGS...]
   replay.py run --snapshot SNAPSHOT --chain DATADIR [options] YACOIND SOURCE_BLOCKS OUT [-- NODE_ARGS...]
   replay.py run --kill-at-first-invalid-block [options] YACOIND SOURCE_BLOCKS OUT [-- NODE_ARGS...]
+  replay.py run --node-container ARGV [options] YACOIND SOURCE_BLOCKS OUT [-- NODE_ARGS...]
   replay.py snapshot RUN_OUT SNAPSHOT
   replay.py digest DATADIR OUT
   replay.py compare [--expected-failures FILE] REPORT_A REPORT_B
@@ -25,18 +26,24 @@ run      copies the block files of SOURCE_BLOCKS into OUT/datadir/blocks,
          is killed (SIGKILL) at its first "InvalidChainFound: invalid
          block=" line before "Done loading", the report has no digest and
          no block-file check, OUT/datadir and OUT/import are deleted and
-         the node's log is kept as OUT/debug.log
+         the node's log is kept as OUT/debug.log; with --node-container
+         the node runs in a container: ARGV is a JSON list, the container
+         command up to the node's command line, which mounts OUT/datadir
+         at /datadir and YACOIND at /yacoind
 snapshot makes a read-only snapshot of the data directory of a complete run
 digest   writes the report of the state of a stopped node's data directory
 compare  prints "identical" (exit status 0) or where two reports differ
          (exit status 1); refuses the report of a run killed at the first
          invalid block
 
-Exit status 2: the command was refused or its input could not be read.
+Exit status 2: the command was refused or its input could not be read;
+3: the node's container command ended with exit status 125 to 127 or 137,
+or by a signal (no report).
 See README.md in this directory.
 """
 
 import argparse
+import json
 import os
 import sys
 
@@ -49,15 +56,36 @@ def log(msg):
     print("replay: %s" % msg, file=sys.stderr, flush=True)
 
 
+def node_container(value):
+    """The list of --node-container's JSON value, or None when it is not a
+    list of non-empty strings."""
+    try:
+        argv = json.loads(value)
+    except ValueError:
+        return None
+    ok = isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)
+    return argv if ok else None
+
+
 def cmd_run(args, extra):
+    container = None
+    if args.node_container is not None:
+        container = node_container(args.node_container)
+        if container is None:
+            log("--node-container must be a JSON list of non-empty strings")
+            return 2
     try:
         rep = runner.run(args.yacoind, args.source, args.out, port=args.port, rpcport=args.rpcport,
                          dbcache=args.dbcache, stop_at_height=args.stop_at_height, extra=extra, log=log,
                          snapshot=args.snapshot, up_to_height=args.up_to_height, chain=args.chain,
-                         regtest=args.regtest, kill_at_first_invalid_block=args.kill_at_first_invalid_block)
+                         regtest=args.regtest, kill_at_first_invalid_block=args.kill_at_first_invalid_block,
+                         node_container=container)
     except runner.RunRefused as e:
         log(str(e))
         return 2
+    except runner.NodeContainerFailed as e:
+        log(str(e))
+        return 3
     except runner.Interrupted as e:
         log(str(e))
         return 128 + e.signum
@@ -147,6 +175,9 @@ def parser():
                    help="kill the node (SIGKILL) at its first 'InvalidChainFound: invalid block=' line before "
                         "'Done loading'; the report then has no digest and no block-file check, and OUT/datadir "
                         "and OUT/import are deleted")
+    r.add_argument("--node-container", metavar="ARGV",
+                   help="run the node in a container: ARGV is a JSON list, the container command up to the node's "
+                        "command line, which mounts OUT/datadir at /datadir and YACOIND at /yacoind")
     r.add_argument("--dbcache", type=int, metavar="MB", help="-dbcache of the node (default: the node's)")
     r.add_argument("--port", type=int, default=runner.DEFAULT_PORT,
                    help="-port of the node (default: %(default)s)")

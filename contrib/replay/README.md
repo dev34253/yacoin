@@ -18,14 +18,15 @@ The scripts run under `python3 -I`.
 
 ```
 contrib/replay/replay.py run [--up-to-height H --chain DATADIR | --snapshot SNAPSHOT --chain DATADIR] [--regtest]
-                             [--stop-at-height N] [--kill-at-first-invalid-block] [--dbcache MB] [--port P]
-                             [--rpcport R] YACOIND SOURCE_BLOCKS OUT [-- NODE_ARGS...]
+                             [--stop-at-height N] [--kill-at-first-invalid-block] [--node-container ARGV]
+                             [--dbcache MB] [--port P] [--rpcport R] YACOIND SOURCE_BLOCKS OUT [-- NODE_ARGS...]
 ```
 
 Without `--snapshot` (a full replay):
 
 1. Checks that `YACOIND` is executable, that `SOURCE_BLOCKS` holds `blk00000.dat`, that `OUT` does not exist and is not
-   inside `SOURCE_BLOCKS`, that both ports are free and that no `NODE_ARGS` sets an option the script sets (below);
+   inside `SOURCE_BLOCKS`, that both ports are free (not with `--node-container`) and that no `NODE_ARGS` sets an
+   option the script sets (below);
    otherwise it exits with status 2 and creates nothing.
 2. Creates `OUT/datadir/blocks/` and copies `blk00000.dat`, `blk00001.dat`, … from `SOURCE_BLOCKS` into it, in number
    order up to the first missing number. Nothing else is taken from the source (no `rev` files, no index), and nothing
@@ -46,20 +47,26 @@ Without `--snapshot` (a full replay):
    `--` (also in their `-no` form and with more than one leading dash): `-datadir`, `-conf`, `-daemon`, `-reindex`,
    `-replayvalidation`, `-connect`, `-listen`, `-dnsseed`, `-discover`, `-upnp`, `-listenonion`, `-server`,
    `-disablewallet`, `-printtoconsole`, `-port`, `-rpcport`, `-dbcache`, `-stopatheight`, `-loadblock`, `-regtest`.
-4. Follows `OUT/datadir/debug.log`. When the node logs `Done loading`, the script sends it SIGTERM and waits for it to
-   exit. With `--stop-at-height N` the node stops itself at height N (`-stopatheight`) and exits with status 1. With
-   `--kill-at-first-invalid-block` the script kills the node at the first block it marks invalid (see
-   [Kill at the first invalid block](#kill-at-the-first-invalid-block)).
+4. Follows `OUT/datadir/debug.log`, which it reads only when it is a regular file reached through no symbolic link (each
+   path component below `OUT/datadir` is opened without following one). When the node logs `Done loading`, the script
+   sends it SIGTERM and waits for it to exit. With `--stop-at-height N` the node stops itself at height N
+   (`-stopatheight`) and exits with status 1. With `--kill-at-first-invalid-block` the script kills the node at the
+   first block it marks invalid (see [Kill at the first invalid block](#kill-at-the-first-invalid-block)).
 5. Computes the digest of `OUT/datadir` (as `digest` does) and makes the block-file check (below) on
    `OUT/datadir/blocks/blk*.dat`, unless the node's log named an invalid block with `--kill-at-first-invalid-block`;
-   reads the failure lines of `-replayvalidation` from `debug.log` and writes the report files into `OUT`.
+   reads the failure lines of `-replayvalidation` from `debug.log` and writes the report files into `OUT`. Before
+   that, it checks every entry below `OUT/datadir` with `lstat`: when one is neither a directory nor a regular file,
+   or a directory cannot be listed for lack of permission, it takes no digest and makes no block-file check
+   (`digest_error`: "the data directory holds PATH, which is neither a directory nor a regular file" or "cannot read
+   the data directory: …"). An error while it opens `debug.log` or checks `OUT/datadir` other than a symbolic link, a
+   file in place of a directory or a missing permission ends the script without a report (exit status 1).
 
 The run is **complete** when the node exited with status 0 (with `--stop-at-height N`: 0 or 1, and the tip is at height
 N), `debug.log` has `Reindexing finished`, the digest could be computed, the block-file check passes, with
 `--up-to-height H` the tip is at height H, and with `--kill-at-first-invalid-block` the node marked no block invalid
 before `Done loading`; otherwise it
 is **incomplete**, with the reasons in the report (also when the node cannot be started: "cannot start the node: …").
-The exit status is 0 for a complete run and 1 for an incomplete one.
+The exit status is 0 for a complete run and 1 for an incomplete one (3 with `--node-container`, below).
 
 The **block-file check** reads the block files the node was given and checks that every block of the block files is in
 the block index with its data, and that no stored block lies above the tip (not with `--stop-at-height`, where the
@@ -70,13 +77,13 @@ incomplete run are "N blocks of the block files are not in the block index", "st
 height X" and, when the block index holds stored blocks, "no block records found in the block files".
 
 If the script gets SIGINT, SIGTERM or SIGHUP while the node runs (or while it starts the node, once the node has
-started), it sends the node SIGTERM, waits for it to exit and exits with status 128 plus the signal number, without a
-report; further such signals are ignored meanwhile. At any other time, for example after the node has exited or when
-the node cannot be started, these signals end the script: SIGINT with exit status 130 (log line "interrupted by
-SIGINT"), SIGTERM and SIGHUP by their default action; report files the script has not finished writing by then are
-missing or incomplete. A signal the script was started with ignored (for example SIGHUP under `nohup`) stays ignored.
-If the script is killed with SIGKILL, the node goes on running; stop it by hand, for example with
-`pkill -TERM -f -- "-datadir=OUT/datadir"`.
+started), it sends the node (with `--node-container`, the container command) SIGTERM, waits for it to exit and exits
+with status 128 plus the signal number, without a report; further such signals are ignored meanwhile. At any other time,
+for example after the node has exited or when the node cannot be started, these signals end the script: SIGINT with exit
+status 130 (log line "interrupted by SIGINT"), SIGTERM and SIGHUP by their default action; report files the script has
+not finished writing by then are missing or incomplete. A signal the script was started with ignored (for example SIGHUP
+under `nohup`) stays ignored. If the script is killed with SIGKILL, the node goes on running; stop it by hand, for
+example with `pkill -TERM -f -- "-datadir=OUT/datadir"` (with `--node-container`, remove the container).
 
 The node's output is in `OUT/node-stdout.log` and `OUT/node-stderr.log`, its log in `OUT/datadir/debug.log` (after a
 kill at the first invalid block, in `OUT/debug.log`).
@@ -87,6 +94,18 @@ in the data directory's `regtest` subdirectory, as for every regtest node. The b
 are taken on `OUT/datadir/regtest`, and the report has `"regtest": true`; `yacoin.conf` stays in `OUT/datadir`. The
 rules the node checks under (activation heights and the other regtest options) are given as `NODE_ARGS`. A run without
 `--regtest` has the node command line and the report fields described above.
+
+#### In a container
+
+With `--node-container ARGV` the node runs in a container. `ARGV` is a JSON list of strings: the container command up to
+the node's command line, which mounts `OUT/datadir` at `/datadir` and `YACOIND` at `/yacoind`. The script runs `ARGV`
+followed by the command line of step 3 with these paths (`/yacoind -datadir=/datadir -conf=/datadir/yacoin.conf …`),
+sends the SIGTERM of step 4 to the container command, and reads the data directory on the host as in steps 4 and 5.
+The ports are not checked, the report's `command` is the whole command, `exit_status` is the container command's (a
+node ended by signal N gives 128 + N), and `cpu_seconds`, `user_seconds`, `system_seconds` and `peak_rss_kib` are
+null. When the container command ends with exit status 125, 126, 127 or 137, or by a signal, the script reads nothing
+more of the data directory, writes no report and exits with status 3. `--node-container` is not taken with
+`--snapshot`, `--up-to-height` or `--kill-at-first-invalid-block`.
 
 #### Kill at the first invalid block
 
@@ -252,7 +271,7 @@ line is an error (exit status 2).
 | `tip` | `height` and `hash` of the chainstate's best block |
 | `sections`, `digest`, `digest_error` | `count` and `sha256` per section; the overall digest; the error if there is no digest |
 | `phases.digest_seconds` | time of the digest |
-| `command` | run: the node's full command line |
+| `command` | run: the node's full command line (with `--node-container`, the container command with it) |
 | `binary` | run: `path` and `sha256` of `YACOIND` |
 | `source`, `block_files` | run: `SOURCE_BLOCKS`; `count` and `bytes` of the block files the node was given |
 | `up_to_height`, `chain` | run: `--up-to-height`, or null; the chain's `datadir` and the `height` and `hash` of its tip, or null without `--chain` |
@@ -260,7 +279,7 @@ line is an error (exit status 2).
 | `stop_at_height` | run: `--stop-at-height`, or null |
 | `kill_at_first_invalid_block`, `invalid_block` | run with `--kill-at-first-invalid-block` only: `true`; the `height` and `hash` of the block the node marked invalid, or null. With `invalid_block` set, `digest`, `digest_error`, `tip` and `block_file_check` are null, `sections` is empty and `phases` has no `digest_seconds` |
 | `exit_status`, `exit_signal` | run: the node's exit status, or the signal that ended it |
-| `wall_seconds`, `cpu_seconds`, `user_seconds`, `system_seconds`, `peak_rss_kib` | run: the node process from start to exit (CPU time and peak resident memory from `wait4`) |
+| `wall_seconds`, `cpu_seconds`, `user_seconds`, `system_seconds`, `peak_rss_kib` | run: the node process from start to exit (CPU time and peak resident memory from `wait4`; with `--node-container`, the wall time of the container command, the others null) |
 | `phases` | run: `copy_seconds`, `reindex_finished_seconds` and `done_loading_seconds` (from the node's start), `node_seconds`, `digest_seconds`, `block_file_check_seconds`; with `--chain`, `chain_seconds` (reading the chain) |
 | `reindex_finished`, `done_loading` | run: whether `debug.log` has these lines |
 | `failures`, `failure_blocks`, `failures_off_main_chain` | run: failure lines of `-replayvalidation`, the number of distinct blocks among them, and of failures whose block is not on the main chain at its height; a snapshot run's failures include those of the run the snapshot was made from |
@@ -469,35 +488,46 @@ one, replays it:
    same offsets are equal when every byte other than the build ID, the 12 digits and the date's digits (not its
    separators or sign) is equal. The first equal candidate gives `identical`, compared with its commit. A
    candidate's file that no longer has its SHA-256 refuses the run;
-7. with no equal candidate, replays the program in one container of the same image, with the options of step 3 and
-   `--network none`, without a working directory, and with these mounts:
+7. with no equal candidate, replays the program with this directory's `replay.py` (of the command, not of the head)
+   on the host, under `nice -n 19` and the command's own Python:
+   `nice -n 19 <python> -I contrib/replay/replay.py run --node-container ARGV RUN/yacoind <reference folder>/blocks
+   RUN/replay/out`, a full replay on the main chain (`RUN/replay/` is made by the command). The node runs in one
+   container of the same image (`ARGV`), with the options of step 3, `--network none`, `--stop-signal SIGKILL`,
+   without a working directory, under `nice -n 19`, and with these mounts:
 
    | Host | Container |
    |---|---|
-   | the reference folder's `blocks/` | `/blocks`, read-only |
-   | this directory (`contrib/replay` of the command, not of the head) | `/harness`, read-only |
+   | `RUN/replay/out/datadir` (the node's data directory) | `/datadir` |
    | `RUN/yacoind` | `/yacoind`, read-only |
-   | `RUN/replay/` (made by the command) | `/replay` |
 
-   The container runs `python3 -I /harness/replay.py run /yacoind /blocks /replay/out` under `nice -n 19`: a full
-   replay on the main chain with the default ports, in the container's own network namespace. Its output goes to
-   `RUN/build/replay.log`. When the container command ends with an exit status other than 0 or 1, the command
-   removes the container (`rm -f`);
-8. reads the replay's report when the container command ended with 0 or 1, `RUN/replay/out` is the real directory
+   The node uses the default ports in the container's own network namespace. The output of `replay.py` goes to
+   `RUN/build/replay.log`, the node's standard output and error to `RUN/replay/out/node-stdout.log` and
+   `node-stderr.log`. After the replay the command removes the container (`rm -f`);
+8. reads the replay's report when `replay.py` ended with 0 or 1, `RUN/replay/out` is the real directory
    `RUN/replay/out` (not a symbolic link) and its `report.json`, `heights.tsv.gz` and `failures.tsv` are regular
-   files; then runs `replay.py compare --expected-failures <reference folder>/expected-failures` of this directory
-   on the host, once with `digest/` and once with `master/` as the first report and `RUN/replay/out` as the second;
+   files; when `replay.py` ended with 0 and the report is complete, or with 1 and the report is incomplete, runs
+   `replay.py compare --expected-failures <reference folder>/expected-failures` of this directory on the host, once
+   with `digest/` and once with `master/` as the first report and `RUN/replay/out` as the second;
 9. decides the result: `identical` when the replay ended with 0, its report is complete and both comparisons ended
    with 0 and printed exactly `identical`; `different` when the replay ended with 0 and its report is complete, and a
    comparison ended with 1 and printed only lines of a difference (`first difference at height`, `status:`, `tip:`,
-   `sections that differ:`); `incomplete-build` for the same comparisons of a replay whose report is incomplete or
-   that ended with 1; `incomplete-other` without a report, when the replay ended with another exit status, and when
-   a comparison ended or printed otherwise.
+   `sections that differ:`); `incomplete-build` for the same comparisons of a replay that ended with 1 and whose
+   report is incomplete; `incomplete-other` without a report, when the replay ended with another exit status or with
+   a report whose status does not go with it, and when a comparison ended or printed otherwise.
 
 Every failure of the build or the container runtime (the checkout, the image, any step, the container command, no
 image ID, no `yacoind`, a program that is no build of the head, an exception) is `incomplete-other` and sets no
-status. The replayed node runs in the same container as `replay.py` and can write `RUN/replay/`; the comparisons and
-the result are made on the host by this directory's code.
+status. A stop of `replay-pr.py` sets no status (below); so does a stop of the node's container (`docker stop`,
+`podman stop`), which makes `replay.py` exit with 3: `replay.py` exits with 3 and writes no report when the node's
+container command ends with exit status 125, 126, 127 or 137, or by a signal. An out-of-memory kill of the node and
+the node's own exit status 137 set none either. A SIGTERM sent to the node itself (for example `docker kill -s TERM`)
+counts as the node's own exit.
+
+The node can write its data directory `RUN/replay/out/datadir` and its container's own file system, and it decides
+what its output files `RUN/replay/out/node-stdout.log` and `node-stderr.log` hold (with `podman`, the runtime's log
+driver may also keep that output). It cannot write `replay.py`'s report files in `RUN/replay/out`, `RUN/yacoind`,
+`RUN/build/`, `RUN/report.json`, the reference folder or anything else in the state folder. `replay.py`, the
+comparisons and the result run on the host with this directory's code.
 `RUN/` keeps `report.json`, `yacoind`, `build/` (a log per step, `image-id` and `config.log`) and `replay/` (the
 replay's report files, its data directory and the node's logs). The images stay in the runtime's store and are
 removed by hand.
