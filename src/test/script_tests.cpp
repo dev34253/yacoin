@@ -1247,6 +1247,10 @@ BOOST_AUTO_TEST_CASE(script_copy_and_move)
     const std::vector<unsigned char> original(a.begin(), a.end());
     CScript b(a);
     BOOST_CHECK(b == a);
+    CScript c;
+    c = a;
+    BOOST_CHECK(c == a);
+    // CScript declares its copy operations, so a move copies; the source keeps its bytes.
     CScript d(std::move(a));
     BOOST_CHECK(std::vector<unsigned char>(d.begin(), d.end()) == original);
     BOOST_CHECK(std::vector<unsigned char>(a.begin(), a.end()) == original);
