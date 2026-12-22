@@ -132,6 +132,8 @@ Unreleased
   `--enable-option-checking`); the option built no library, and with tests the build stopped.
 - The `configure` summary no longer has the `with zmq` line, and `--with-utils` names only `yacoin-cli`.
 - `--disable-lcov` and `--enable-lcov=no` configure without coverage; before, they turned it on.
+- With a Berkeley DB other than 4.8, `--without-incompatible-bdb` (and `--with-incompatible-bdb=no`) stops `configure`,
+  as it does without the option; before, it accepted that version with a warning, as `--with-incompatible-bdb` does.
 - New `configure` option `--enable-werror` (default no): treats compiler warnings in those C++ compiles as
   errors. `configure` stops if the compiler cannot use `-Werror`. The summary's `werror` line shows the setting.
 - `configure` no longer adds `-Wno-implicit-fallthrough` to the warning flags (the last release added it when
