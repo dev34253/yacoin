@@ -14,10 +14,13 @@ fake container command written by the test: it records its arguments,
 answers the image build with an image ID, writes a planted synthetic
 program at the make step, or fails a chosen step.
 
-An identical result sets the status success with the kind and the commit,
+An identical result sets the status success with the kind and the commit
+and, when it is not a program comparison, appends the run's program to the
+list of replayed programs (also when the run is refused afterwards),
 a different or build-incomplete result sets failure "not identical", any
 other result sets nothing, also when the step raises. Each refusal
-(configuration, run slots, free space, the reference folder, the pull
+(configuration, run slots, free space, the reference folder and its
+layout, the pull
 request, CI, an earlier replay failure, a moved head, redirects, server
 errors and fetch failures beyond the retries) sets nothing and, where it
 comes before the build-and-replay step, does not call the stub. The
@@ -25,10 +28,17 @@ report holds the derived inputs and the product-tree files, and the token
 is in no output and no file of the state folder.
 
 With the build backend, the head's program equal to a listed program apart
-from the build-info regions sets success with that program's commit;
-anything else (a byte outside the regions, no candidate, a program that
-is no build of the head, a failed step) sets nothing; a candidate file
-changed during the build refuses.
+from the build-info regions sets success with that program's commit and
+leaves the list unchanged; a program that is no build of the head or a
+failed step sets nothing; a candidate file changed during the build
+refuses. With no equal program (a byte outside the regions, no candidate)
+the command replays the program in a container of the image with the
+command's own replay.py: the fake container command ends that replay
+without a report, so no status is set, and the container is removed; a
+signal during the replay removes it too. replay-pr.py itself replays on
+the main chain. A reference entry missing, a stored report of an
+incomplete run or a malformed expected-failures file refuses before the
+build.
 """
 
 import hashlib
@@ -55,8 +65,13 @@ TOOLS = ["gcc (Debian 14.2.0-19) 14.2.0", "g++ (Debian 14.2.0-19) 14.2.0", "GNU 
 
 # The fake container command: records its arguments, the step and the
 # checkout's HEAD in CALLS (JSON lines) and acts as the control file says.
+# Its replay step records its options and whether RUN/src still exists;
+# with "replay": "run" it runs replay.py on the host with the container's
+# paths mapped to the mounted ones, with "replay": "signal" it ends that
+# run with SIGTERM at once, with "replay_marker" it creates the marker and
+# waits; otherwise it ends with exit status 2 without a report.
 FAKE_RUNTIME = """#!%(python)s -I
-import json, os, shutil, sys, time
+import json, os, shutil, signal, subprocess, sys, time
 CALLS, CONTROL = %(calls)r, %(control)r
 argv = sys.argv[1:]
 with open(CONTROL) as f:
@@ -87,6 +102,31 @@ while argv[i].startswith("-"):
     opts.setdefault(argv[i], []).append(argv[i + 1])
     i += 2
 image, nice, command = argv[i], argv[i + 1:i + 3], argv[i + 3:]
+if command[0] == "python3":
+    mounts = [v.split(":") for v in opts["-v"]]
+    replay_dir = [m[0] for m in mounts if m[1] == "/replay"][0]
+    record(step="replay", opts=opts, image=image, nice=nice, command=command,
+           src_left=os.path.lexists(os.path.join(os.path.dirname(replay_dir), "src")))
+
+    def host(arg):
+        for m in mounts:
+            if arg == m[1] or arg.startswith(m[1] + "/"):
+                return m[0] + arg[len(m[1]):]
+        return arg
+
+    args = [sys.executable] + [host(a) for a in command[1:]]
+    if control.get("replay_marker"):
+        open(control["replay_marker"], "w").close()
+        time.sleep(60)
+    if control.get("replay") == "run":
+        sys.exit(subprocess.call(args))
+    if control.get("replay") == "signal":
+        p = subprocess.Popen(args)
+        p.send_signal(signal.SIGTERM)
+        p.wait()
+        sys.exit(128 + signal.SIGTERM)
+    print("no replay")
+    sys.exit(2)
 src = opts["-v"][0][:-len(":/src")]
 step = ("versions" if command[0] == "sh" else "depends-download" if "download-one" in command else
         "depends" if command[:3] == ["make", "-C", "depends"] else "autogen" if command[0] == "./autogen.sh" else
@@ -258,18 +298,23 @@ class ToolReplayPrTest(BitcoinTestFramework):
     def setup_network(self):
         pass
 
-    def run_test(self):
+    def fixtures(self):
+        """The paths, the two local servers and the git remote."""
         src = self.config["environment"]["SRCDIR"]
         self.driver = os.path.join(src, "test", "functional", "replay_pr_driver.py")
         self.entry = os.path.join(src, "contrib", "replay", "replay-pr.py")
+        self.harness = os.path.realpath(os.path.join(src, "contrib", "replay"))
         self.tmp = os.path.join(self.options.tmpdir, "replay-pr")
         os.makedirs(self.tmp)
         self.api = FakeServer()
         self.other = FakeServer()
+        self.make_remote()
+        self.n = 0
+
+    def run_test(self):
+        self.fixtures()
         try:
-            self.make_remote()
             self.make_reference()
-            self.n = 0
             self.test_results()
             self.test_ci()
             self.test_pull_request()
@@ -283,6 +328,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
             self.test_product_tree()
             self.test_redirect_and_proxy()
             self.test_build()
+            self.test_replay_interrupted()
             self.test_entry_point()
         finally:
             self.api.stop()
@@ -330,7 +376,13 @@ class ToolReplayPrTest(BitcoinTestFramework):
 
     def make_reference(self):
         self.reference = os.path.join(self.tmp, "reference")
-        files = {"chain/blk00000.dat": b"block file", "digest/report.json": b"{}\n", "known-differences.txt": b""}
+        master = {"format": 1, "kind": "run", "status": "complete", "binary": {"path": "/yacoind", "sha256": "e6" * 32},
+                  "start_time": "2026-01-01T00:00:00Z", "end_time": "2026-01-01T01:00:00Z"}
+        files = {"blocks/blk00000.dat": b"block file", "digest/report.json": b'{"kind": "digest", "status": "complete"}',
+                 "digest/heights.tsv.gz": b"heights", "master/report.json": json.dumps(master).encode(),
+                 "master/heights.tsv.gz": b"heights", "expected-failures": b""}
+        self.master_origin = {"binary": master["binary"], "commit": None, "start_time": master["start_time"],
+                              "end_time": master["end_time"]}
         for rel, data in files.items():
             os.makedirs(os.path.dirname(os.path.join(self.reference, rel)), exist_ok=True)
             with open(os.path.join(self.reference, rel), "wb") as f:
@@ -515,7 +567,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(rep["git"], {"remote": self.remote, "master": self.master, "head": self.head,
                                   "merge_base": self.base})
         assert_equal(rep["product_tree"], ["src/main.cpp"])
-        assert_equal(rep["reference"], {"files": 3})
+        assert_equal(rep["reference"], {"files": 6, "master": self.master_origin})
         assert_equal(rep["result"], {"outcome": "identical", "kind": "full replay", "compared_with": None,
                                      "detail": "", "commit": self.head})
         assert_equal(rep["status"], {"state": "success", "description": "full replay of %s: identical" % self.head[:8],
@@ -534,8 +586,9 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(r.calls["base"], self.base)
         assert_equal(r.calls["master"], self.master)
         assert_equal(r.calls["number"], 7)
-        assert_equal(sorted(r.calls["reference"]), ["chain/blk00000.dat", "digest/report.json",
-                                                    "known-differences.txt"])
+        assert_equal(sorted(r.calls["reference"]), ["blocks/blk00000.dat", "digest/heights.tsv.gz",
+                                                    "digest/report.json", "expected-failures",
+                                                    "master/heights.tsv.gz", "master/report.json"])
         assert_equal(r.calls["git_dir"], os.path.join(self.case, "state", "git"))
         assert r.calls["run_dir"].startswith(os.path.join(self.case, "state", "runs") + os.sep)
         assert "identical" in r.out
@@ -545,6 +598,27 @@ class ToolReplayPrTest(BitcoinTestFramework):
                      % (run_id, self.head, run_id, self.master))
         assert_equal(rep["pins"], "removed")
         assert_equal(self.replay_refs(), "")
+        assert_equal(rep["programs"], {"candidates": 0, "append": "not appended: no program"})
+
+        self.new_case("identical with the run's program: the program appended to the list")
+        program_path = os.path.join(self.case, "planted-yacoind")
+        with open(program_path, "wb") as f:
+            f.write(program(self.head))
+        self.stub["program"] = program_path
+        r = self.run(0)
+        self.status_posted(r, "success", "full replay of %s: identical" % self.head[:8])
+        assert_equal(r.report["programs"]["append"], "appended")
+        self.assert_listed(program(self.head), r.calls["run_dir"])
+
+        self.new_case("identical, then the head moved: refused, the program stays listed")
+        with open(program_path, "wb") as f:
+            f.write(program(self.head))
+        self.stub["program"] = program_path
+        self.api.answer("GET", "pulls/7", pull_answer(self.head, self.base), pull_answer(self.moved, self.base))
+        r = self.run(2)
+        self.refused(r, "head moved", stub_called=True)
+        assert_equal(r.report["programs"]["append"], "appended")
+        self.assert_listed(program(self.head), r.calls["run_dir"])
 
         self.new_case("the head's pin moved during the run: the pins not removed")
         self.stub["move_pin"] = True
@@ -802,15 +876,58 @@ class ToolReplayPrTest(BitcoinTestFramework):
                     f.write(data)
             return change
 
-        check("a listed file changed", edit("chain/blk00000.dat", b"block filE"), "chain/blk00000.dat")
-        check("an unlisted file added", edit("chain/blk00001.dat", b"x"), "chain/blk00001.dat")
+        check("a listed file changed", edit("blocks/blk00000.dat", b"block filE"), "blocks/blk00000.dat")
+        check("an unlisted file added", edit("blocks/blk00001.dat", b"x"), "blocks/blk00001.dat")
         check("a listed file missing", lambda ref: os.remove(os.path.join(ref, "digest", "report.json")),
               "digest/report.json")
-        changed = self.sums.replace(b"known-differences.txt", b"chain/blk00000.dat", 1)
+        changed = self.sums.replace(b"expected-failures", b"blocks/blk00000.dat", 1)
         check("SHA256SUMS changed", edit("SHA256SUMS", changed), sha256(changed))
         lines = self.sums.splitlines(True)
         reordered = b"".join(reversed(lines))
         check("SHA256SUMS lines reordered", edit("SHA256SUMS", reordered), sha256(reordered))
+
+        def layout_case(name, rel, data, reason):
+            """A build case whose reference folder has rel removed (data None)
+            or replaced, with its SHA256SUMS made again: refused before the
+            build."""
+            self.build_case(name)
+            self.change_reference({rel: data})
+            r = self.run(2)
+            self.refused(r, reason)
+            assert_equal(r.report["step"], "reference")
+            assert_equal(self.runtime_calls_made(), [])
+
+        layout_case("master's stored report missing: refused before the build", "master/report.json", None,
+                    "master/report.json is not listed")
+        layout_case("master's stored report of an incomplete run: refused", "master/report.json",
+                    b'{"kind": "run", "status": "incomplete"}', "master/report.json is not the report of a complete run")
+        layout_case("a malformed expected-failures file: refused before the build", "expected-failures",
+                    b"one two three\n", "expected-failures")
+
+    def change_reference(self, files):
+        """Writes files ({path: bytes, or None to remove}) into the case's
+        reference folder and makes its SHA256SUMS and the configured
+        SHA-256 again."""
+        ref = os.path.join(self.case, "reference")
+        for rel, data in files.items():
+            if data is None:
+                os.remove(os.path.join(ref, rel))
+                continue
+            os.makedirs(os.path.dirname(os.path.join(ref, rel)), exist_ok=True)
+            with open(os.path.join(ref, rel), "wb") as f:
+                f.write(data)
+        sums = []
+        for root, _, names in os.walk(ref):
+            for name in names:
+                full = os.path.join(root, name)
+                if full != os.path.join(ref, "SHA256SUMS"):
+                    with open(full, "rb") as f:
+                        sums.append("%s  %s\n" % (sha256(f.read()), os.path.relpath(full, ref)))
+        sums = "".join(sorted(sums, key=lambda line: line[66:])).encode()
+        with open(os.path.join(ref, "SHA256SUMS"), "wb") as f:
+            f.write(sums)
+        self.config["reference_sums_sha256"] = sha256(sums)
+        self.write_config()
 
     def programs_dir(self, sums=None):
         d = os.path.join(self.case, "state", "programs", sums or self.config["reference_sums_sha256"])
@@ -830,6 +947,21 @@ class ToolReplayPrTest(BitcoinTestFramework):
                                 "report": "/runs/x/report.json"}) + "\n")
         os.chmod(os.path.join(d, "list.jsonl"), 0o600)
         return sha
+
+    def assert_listed(self, data, run_dir):
+        """The list holds exactly the identical full replay of data by this
+        case's head, with its program file."""
+        sha = sha256(data)
+        d = os.path.join(self.case, "state", "programs", self.config["reference_sums_sha256"])
+        with open(os.path.join(d, "list.jsonl")) as f:
+            assert_equal([json.loads(line) for line in f], [{
+                "sha256": sha, "commit": self.pr_head, "kind": "full replay", "result": "identical",
+                "report": os.path.join(run_dir, "report.json")}])
+        with open(os.path.join(d, sha), "rb") as f:
+            assert_equal(f.read(), data)
+        assert_equal(os.stat(os.path.join(d, sha)).st_mode & 0o777, 0o400)
+        for p in (os.path.dirname(d), d):
+            assert_equal(os.stat(p).st_mode & 0o777, 0o700)
 
     def test_programs_list(self):
         def check(name, change, reason):
@@ -1041,6 +1173,29 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(len(dirs), 1)
         return os.path.join(runs, dirs[0])
 
+    def assert_replay_failed(self, r, run_dir):
+        """The replay ran in a container with the command's own replay.py,
+        ended without a report, and the container was removed."""
+        self.assert_no_status(r, "no report")
+        assert_equal(r.report["build"]["steps"][-1]["step"], "replay")
+        assert_equal(r.report["build"]["steps"][-1]["exit_status"], 2)
+        assert_equal(r.report["build"]["replay"], {"report": None, "comparisons": []})
+        calls = self.runtime_calls_made()
+        assert_equal([c["step"] for c in calls[-2:]], ["replay", "rm"])
+        replay = calls[-2]
+        name = "yacoin-replay-%s-replay" % os.path.basename(run_dir)
+        assert_equal(calls[-1]["argv"], ["rm", "-f", name])
+        assert_equal(replay["argv"][:6], ["run", "--rm", "--pull", "never", "--name", name])
+        assert_equal(replay["opts"]["-v"], [os.path.join(self.case, "reference", "blocks") + ":/blocks:ro",
+                                            self.harness + ":/harness:ro",
+                                            os.path.join(run_dir, "yacoind") + ":/yacoind:ro",
+                                            os.path.join(run_dir, "replay") + ":/replay"])
+        assert_equal(replay["opts"]["--network"], ["none"])
+        assert_equal(replay["image"], IMAGE_ID)
+        assert_equal(replay["nice"], ["-n", "19"])
+        assert_equal(replay["src_left"], False)
+        return replay
+
     def assert_no_status(self, r, code_detail):
         assert_equal(r.posts(), [])
         assert_equal(r.report["status"]["result"], "none")
@@ -1058,7 +1213,12 @@ class ToolReplayPrTest(BitcoinTestFramework):
             planted = self.build_case("build with %s: equal to a listed program apart from the regions" % runtime,
                                       container_runtime=runtime)
             sha = self.add_program(self.base, candidate)
+            with open(os.path.join(self.programs_dir(), "list.jsonl"), "rb") as f:
+                listed = f.read()
             r = self.run(0)
+            with open(os.path.join(self.programs_dir(), "list.jsonl"), "rb") as f:
+                assert_equal(f.read(), listed)
+            assert "append" not in r.report["programs"]
             self.status_posted(r, "success", "full replay replaced by a program comparison with %s: identical"
                                % self.base[:8])
             b = r.report["build"]
@@ -1107,23 +1267,26 @@ class ToolReplayPrTest(BitcoinTestFramework):
                 assert_equal(o["-e"], ["HOME=/tmp"] + (["CONFIG_SITE=/src/depends/x86_64-pc-linux-gnu/share/config.site"]
                                                        if c["step"] == "configure" else []))
 
-        self.build_case("one byte outside the regions: a full replay is needed, no status")
+        self.build_case("one byte outside the regions: the replay, which ends without a report: no status")
         self.add_program(self.base, candidate[:100] + bytes([candidate[100] ^ 1]) + candidate[101:])
         r = self.run(1)
-        self.assert_no_status(r, "a full replay is needed")
+        self.assert_replay_failed(r, r.report["build"]["program"]["path"][:-len("/yacoind")])
         assert_equal([(c["verdict"], c["differing_bytes"]) for c in r.report["build"]["comparisons"]],
                      [("different", 1)])
 
-        self.build_case("no list: a full replay is needed")
+        self.build_case("no list: the replay, which ends without a report: no status")
         r = self.run(1)
-        self.assert_no_status(r, "a full replay is needed")
+        replay = self.assert_replay_failed(r, r.report["build"]["program"]["path"][:-len("/yacoind")])
         assert_equal(r.report["build"]["comparisons"], [])
         assert_equal(r.report["result"]["commit"], self.head)
+        assert_equal(replay["command"], ["python3", "-I", "/harness/replay.py", "run", "/yacoind", "/blocks",
+                                         "/replay/out"])
+        assert_equal([st["step"] for st in r.report["build"]["steps"]], steps + ["replay"])
 
         self.build_case("equal only to a listed program whose replay was not identical: not used")
         self.add_program(self.base, candidate, result="different")
         r = self.run(1)
-        self.assert_no_status(r, "a full replay is needed")
+        self.assert_replay_failed(r, r.report["build"]["program"]["path"][:-len("/yacoind")])
         assert_equal(r.report["build"]["comparisons"], [])
 
         self.build_case("the candidate's own program built for the head: no build of the head", head_program=candidate)
@@ -1211,6 +1374,22 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(self.replay_refs(), "")
         assert not os.path.lexists(os.path.join(self.the_run_dir(), "src"))
 
+    def test_replay_interrupted(self):
+        self.build_case("SIGTERM during the replay step: the container removed, the replay's directory kept")
+        marker = os.path.join(self.case, "replay-started")
+        self.control["replay_marker"] = marker
+        r = self.run(143, term_at=marker)
+        assert_equal(r.posts(), [])
+        assert_equal(r.report["outcome"], "interrupted")
+        calls = self.runtime_calls_made()
+        run_id = os.path.basename(self.the_run_dir()).rsplit(".done", 1)[0]
+        assert_equal([c["step"] for c in calls[-2:]], ["replay", "rm"])
+        assert_equal(calls[-1]["argv"], ["rm", "-f", "yacoin-replay-%s-replay" % run_id])
+        assert_equal(r.report["pins"], "removed")
+        assert_equal(self.replay_refs(), "")
+        assert not os.path.lexists(os.path.join(self.the_run_dir(), "src"))
+        assert os.path.isdir(os.path.join(self.the_run_dir(), "replay"))
+
     def test_entry_point(self):
         self.build_case("the command itself builds and compares")
         self.add_program(self.base, program(self.base, date="2026-02-03 04:05:06 -0500"))
@@ -1218,6 +1397,12 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.status_posted(r, "success", "full replay replaced by a program comparison with %s: identical"
                            % self.base[:8])
         assert_equal([c["step"] for c in self.runtime_calls_made()][:2], ["image", "versions"])
+
+        self.build_case("the command itself replays on the main chain")
+        r = self.run(1, entry=True)
+        assert_equal(r.posts(), [])
+        assert_equal(self.runtime_calls_made()[-2]["command"], ["python3", "-I", "/harness/replay.py", "run",
+                                                                "/yacoind", "/blocks", "/replay/out"])
 
         self.build_case("the command itself: SIGTERM during the make step")
         marker = os.path.join(self.case, "make-started")

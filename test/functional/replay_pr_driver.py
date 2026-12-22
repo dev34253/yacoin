@@ -3,7 +3,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Runs contrib/replay/replay-pr.py's main function with a stub in place of
-the build-and-replay step, for tool_replay_pr.py.
+the build-and-replay step, or with its build backend, for
+tool_replay_pr.py and tool_replay_pr_replay.py.
 
   replay_pr_driver.py CONFIG STUB_JSON CALLS_FILE NUMBER
 
@@ -12,7 +13,13 @@ http:// loopback address, otherwise the driver exits with status 2 before
 it sends anything. STUB_JSON holds the result the stub returns (outcome,
 kind, compared_with, detail, and commit, the request's head when it is
 not given), {"backend": "build"} for the build backend of replay-pr.py in
-place of the stub, or {"raise": true} for a stub that raises; with "sleep": N
+place of the stub, {"backend": "replay", "program": PATH, "image": ID} for
+the build backend with PATH in place of the build, replayed in a container
+of the image ID, or {"raise": true} for a stub that raises. With the build
+backend, "options" and "node_args" (lists) go to replay.py run, before the
+program and after --. With
+"program": PATH the stub keeps PATH as the run's program, as the build
+backend keeps its build; with "sleep": N
 and "marker": PATH the stub creates PATH and then sleeps N seconds; with
 "error_after": true the status rule raises after the stub returned; with
 "move_pin": true it moves the head's pin to master; with "hold_lock":
@@ -27,8 +34,10 @@ SIGTERM and SIGHUP are handled as by replay-pr.py.
 """
 
 import fcntl
+import hashlib
 import json
 import os
+import shutil
 import sys
 import time
 
@@ -36,6 +45,22 @@ SRC = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(SRC, "contrib", "replay"))
 
 from replaylib import build, pr, prconfig  # noqa: E402
+
+
+def given_program(program, image):
+    """The build backend's Build with program in place of the build."""
+    class GivenProgram(build.Build):
+        def go(self):
+            self.rec.update(runtime=self.r.config.container_runtime, command=self.r.config.container_command, steps=[])
+            os.mkdir(self.logs)
+            kept = os.path.join(self.r.run_dir, "yacoind")
+            shutil.copyfile(program, kept)
+            os.chmod(kept, 0o500)
+            with open(kept, "rb") as f:
+                data = f.read()
+            self.rec["program"] = {"path": kept, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            return self.replay(image)
+    return GivenProgram
 
 
 class Stub:
@@ -49,6 +74,11 @@ class Stub:
             json.dump({"number": request.number, "head": request.head, "base": request.base,
                        "master": request.master, "git_dir": request.git_dir, "run_dir": request.run_dir,
                        "reference": request.reference, "head_ref": request.head_ref, "pins": pins.strip()}, f)
+        if self.result.get("program"):
+            kept = os.path.join(request.run_dir, "yacoind")
+            shutil.copyfile(self.result["program"], kept)
+            with open(kept, "rb") as f:
+                request.record["program"] = {"path": kept, "sha256": hashlib.sha256(f.read()).hexdigest()}
         if self.result.get("marker"):
             open(self.result["marker"], "w").close()
             time.sleep(self.result["sleep"])
@@ -98,7 +128,12 @@ def main(argv):
         result = json.load(f)
     sleeps = []
     pr.handle_signals()
-    backend = build.Backend() if result.get("backend") == "build" else Stub(result, calls)
+    if result.get("backend") == "replay":
+        build.Build = given_program(result["program"], result["image"])
+    if result.get("backend") in ("build", "replay"):
+        backend = build.Backend(result.get("options", ()), result.get("node_args", ()))
+    else:
+        backend = Stub(result, calls)
     code = pr.main(pr.parse_args([number]), backend, config, sleep=sleeps.append, timeout=1)
     with open(calls + ".sleeps", "w") as f:
         json.dump(sleeps, f)

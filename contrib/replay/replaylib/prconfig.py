@@ -1,5 +1,5 @@
 """The configuration of replay-pr.py and its checks of the machine: the run
-slots and the reference folder against its SHA256SUMS."""
+slots and the reference folder against its SHA256SUMS and its layout."""
 
 import collections
 import fcntl
@@ -11,6 +11,7 @@ import re
 import stat
 import urllib.parse
 
+from .compare import ExpectedFailuresError, load_expected
 from .runner import file_sha256
 
 DEFAULT_API_URL = "https://api.github.com"
@@ -21,6 +22,9 @@ REQUIRED = ("reference_dir", "reference_sums_sha256", "state_dir", "free_space_f
 RUNTIMES = ("docker", "podman")
 OPTIONAL = {"api_url": DEFAULT_API_URL, "git_remote": DEFAULT_GIT_REMOTE}
 SUMS_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
+# The files of the reference folder that the replay and the comparisons read.
+LAYOUT = ("blocks/blk00000.dat", "digest/report.json", "digest/heights.tsv.gz", "master/report.json",
+          "master/heights.tsv.gz", "expected-failures")
 
 
 class ConfigError(Exception):
@@ -74,7 +78,8 @@ def _shared(path, bits=0o022):
 
 
 CHECKS = (
-    ("reference_dir", lambda v: os.path.isabs(v) and os.path.isdir(v), "an absolute path of a directory"),
+    ("reference_dir", lambda v: os.path.isabs(v) and os.path.isdir(v) and not set(":,") & set(v),
+     "an absolute path of a directory without ':' or ','"),
     ("state_dir", lambda v: os.path.isabs(v) and os.path.isdir(v) and not _shared(v) and not set(":,") & set(v),
      "an absolute path of a directory not writable by group or others, without ':' or ','"),
     ("reference_sums_sha256", lambda v: re.fullmatch("[0-9a-f]{64}", v), "64 lowercase hex digits"),
@@ -158,6 +163,9 @@ def check_reference(reference_dir, sums_sha256):
     if got != sums_sha256:
         raise Refused("reference: SHA256SUMS has SHA-256 %s, not the configured %s" % (got, sums_sha256))
     listed = parse_sums(data)
+    for rel in LAYOUT:
+        if rel not in listed:
+            raise Refused("reference: %s is not listed in SHA256SUMS" % rel)
 
     def unreadable(e):
         raise Refused("reference: cannot read %s: %s" % (os.path.relpath(e.filename, reference_dir), e.strerror))
@@ -176,7 +184,32 @@ def check_reference(reference_dir, sums_sha256):
             raise Refused("reference: %s is missing" % rel)
         if file_sha256(full) != digest:
             raise Refused("reference: %s does not match SHA256SUMS" % rel)
+    for rel, kind in (("digest/report.json", "digest"), ("master/report.json", "run")):
+        stored_report(reference_dir, rel, kind)
+    try:
+        load_expected(os.path.join(reference_dir, "expected-failures"))
+    except (ExpectedFailuresError, ValueError) as e:
+        raise Refused("reference: expected-failures: %s" % e)
     return listed
+
+
+def stored_report(reference_dir, rel, kind):
+    """The report at rel in the reference folder; raises Refused unless it
+    is a complete report of the kind."""
+    try:
+        with open(os.path.join(reference_dir, rel)) as f:
+            rep = json.load(f)
+    except (OSError, ValueError):
+        rep = None
+    if not isinstance(rep, dict) or (rep.get("kind"), rep.get("status")) != (kind, "complete"):
+        raise Refused("reference: %s is not the report of a complete %s" % (rel, kind))
+    return rep
+
+
+def stored_origin(reference_dir):
+    """What master's stored report names about its origin."""
+    rep = stored_report(reference_dir, "master/report.json", "run")
+    return {k: rep.get(k) for k in ("binary", "commit", "start_time", "end_time")}
 
 
 def take_slot(state_dir):

@@ -1,9 +1,11 @@
 """The replayed programs of replay-pr.py: the list of the programs replayed
 against one reference folder, the build-info regions of a program (the
-GNU build ID, the version string's 12 hex digits and the date's digits)
-and the comparison of two programs apart from them."""
+GNU build ID, the version string's 12 hex digits and the date's digits),
+the comparison of two programs apart from them, and the append of a
+replayed program to the list."""
 
 import collections
+import fcntl
 import hashlib
 import json
 import os
@@ -83,6 +85,47 @@ def candidates(state_dir, sums_sha256):
     for e in out:
         read(state_dir, sums_sha256, e)
     return out
+
+
+def append(state_dir, sums_sha256, program, entry):
+    """Appends entry, an identical full replay of the file program, to the
+    list for the reference sums_sha256, with the program file beside it,
+    under slots/programs.lock; "already listed" when an identical full
+    replay with its SHA-256 is listed. Raises Refused or OSError."""
+    d = os.path.join(state_dir, "programs", sums_sha256)
+    for p in (os.path.dirname(d), d):
+        try:
+            os.mkdir(p, 0o700)
+        except FileExistsError:
+            pass
+    with open(os.path.join(state_dir, "slots", "programs.lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if any(e["sha256"] == entry["sha256"] for e in candidates(state_dir, sums_sha256)):
+            return "already listed"
+        with open(program, "rb") as f:
+            data = f.read()
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise Refused("the program does not have the SHA-256 of its build")
+        path = os.path.join(d, entry["sha256"])
+        if os.path.lexists(path):
+            read(state_dir, sums_sha256, entry)
+        else:
+            if os.path.lexists(path + ".tmp"):
+                os.unlink(path + ".tmp")
+            with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400),
+                           "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(path + ".tmp", path)
+        fd = os.open(os.path.join(d, "list.jsonl"), os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "r+b") as f:
+            end = f.seek(0, os.SEEK_END)
+            first = "" if end == 0 or os.pread(fd, 1, end - 1) == b"\n" else "\n"
+            f.write((first + json.dumps(entry, sort_keys=True) + "\n").encode())
+            f.flush()
+            os.fsync(fd)
+    return "appended"
 
 
 def build_id(data):

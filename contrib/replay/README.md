@@ -366,7 +366,7 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 
 | Key | Value |
 |---|---|
-| `reference_dir` | absolute path of the reference folder, with its `SHA256SUMS` |
+| `reference_dir` | absolute path of the reference folder (below), without `:` or `,` |
 | `reference_sums_sha256` | the SHA-256 of `SHA256SUMS`, 64 lowercase hex digits |
 | `state_dir` | absolute path of the command's state folder, not writable by group or others, without `:` or `,` |
 | `free_space_floor_gb` | integer from 1 to 1000000: the free space the state folder's file system needs, in GB of 10^9 bytes |
@@ -397,19 +397,36 @@ refuses the run before anything is sent. Otherwise the command writes its report
    candidate's program file are writable by group or others or not a regular file or directory, or when a candidate's
    program file is missing or has another SHA-256;
 5. checks the reference folder and refuses when `SHA256SUMS` has another SHA-256, a line is malformed, lists a path
-   twice or a path that is absolute or leaves the folder, a listed file is missing or differs, a regular file is not
-   listed, or the folder holds anything other than regular files and directories;
+   twice or a path that is absolute or leaves the folder, one of `blocks/blk00000.dat`, `digest/report.json`,
+   `digest/heights.tsv.gz`, `master/report.json`, `master/heights.tsv.gz` and `expected-failures` is not listed, a
+   listed file is missing or differs, a regular file is not listed, the folder holds anything other than regular files
+   and directories, `digest/report.json` is not the report of a complete `digest`, `master/report.json` is not the
+   report of a complete `run`, or `expected-failures` cannot be read as `compare` reads it;
 6. runs the build-and-replay step (below): its result is `identical`, `different`, `incomplete-build` or
    `incomplete-other`, with a text that is printed and kept in the report, and the commit it built; a result for
    another commit than the head is `incomplete-other`;
-7. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
+7. after an `identical` replay of the head (not a program comparison), appends the head's program to the list of
+   replayed programs (below);
+8. reads the pull request and the combined status again and refuses, setting nothing, when a check of step 2 on them
    fails now or the head moved;
-8. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
+9. sets `replay` on the head: `identical`: `success`, `full replay of <short sha>: identical`, or `full replay
    replaced by a program comparison with <short sha>: identical` when the head's program equals that commit's
    replayed program; `different` and `incomplete-build`: `failure`, `not identical`; anything else: no status. After
    a POST that failed, it reads the combined status once: the status is confirmed, not set or unknown. After
    `success` it reads the head's statuses once: a `replay` failure or error newer than the one of step 2 means a
    failure was set on the head during the run.
+
+The **reference folder** holds `SHA256SUMS` (the SHA-256 of every other file in it, in the format of `sha256sum`) and:
+
+| Entry | Content |
+|---|---|
+| `blocks/` | the block files `blk00000.dat`, `blk00001.dat`, … of the reference chain, which the replay reads |
+| `digest/` | the report files of `replay.py digest` of the node the block files come from |
+| `master/` | the report files of `master`'s replay (`replay.py run`, without `--up-to-height` or `--snapshot`) on the same block files |
+| `expected-failures` | the expected failures of `compare` (see [`compare`](#compare)); may be empty |
+
+`digest/` and `master/` hold `report.json` and `heights.tsv.gz`, and `failures.tsv` when there is one. The command does
+not check which commit `master/` was replayed from; it records what `master/report.json` names about it.
 
 The **list of replayed programs** for the reference folder whose `SHA256SUMS` has the SHA-256 `S` is
 `STATE/programs/S/list.jsonl`, one JSON object per line with exactly the keys `sha256` (64 lowercase hex digits, the
@@ -419,7 +436,18 @@ program's SHA-256), `commit` (40 lowercase hex digits), `kind`, `result` and `re
 reference folder starts with an empty list. An entry with the kind `full replay` and the result `identical` is a
 candidate; the other entries are not used and their files are not read.
 
-The **build-and-replay step** builds the head's `yacoind` and compares it with the candidates:
+The command appends to the list only the result of a replay of the head's program that is `identical`, never the
+result of a program comparison. It creates `STATE/programs/` and `STATE/programs/S/` with mode 0700 where they are
+missing; then, under `STATE/slots/programs.lock`, it writes the program file (mode 0400) when it is missing, and
+appends the line with the kind `full replay`, the result `identical` and the run's report, on a line of its own
+also when the list's last line has no newline. A program that is already listed as an identical full replay is not
+appended again. The program file must still have the SHA-256 of the build, and an existing program file with other
+content is not overwritten. When the append fails, it is logged and kept in the report, with the reason of a
+refusal or the class of any other error; the status and the exit status do not change. The entry stays when the
+run is refused later, for example because the head moved.
+
+The **build-and-replay step** builds the head's `yacoind`, compares it with the candidates and, without an equal
+one, replays it:
 
 1. clones the pinned head from `STATE/git` into `RUN/src` without tags (`RUN` is the run's directory);
 2. builds the image `yacoin-replay-build:debian.13-<the first 12 hex digits of the Dockerfile's SHA-256>` from the
@@ -433,22 +461,46 @@ The **build-and-replay step** builds the head's `yacoind` and compares it with t
    CFLAGS="-pipe -O2" CXXFLAGS="-pipe -O2"`; `make -j4`. With `docker` the container runs as the command's user and
    group (`--user`), with `podman` as the command's user through `--userns keep-id`;
 4. copies `src/yacoind` to `RUN/yacoind` and `config.log` to `RUN/build/config.log` when each is a regular file inside
-   `RUN/src`, and removes `RUN/src` (also when a step fails);
+   `RUN/src`, and removes `RUN/src` (also when a step fails, and before the replay);
 5. finds in the program, from the file itself, the 20 bytes of the GNU build ID (the section `.note.gnu.build-id`),
    the one version string `v<n>.<n>.<n>.<n>-<12 hex digits>`, whose digits must be the head's and not be followed by
    `-dirty`, and the one date string `YYYY-MM-DD HH:MM:SS +ZZZZ`; otherwise the program is no build of the head;
 6. compares it with each candidate's program in list order: two programs of the same size with these regions at the
    same offsets are equal when every byte other than the build ID, the 12 digits and the date's digits (not its
-   separators or sign) is equal. The first equal candidate gives `identical`, compared with its commit; with none
-   a full replay is needed, which this command does not run: `incomplete-other`. A candidate's file that
-   no longer has its SHA-256 refuses the run.
+   separators or sign) is equal. The first equal candidate gives `identical`, compared with its commit. A
+   candidate's file that no longer has its SHA-256 refuses the run;
+7. with no equal candidate, replays the program in one container of the same image, with the options of step 3 and
+   `--network none`, without a working directory, and with these mounts:
 
-The build-and-replay step returns only `identical` or `incomplete-other`: every failure of the build or the container
-runtime (the checkout, the image, any step, the container command, no image ID, no `yacoind`, a program that is no
-build of the head, an exception) is `incomplete-other` and sets no status; `different` and `incomplete-build` are left
-for replay results.
-`RUN/` keeps `report.json`, `yacoind` and `build/` (a log per step, `image-id` and `config.log`). The images stay in
-the runtime's store and are removed by hand.
+   | Host | Container |
+   |---|---|
+   | the reference folder's `blocks/` | `/blocks`, read-only |
+   | this directory (`contrib/replay` of the command, not of the head) | `/harness`, read-only |
+   | `RUN/yacoind` | `/yacoind`, read-only |
+   | `RUN/replay/` (made by the command) | `/replay` |
+
+   The container runs `python3 -I /harness/replay.py run /yacoind /blocks /replay/out` under `nice -n 19`: a full
+   replay on the main chain with the default ports, in the container's own network namespace. Its output goes to
+   `RUN/build/replay.log`. When the container command ends with an exit status other than 0 or 1, the command
+   removes the container (`rm -f`);
+8. reads the replay's report when the container command ended with 0 or 1, `RUN/replay/out` is the real directory
+   `RUN/replay/out` (not a symbolic link) and its `report.json`, `heights.tsv.gz` and `failures.tsv` are regular
+   files; then runs `replay.py compare --expected-failures <reference folder>/expected-failures` of this directory
+   on the host, once with `digest/` and once with `master/` as the first report and `RUN/replay/out` as the second;
+9. decides the result: `identical` when the replay ended with 0, its report is complete and both comparisons ended
+   with 0 and printed exactly `identical`; `different` when the replay ended with 0 and its report is complete, and a
+   comparison ended with 1 and printed only lines of a difference (`first difference at height`, `status:`, `tip:`,
+   `sections that differ:`); `incomplete-build` for the same comparisons of a replay whose report is incomplete or
+   that ended with 1; `incomplete-other` without a report, when the replay ended with another exit status, and when
+   a comparison ended or printed otherwise.
+
+Every failure of the build or the container runtime (the checkout, the image, any step, the container command, no
+image ID, no `yacoind`, a program that is no build of the head, an exception) is `incomplete-other` and sets no
+status. The replayed node runs in the same container as `replay.py` and can write `RUN/replay/`; the comparisons and
+the result are made on the host by this directory's code.
+`RUN/` keeps `report.json`, `yacoind`, `build/` (a log per step, `image-id` and `config.log`) and `replay/` (the
+replay's report files, its data directory and the node's logs). The images stay in the runtime's store and are
+removed by hand.
 
 Each GitHub API request is tried up to three times (waits of 5 and 15 seconds, a timeout of 30 seconds) on a 5xx answer, a
 timeout or a connection error; any other answer is not retried. No redirect is followed and no proxy is taken from
@@ -457,18 +509,22 @@ the environment. The token goes only into the requests' `Authorization` header.
 Exit status: 0 identical and `success` set; 1 another result; 2 refused; 3 the status not set, unknown, or a failure
 set on the head during the run; 4 an error (the report has the exception's class and frames, no status is set).
 Ctrl-C ends the command as Python does. SIGTERM and SIGHUP end it with exit status 143 and 129 after the same clean-up
-(the running container removed, the run's source tree and the pins removed, the report written with the outcome
-`interrupted`); a SIGTERM or SIGHUP during the clean-up is ignored, and the command ends with its outcome and exit
-status.
+(the running container removed, the run's source tree and the pins removed, `RUN/replay/` kept, the report written
+with the outcome `interrupted`); a SIGTERM or SIGHUP during the clean-up is ignored, and the command ends with its
+outcome and exit status.
 
 The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the start and at the end: the
 command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
 configuration without the token; the times; the step reached; the slot and the free space; the pull request, check
 runs and `replay` status read; the fetched `master` and head, the merge base and the product-tree files; the number
-of candidates in the list of replayed programs; the number of reference files; the build (runtime and command,
+of candidates in the list of replayed programs and the append (`programs.append`: `appended`, `already listed` or
+`not appended:` with the reason); the number of reference files and the `binary`, `commit`,
+`start_time` and `end_time` of `master/report.json` (null where it has none); the build (runtime and command,
 image tag, ID and the Dockerfile's SHA-256, the tool versions, each step's command, exit status, seconds and log,
 the program's path, size, SHA-256, version and date strings and region offsets, the comparisons with their verdicts
-and differing bytes, whether the source tree was removed); the build-and-replay result; the re-check; the status
+and differing bytes, whether the source tree was removed; the replay's report path, status, incomplete reasons,
+tip and the node's exit status or signal, and each comparison's command, exit status and output); the
+build-and-replay result; the re-check; the status
 set; whether the pins were removed; the outcome (a result, `refused`, `error` or `interrupted`), the reason and the
 exit status. Pins left by a killed run are
 deleted by hand (`git --git-dir STATE/git update-ref -d <ref>`). The `runs/` directories are removed by hand.
