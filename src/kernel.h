@@ -52,4 +52,7 @@ bool CheckStakeModifierCheckpoints(int nHeight, ::uint32_t nStakeModifierChecksu
 // Get time weight using supplied timestamps
 ::int64_t GetWeight(::int64_t nIntervalBeginning, ::int64_t nIntervalEnd);
 
+// Get the proof-of-stake kernel hash
+uint256 GetProofOfStakeHash(::uint64_t nStakeModifier, ::uint32_t nTimeBlockFrom, ::uint32_t nTxPrevOffset, ::uint32_t nTxPrevTime, ::uint32_t nPrevoutn, ::uint32_t nTimeTx, ::uint64_t nCoinDayWeight);
+
 #endif // PPCOIN_KERNEL_H

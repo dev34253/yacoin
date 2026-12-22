@@ -910,6 +910,7 @@ class RemoveTreeTest(TempDirTest):
         self.assertTrue(os.path.exists(self.path("outside", "kept")))
         self.assertEqual(os.stat(self.path("outside")).st_mode, mode)
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads and removes a directory without permissions")
     def test_access_stays_denied(self):
         self.write("tree/closed/file", b"x")
         os.chmod(self.path("tree", "closed"), 0)
