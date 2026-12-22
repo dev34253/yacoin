@@ -158,6 +158,15 @@ BOOST_AUTO_TEST_CASE(guess_verification_progress)
     const int64_t nAfter = time(nullptr);
     BOOST_CHECK_LE(progress, 300.0 / (300 + (nBefore - index.GetBlockTime()) * 0.5));
     BOOST_CHECK_GE(progress, 300.0 / (300 + (nAfter - index.GetBlockTime()) * 0.5));
+
+    // Equal counts: the estimate starts from the chain data's count and time.
+    index.nChainTx = 200;
+    index.nTime = time(nullptr) - 1000;
+    const int64_t nBeforeEqual = time(nullptr);
+    const double progressEqual = GuessVerificationProgress(ChainTxData{0, 200, 0.5}, &index);
+    const int64_t nAfterEqual = time(nullptr);
+    BOOST_CHECK_LE(progressEqual, 200.0 / (200 + nBeforeEqual * 0.5));
+    BOOST_CHECK_GE(progressEqual, 200.0 / (200 + nAfterEqual * 0.5));
 }
 
 BOOST_AUTO_TEST_CASE(initial_block_download_state)

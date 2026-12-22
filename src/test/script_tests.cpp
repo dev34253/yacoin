@@ -20,6 +20,7 @@
 #endif
 
 #include <fstream>
+#include <limits>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -1238,6 +1239,26 @@ BOOST_AUTO_TEST_CASE(script_HasValidOps)
     BOOST_CHECK(!script.HasValidOps());
     script = ScriptFromHex("88acc0"); // Script with undefined opcode
     BOOST_CHECK(!script.HasValidOps());
+}
+
+BOOST_AUTO_TEST_CASE(script_copy_and_move)
+{
+    CScript a = CScript() << OP_DUP << std::vector<unsigned char>(20, 0x01) << OP_EQUAL;
+    const std::vector<unsigned char> original(a.begin(), a.end());
+    CScript b(a);
+    BOOST_CHECK(b == a);
+    CScript d(std::move(a));
+    BOOST_CHECK(std::vector<unsigned char>(d.begin(), d.end()) == original);
+    BOOST_CHECK(std::vector<unsigned char>(a.begin(), a.end()) == original);
+}
+
+BOOST_AUTO_TEST_CASE(script_push_uint64_small_and_large)
+{
+    BOOST_CHECK(CScript() << uint64_t(0) == CScript() << OP_0);
+    BOOST_CHECK(CScript() << uint64_t(16) == CScript() << OP_16);
+    BOOST_CHECK(CScript() << uint64_t(17) == CScript() << std::vector<unsigned char>{0x11});
+    BOOST_CHECK(CScript() << std::numeric_limits<uint64_t>::max() == CScript() << OP_1NEGATE);
+    BOOST_CHECK(CScript() << (std::numeric_limits<uint64_t>::max() - 1) == CScript() << std::vector<unsigned char>{0x82});
 }
 
 BOOST_AUTO_TEST_SUITE_END()
