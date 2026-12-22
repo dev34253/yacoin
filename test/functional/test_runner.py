@@ -93,7 +93,6 @@ BASE_SCRIPTS = [
     'feature_defaultport.py',  # 10
     'wallet_encryption.py',  # 9
     'feature_signals.py',  # 9
-    'feature_pre101_blockindex.py',  # 8
     'feature_timelock.py',  # 8
     'feature_addressindex.py',  # 8
     'feature_reindex.py',  # 8
@@ -192,6 +191,7 @@ BASE_SCRIPTS = [
     'p2p_mempool.py',  # 2
     'mempool_resurrect.py',  # 2
     'mempool_spend_coinbase.py',  # 2
+    'feature_pre101_blockindex.py',  # 2
     'feature_op_cltv.py',  # 1
     'feature_op_csv.py',  # 1
     'mining_submitblock.py',  # 1
