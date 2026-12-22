@@ -22,7 +22,9 @@ other result sets nothing, also when the step raises. Each refusal
 (configuration, run slots, free space, the reference folder and its
 layout, the pull
 request, CI, an earlier replay failure, a moved head, redirects, server
-errors and fetch failures beyond the retries) sets nothing and, where it
+errors and fetch failures beyond the retries, and at the start an entry of
+the state folder, apart from the contents of runs/, that group or others
+can write or that another account owns) sets nothing and, where it
 comes before the build-and-replay step, does not call the stub. The
 report holds the derived inputs and the product-tree files, and the token
 is in no output and no file of the state folder. Started under umask 002,
@@ -398,6 +400,9 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.harness = os.path.realpath(os.path.join(src, "contrib", "replay"))
         self.tmp = os.path.join(self.options.tmpdir, "replay-pr")
         os.makedirs(self.tmp)
+        # What the cases put into a state folder is not writable by group or
+        # others, as what the command creates there.
+        os.umask(0o022)
         self.api = FakeServer()
         self.other = FakeServer()
         self.make_remote()
@@ -409,6 +414,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
             self.make_reference()
             self.test_results()
             self.test_umask()
+            self.test_state_folder()
             self.test_ci()
             self.test_pull_request()
             self.test_head_moved_and_earlier_failure()
@@ -869,6 +875,31 @@ class ToolReplayPrTest(BitcoinTestFramework):
             assert os.path.lexists(os.path.join(run_dir, rel)), rel
         assert_equal(self.writable_by_others(), None)
 
+    def test_state_folder(self):
+        cases = [("runs", 0o775, "writable by group or others"), ("git/refs", 0o775, "writable by group or others"),
+                 ("slots", 0o770, "writable by group or others"), ("slots", None, "owned by another account")]
+        for rel, mode, reason in cases:
+            name = "%s %s: refused at the start" % (rel, reason)
+            if mode is None and os.geteuid() != 0:
+                self.log.info("Skipped: %s (needs root to make a folder owned by another account)" % name)
+                continue
+            self.new_case(name)
+            self.run(0)
+            runs = os.path.join(self.case, "state", "runs")
+            before = sorted(os.listdir(runs))
+            path = os.path.join(self.case, "state", rel)
+            if mode is None:
+                os.chown(path, 65534, 65534)
+            else:
+                os.chmod(path, mode)
+            sent = len(self.api.requests)
+            r = self.run(2)
+            r.requests = r.requests[sent:]
+            self.refused(r, "state folder: %s is %s" % (rel, reason))
+            assert_equal(r.requests, [])
+            assert_equal(r.report, None)
+            assert_equal(sorted(os.listdir(runs)), before)
+
     def test_ci(self):
         for name, runs, reason in (
                 ("CI red", check_runs(check_run(conclusion="failure")), "failure"),
@@ -1117,8 +1148,15 @@ class ToolReplayPrTest(BitcoinTestFramework):
                 f.write(b"x")
 
         check("a candidate's program file with another SHA-256", grow, "does not have")
-        check("the list writable by group", lambda d: os.chmod(os.path.join(d, "list.jsonl"), 0o660),
-              "writable by group or others")
+
+        self.new_case("the list writable by group: refused at the start")
+        self.add_program(self.base, b"a replayed program")
+        os.chmod(os.path.join(self.programs_dir(), "list.jsonl"), 0o660)
+        r = self.run(2)
+        self.refused(r, "state folder: programs/%s/list.jsonl is writable by group or others"
+                     % self.config["reference_sums_sha256"])
+        assert_equal(r.requests, [])
+        assert_equal(r.report, None)
 
         self.new_case("a list entry that is not a candidate: its file is not read")
         self.add_program(self.base, b"another program", result="different")

@@ -406,6 +406,11 @@ def main(number, backend, config, *, sleep=time.sleep, timeout=github.TIMEOUT):
 
 
 def run_main(number, backend, config, sleep, timeout):
+    try:
+        prconfig.check_state_dir(config.state_dir)
+    except Refused as e:
+        log("refused: %s" % e)
+        return 2
     run = Run(number, backend, config, sleep, timeout)
     try:
         run.start()

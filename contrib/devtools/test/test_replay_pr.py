@@ -1,10 +1,12 @@
 """Tests of the modules of contrib/replay/replay-pr.py: the configuration,
-the SHA256SUMS check and the layout of the reference folder, the run slots
-(replaylib/prconfig.py), the GitHub client and the checks of its answers
-(replaylib/github.py), the status rule, the product-tree pathspec and
-the umask of the command and what it creates under umask 002
-(replaylib/pr.py), and the container commands, the replay's report and
-the outcome rule of the replay (replaylib/build.py).
+the SHA256SUMS check and the layout of the reference folder, the run slots,
+the check of the owner, file type and permissions of the state folder and
+its entries (replaylib/prconfig.py), the GitHub client and the checks of
+its answers (replaylib/github.py), the status rule, the product-tree
+pathspec, the umask of the command, what it creates under umask 002 and
+its refusal of a state folder that fails the check (replaylib/pr.py), and
+the container commands, the replay's report and the outcome rule of the
+replay (replaylib/build.py).
 
 The answers are synthetic: made-up commit ids, run ids and a test token.
 
@@ -1385,6 +1387,142 @@ class UmaskTest(MainTest):
             self.assertTrue(os.path.lexists(self.path("state", rel)), rel)
         self.assertIsNone(writable_by_others(self.state))
         self.assertEqual(oct(current_umask()), oct(0o002))
+
+
+class StateFolderTest(TempDirTest):
+    """The check of the state folder STATE on a tree as runs leave it:
+    directories 0700 and 0755, files 0600 and 0644, a git mirror."""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.state = self.path("state")
+        os.mkdir(self.state, 0o700)
+
+    def tree(self):
+        for rel, mode in (("slots", 0o700), ("runs", 0o755), ("runs/r1", 0o755), ("programs", 0o700),
+                          ("programs/" + "c3" * 32, 0o700)):
+            os.mkdir(os.path.join(self.state, rel), mode)
+        for rel, mode in (("slots/1.lock", 0o644), ("slots/git.lock", 0o600), ("runs/r1/report.json", 0o644),
+                          ("programs/%s/list.jsonl" % ("c3" * 32), 0o600)):
+            self.write(os.path.join("state", rel), "", mode)
+        git_dir = os.path.join(self.state, "git")
+        pr.git(git_dir, "init", "-q", "--bare", git_dir)
+
+    def refused(self, rel, why, state=None):
+        """The check of state (STATE by default) refuses the entry rel, or
+        the folder itself for ".", with why."""
+        state = state or self.state
+        with self.assertRaises(prconfig.Refused) as cm:
+            prconfig.check_state_dir(state)
+        what = "the state folder " + state if rel == "." else "state folder: " + rel
+        self.assertEqual(str(cm.exception), "%s %s" % (what, why))
+
+    def test_accepted(self):
+        prconfig.check_state_dir(self.state)
+        self.tree()
+        prconfig.check_state_dir(self.state)
+        # What lies below runs/ is not checked.
+        os.chmod(self.path("state", "runs", "r1", "report.json"), 0o666)
+        os.chmod(self.path("state", "runs", "r1"), 0o777)
+        prconfig.check_state_dir(self.state)
+
+    def test_writable_by_group_or_others(self):
+        self.tree()
+        for rel, mode in (("slots", 0o770), ("runs", 0o757), ("git", 0o775), ("git/refs", 0o775),
+                          ("programs", 0o770), ("slots/1.lock", 0o666), (".", 0o720)):
+            with self.subTest(rel=rel):
+                path = os.path.join(self.state, rel)
+                kept = os.stat(path).st_mode & 0o7777
+                os.chmod(path, mode)
+                self.refused(rel, "is writable by group or others")
+                os.chmod(path, kept)
+        prconfig.check_state_dir(self.state)
+
+    def test_not_a_regular_file_or_directory(self):
+        self.tree()
+        os.mkdir(self.path("elsewhere"), 0o700)
+        os.rename(self.path("state", "slots"), self.path("elsewhere", "slots"))
+        os.symlink(self.path("elsewhere", "slots"), self.path("state", "slots"))
+        self.refused("slots", "is not a regular file or directory")
+        os.unlink(self.path("state", "slots"))
+        os.mkfifo(self.path("state", "pipe"), 0o600)
+        self.refused("pipe", "is not a regular file or directory")
+        os.unlink(self.path("state", "pipe"))
+        os.symlink(self.state, self.path("link"))
+        self.refused(".", "is not a regular file or directory", state=self.path("link"))
+
+    def test_owned_by_another_account(self):
+        self.tree()
+        with unittest.mock.patch("os.geteuid", return_value=os.geteuid() + 1):
+            self.refused(".", "is owned by another account")
+        if os.geteuid() != 0:
+            self.skipTest("needs root to make a folder owned by another account")
+        os.chown(self.path("state", "programs"), 65534, 65534)
+        self.refused("programs", "is owned by another account")
+
+    def test_entry_gone_during_the_check(self):
+        self.tree()
+        os.chmod(self.path("state", "slots"), 0o770)
+        real_lstat, real_listdir = os.lstat, os.listdir
+
+        def lstat(path, *args, **kwargs):
+            if path == os.path.join(self.state, "slots"):
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", path)
+            return real_lstat(path, *args, **kwargs)
+
+        with unittest.mock.patch("os.lstat", lstat):
+            prconfig.check_state_dir(self.state)
+        os.chmod(self.path("state", "slots"), 0o700)
+        os.chmod(self.path("state", "git", "refs"), 0o775)
+
+        def listdir(path):
+            if path == os.path.join(self.state, "git"):
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", path)
+            return real_listdir(path)
+
+        with unittest.mock.patch("os.listdir", listdir):
+            prconfig.check_state_dir(self.state)
+
+    def test_folder_that_cannot_be_listed(self):
+        self.tree()
+        real_listdir = os.listdir
+
+        def listdir(path):
+            if path == os.path.join(self.state, "git", "refs"):
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+            return real_listdir(path)
+
+        with unittest.mock.patch("os.listdir", listdir):
+            self.refused("git/refs", "cannot be listed: Permission denied")
+
+    def test_entry_that_cannot_be_read(self):
+        self.tree()
+        real_lstat = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            if path == os.path.join(self.state, "git", "refs"):
+                raise PermissionError(errno.EACCES, "Permission denied", path)
+            return real_lstat(path, *args, **kwargs)
+
+        with unittest.mock.patch("os.lstat", lstat):
+            self.refused("git/refs", "cannot be read: Permission denied")
+
+
+class StateFolderAtStartTest(MainTest):
+    def test_refused_before_the_run(self):
+        os.mkdir(self.path("state", "runs"))
+        os.chmod(self.path("state", "runs"), 0o775)
+        backend = unittest.mock.Mock(side_effect=AssertionError("backend called"))
+        client = unittest.mock.Mock(side_effect=AssertionError("client made"))
+        os.umask(0o027)
+        with unittest.mock.patch("replaylib.github.Client", client):
+            code, err = self.main(backend)
+        self.assertEqual(code, 2)
+        self.assertEqual(err, "replay-pr: refused: state folder: runs is writable by group or others\n")
+        self.assertEqual(os.listdir(self.path("state", "runs")), [])
+        self.assertEqual((backend.mock_calls, client.mock_calls), ([], []))
+        self.assertEqual(oct(current_umask()), oct(0o027))
 
 
 class PathspecTest(unittest.TestCase):
