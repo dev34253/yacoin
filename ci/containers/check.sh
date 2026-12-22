@@ -429,7 +429,7 @@ LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci
               ci/containers/run.sh ci/containers/clangd.sh ci/containers/parity.sh ci/containers/check.sh
               ci/containers/image-tag.sh ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh
               ci/containers/macos-arm64-tests.sh
-              dev.sh contrib/devtools/run-unit-suites.sh
+              ci/containers/dist-check.sh dev.sh contrib/devtools/run-unit-suites.sh
               .github/actions/yacoin-build-image/registry-state.sh ci/depends-sources.sh
               contrib/devtools/coverage-capture.sh)
 # The commands of the lint step; actionlint runs shellcheck over the run:
