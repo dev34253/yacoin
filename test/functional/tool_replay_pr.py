@@ -25,7 +25,9 @@ request, CI, an earlier replay failure, a moved head, redirects, server
 errors and fetch failures beyond the retries) sets nothing and, where it
 comes before the build-and-replay step, does not call the stub. The
 report holds the derived inputs and the product-tree files, and the token
-is in no output and no file of the state folder.
+is in no output and no file of the state folder. Started under umask 002,
+a run with the stub and one with the build backend leave nothing in the
+state folder that group or others can write.
 
 With the build backend, the head's program equal to a listed program apart
 from the build-info regions sets success with that program's commit and
@@ -406,6 +408,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         try:
             self.make_reference()
             self.test_results()
+            self.test_umask()
             self.test_ci()
             self.test_pull_request()
             self.test_head_moved_and_earlier_failure()
@@ -531,7 +534,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         return path
 
     def run(self, expect, entry=False, env=None, first_line_only=False, term_at=None,
-            term_signal=signal.SIGTERM):
+            term_signal=signal.SIGTERM, umask=None):
         calls = os.path.join(self.case, "calls.json")
         with open(self.control_path, "w") as f:
             json.dump(self.control, f)
@@ -565,7 +568,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
             p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
         else:
             p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-                               env=run_env)
+                               env=run_env, preexec_fn=None if umask is None else lambda: os.umask(umask))
         self.log.debug("exit %d\n%s%s" % (p.returncode, p.stdout, p.stderr))
         reports = []
         runs = os.path.join(self.case, "state", "runs")
@@ -830,6 +833,41 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(r.report["outcome"], "identical")
         assert_equal(r.report["status"]["result"], "set")
         assert "Error" not in r.err, r.err
+
+    def writable_by_others(self):
+        """(path relative to the state folder, mode) of its first entry,
+        the folder included, that group or others can write, or None."""
+        state = os.path.join(self.case, "state")
+        for root, dirs, files in os.walk(state):
+            dirs.sort()
+            for path in [root] + [os.path.join(root, n) for n in sorted(dirs + files)]:
+                mode = os.lstat(path).st_mode
+                if mode & 0o022:
+                    return os.path.relpath(path, state), oct(mode & 0o7777)
+        return None
+
+    def test_umask(self):
+        self.new_case("started under umask 002: nothing in the state folder writable by group or others")
+        program_path = os.path.join(self.case, "planted-yacoind")
+        with open(program_path, "wb") as f:
+            f.write(program(self.head))
+        self.stub["program"] = program_path
+        r = self.run(0, umask=0o002)
+        self.status_posted(r, "success", "full replay of %s: identical" % self.head[:8])
+        assert_equal(r.report["programs"]["append"], "appended")
+        for rel in ("slots/1.lock", "slots/git.lock", "slots/programs.lock", "git/HEAD", "programs"):
+            assert os.path.lexists(os.path.join(self.case, "state", rel)), rel
+        assert_equal(self.writable_by_others(), None)
+
+        self.build_case("the build backend started under umask 002: nothing in the state folder writable by group or "
+                        "others")
+        self.add_program(self.base, program(self.base, date="2026-02-03 04:05:06 -0500", build_id=b"\x99" * 20))
+        r = self.run(0, umask=0o002)
+        assert_equal(r.report["outcome"], "identical")
+        run_dir = self.the_run_dir()
+        for rel in ("build/image-id", "build/make.log", "build/config.log", "yacoind"):
+            assert os.path.lexists(os.path.join(run_dir, rel)), rel
+        assert_equal(self.writable_by_others(), None)
 
     def test_ci(self):
         for name, runs, reason in (
