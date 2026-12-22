@@ -427,6 +427,8 @@ bool IsSpendableTimelockUTXO(const CKeyStore &keystore,
         }
         break;
     }
+    default:
+        break;
     }
 
     return false;
