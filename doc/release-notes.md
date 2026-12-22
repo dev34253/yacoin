@@ -131,6 +131,7 @@ Unreleased
 - `configure` no longer has the `--with-libs` option and ignores it when it is given (it warns about it only with
   `--enable-option-checking`); the option built no library, and with tests the build stopped.
 - The `configure` summary no longer has the `with zmq` line, and `--with-utils` names only `yacoin-cli`.
+- `--disable-lcov` and `--enable-lcov=no` configure without coverage; before, they turned it on.
 - New `configure` option `--enable-werror` (default no): treats compiler warnings in those C++ compiles as
   errors. `configure` stops if the compiler cannot use `-Werror`. The summary's `werror` line shows the setting.
 - `configure` no longer adds `-Wno-implicit-fallthrough` to the warning flags (the last release added it when
