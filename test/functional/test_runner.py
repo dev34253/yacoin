@@ -80,6 +80,8 @@ BASE_SCRIPTS = [
     'feature_framework.py',  # 23
     'wallet_basic.py',  # 22
     'rpc_rawtransaction.py',  # 21
+    'tool_replay_pr_replay.py',  # 20
+    'tool_replay_pr.py',  # 19
     'wallet_tokens.py',  # 18
     'feature_shutdown.py',  # 16
     'feature_activated_chain.py',  # 15
@@ -91,7 +93,6 @@ BASE_SCRIPTS = [
     'feature_defaultport.py',  # 10
     'wallet_encryption.py',  # 9
     'feature_signals.py',  # 9
-    'feature_pre101_blockindex.py',  # 8
     'feature_timelock.py',  # 8
     'feature_addressindex.py',  # 8
     'feature_reindex.py',  # 8
@@ -190,6 +191,7 @@ BASE_SCRIPTS = [
     'p2p_mempool.py',  # 2
     'mempool_resurrect.py',  # 2
     'mempool_spend_coinbase.py',  # 2
+    'feature_pre101_blockindex.py',  # 2
     'feature_op_cltv.py',  # 1
     'feature_op_csv.py',  # 1
     'mining_submitblock.py',  # 1
@@ -226,6 +228,7 @@ NON_SCRIPTS = [
     # These are python files that live in the functional tests directory, but are not test scripts.
     "combine_logs.py",
     "create_cache.py",
+    "replay_pr_driver.py",
     "test_runner.py",
 ]
 

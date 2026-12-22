@@ -10,7 +10,8 @@ The fake node is a Python script. Its behaviour comes from FAKE_MODE:
   noreindex  writes "Done loading" without "Reindexing finished", waits for
              SIGTERM, exits 0
   error      exits 1 at once
-  signal     ends itself with SIGKILL after the reindex line
+  signal     ends itself with SIGKILL (or signal FAKE_SIGNAL) after the
+             reindex line
   slow       writes the reindex line only; on SIGTERM it writes
              <datadir>/sigterm, takes 0.5 s, writes <datadir>/exited and
              exits 0
@@ -38,6 +39,23 @@ link count, inode), then
   import-stop      as import, but exits 1 on its own after "Done loading"
   import-reject    as import, with the two pairs and the wait of reject
                    after the "Importing blocks file" lines
+
+Modes that leave entries in the data directory, after recording as below
+(FAKE_TARGET: a directory outside the data directory):
+
+  plant-log-link      a synthetic data directory, debug.log a symbolic
+                      link to FAKE_TARGET/debug.log; exits 0
+  plant-log-fifo      the same with debug.log a FIFO
+  plant-log-fifo-writer  the same, keeps the FIFO open for writing,
+                      writes the reindex and start-up lines into it and
+                      exits 0 after 2 s
+  plant-regtest-link  (with -regtest) its regtest directory replaced by a
+                      symbolic link to FAKE_TARGET; exits 0
+  after-lock-fifo     as normal; after SIGTERM, .lock a FIFO
+  after-chainstate-link  as normal; after SIGTERM, chainstate moved into
+                      FAKE_TARGET and a symbolic link to it in its place
+  after-unlistable    as normal; after SIGTERM, chainstate/CURRENT a FIFO
+                      and chainstate mode 0111
 
 Without SIGTERM it exits with status 3 after 20 s. It records its
 arguments in <datadir>/args.json, its process id in
@@ -111,6 +129,25 @@ def reject(wait):
     while time.time() < end:
         time.sleep(0.05)
 reject_wait = float(os.environ.get("FAKE_REJECT_WAIT", "20"))
+target = os.environ.get("FAKE_TARGET")
+if mode == "plant-regtest-link":
+    import shutil
+    shutil.rmtree(datadir)
+    os.symlink(target, datadir)
+    sys.exit(0)
+if mode.startswith("plant-"):
+    os.rename(os.path.join(datadir, "blocks"), os.path.join(datadir, "blocks.copied"))
+    tu.make_datadir(datadir, heights=3, blk=True)
+    log_path = os.path.join(datadir, "debug.log")
+    if mode == "plant-log-link":
+        os.symlink(os.path.join(target, "debug.log"), log_path)
+    else:
+        os.mkfifo(log_path)
+    if mode == "plant-log-fifo-writer":
+        fd = os.open(log_path, os.O_RDWR)
+        os.write(fd, b"2026-11-08 10:00:00 Reindexing finished\n2026-11-08 10:00:00 Done loading\n")
+        time.sleep(2)
+    sys.exit(0)
 if mode == "error":
     sys.exit(1)
 log("replayvalidation: mode report")
@@ -119,7 +156,7 @@ log("replayvalidation: failure height=2 block=%%s check=script tx=%%s input=0 er
 log("replayvalidation: failure height=1 block=%%s check=script tx=- input=- error=test-error"
     %% tu.fake_hash(1, 5)[::-1].hex())
 if mode == "signal":
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), int(os.environ.get("FAKE_SIGNAL", int(signal.SIGKILL))))
 if mode.startswith("import"):
     loads = [a.split("=", 1)[1] for a in sys.argv if a.startswith("-loadblock=")]
     for i, path in enumerate(loads):
@@ -178,7 +215,55 @@ if mode == "stop":
     sys.exit(1)
 while not stop and time.time() < deadline:
     time.sleep(0.05)
+if stop and mode == "after-lock-fifo":
+    os.mkfifo(os.path.join(datadir, ".lock"))
+if stop and mode == "after-chainstate-link":
+    os.rename(os.path.join(datadir, "chainstate"), os.path.join(target, "chainstate"))
+    os.symlink(os.path.join(target, "chainstate"), os.path.join(datadir, "chainstate"))
+if stop and mode == "after-unlistable":
+    os.remove(os.path.join(datadir, "chainstate", "CURRENT"))
+    os.mkfifo(os.path.join(datadir, "chainstate", "CURRENT"))
+    os.chmod(os.path.join(datadir, "chainstate"), 0o111)
 sys.exit(0 if stop else 3)
+"""
+
+# A container command for run --node-container: FAKE_CONTAINER [DATADIR
+# BINARY] COMMAND... runs COMMAND with /datadir mapped to DATADIR and
+# /yacoind to BINARY (also in -option= values), passes SIGTERM on and exits
+# with its exit status (128 + N for signal N). FAKE_CONTAINER_END 125, 126
+# or 127: exits with it without running COMMAND; 137: ends the node with
+# SIGKILL once it has started and exits 137; kill: the same, then ends
+# itself with SIGKILL.
+FAKE_CONTAINER = r"""#!%(python)s -I
+import os, signal, subprocess, sys, time
+datadir, binary, command = sys.argv[1], sys.argv[2], sys.argv[3:]
+end = os.environ.get("FAKE_CONTAINER_END", "")
+if end in ("125", "126", "127"):
+    sys.exit(int(end))
+
+
+def host(arg):
+    name, eq, value = arg.partition("=") if arg.startswith("-") else ("", "", arg)
+    for path, mapped in (("/yacoind", binary), ("/datadir", datadir)):
+        if value == path or value.startswith(path + "/"):
+            value = mapped + value[len(path):]
+    return name + eq + value
+
+
+node = subprocess.Popen([host(a) for a in command])
+signal.signal(signal.SIGTERM, lambda *a: node.send_signal(signal.SIGTERM))
+if end in ("137", "kill"):
+    chain_dir = os.path.join(datadir, "regtest") if "-regtest" in command else datadir
+    deadline = time.time() + 20
+    while not os.path.exists(os.path.join(chain_dir, "pid")) and time.time() < deadline:
+        time.sleep(0.05)
+    node.kill()
+    node.wait()
+    if end == "kill":
+        os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(137)
+code = node.wait()
+sys.exit(code if code >= 0 else 128 - code)
 """
 
 
@@ -199,7 +284,9 @@ def heights_text(out):
         return f.read()
 
 
-class RunTest(unittest.TestCase):
+class FakeNodeCase(unittest.TestCase):
+    """A fake node, a source directory and free ports."""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="replay-run-test.")
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -225,13 +312,13 @@ class RunTest(unittest.TestCase):
             s.close()
         return ports
 
-    def run_cli(self, mode, *args, out="out", extra=(), env=None):
+    def run_cli(self, mode, *args, out="out", extra=(), env=None, timeout=60):
         cmd = [sys.executable, "-I", tu.REPLAY_SCRIPT, "run", "--port", str(self.ports[0]),
                "--rpcport", str(self.ports[1])] + list(args) + [self.bin, self.source, os.path.join(self.tmp, out)]
         if extra:
             cmd += ["--"] + list(extra)
         p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-                           env=dict(os.environ, FAKE_MODE=mode, **(env or {})), timeout=60)
+                           env=dict(os.environ, FAKE_MODE=mode, **(env or {})), timeout=timeout)
         return p.returncode, p.stdout, p.stderr
 
     def report(self, out="out"):
@@ -242,6 +329,11 @@ class RunTest(unittest.TestCase):
         with open(os.path.join(self.tmp, out, "datadir", chain_dir, "args.json")) as f:
             return json.load(f)
 
+    def assert_no_stop_signal_blocked(self):
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()) & set(runner.STOP_SIGNALS), set())
+
+
+class RunTest(FakeNodeCase):
     def test_complete_run(self):
         code, stdout, _ = self.run_cli("normal", "--dbcache", "300", extra=["-par=2"])
         self.assertEqual(code, 0, stdout)
@@ -456,9 +548,6 @@ class RunTest(unittest.TestCase):
         self.assertEqual(harness.returncode, 0, stderr)
         self.assertEqual(self.report()["status"], "complete")
         self.assertEqual(self.report()["exit_status"], 0)
-
-    def assert_no_stop_signal_blocked(self):
-        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()) & set(runner.STOP_SIGNALS), set())
 
     def restore_default_handlers(self):
         signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -951,9 +1040,20 @@ class RunTest(unittest.TestCase):
                     mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(script.main(["run"] + args + [self.bin, self.source, "out"]), 0)
             self.assertIs(run.call_args[1]["kill_at_first_invalid_block"], value)
+        for args, value in (([], None), (["--node-container", '["c", "-x"]'], ["c", "-x"])):
+            with mock.patch.object(script.runner, "run", return_value=rep) as run, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                self.assertEqual(script.main(["run"] + args + [self.bin, self.source, "out"]), 0)
+            self.assertEqual(run.call_args[1]["node_container"], value)
+        with mock.patch.object(script.runner, "run", side_effect=runner.NodeContainerFailed("ended")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(script.main(["run", self.bin, self.source, "out"]), 3)
+        self.assertEqual((stdout.getvalue(), stderr.getvalue()), ("", "replay: ended\n"))
         p = subprocess.run([sys.executable, "-I", tu.REPLAY_SCRIPT, "run", "--help"], stdout=subprocess.PIPE,
                            universal_newlines=True)
         self.assertIn("--kill-at-first-invalid-block", p.stdout)
+        self.assertIn("--node-container", p.stdout)
 
     def test_sigint_ends_the_run_command(self):
         # SIGINT handled by the default handler (KeyboardInterrupt), for
@@ -1072,6 +1172,230 @@ class RunTest(unittest.TestCase):
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(p.returncode, 2)
         self.assertIn("only taken by run", p.stderr)
+
+
+class HostReadTest(FakeNodeCase):
+    """Entries the node leaves in its data directory: the run reads
+    debug.log only as a regular file through no symbolic link, and the data
+    directory after the node only when it holds directories and regular
+    files."""
+
+    def setUp(self):
+        FakeNodeCase.setUp(self)
+        self.target = os.path.join(self.tmp, "target")
+        os.makedirs(self.target)
+
+    def plant(self, mode, *args):
+        code, stdout, stderr = self.run_cli(mode, *args, env={"FAKE_TARGET": self.target}, timeout=30)
+        self.assertEqual(code, 1, stdout + stderr)
+        rep = self.report()
+        self.assertEqual(rep["status"], "incomplete")
+        self.assertIsNone(rep["digest"])
+        return rep
+
+    def test_debug_log_through_a_symbolic_link_is_not_read(self):
+        with open(os.path.join(self.target, "debug.log"), "w") as f:
+            f.write("2026-11-08 10:00:00 Reindexing finished\n2026-11-08 10:00:00 Done loading\n")
+        rep = self.plant("plant-log-link")
+        self.assertEqual((rep["reindex_finished"], rep["done_loading"]), (False, False))
+        self.assertEqual(rep["digest_error"], "the data directory holds debug.log, which is neither a directory "
+                                              "nor a regular file")
+
+    def test_debug_log_fifo_without_a_writer(self):
+        rep = self.plant("plant-log-fifo")
+        self.assertEqual((rep["reindex_finished"], rep["done_loading"]), (False, False))
+        self.assertIn("debug.log", rep["digest_error"])
+
+    def test_debug_log_fifo_with_a_writer_is_not_read(self):
+        rep = self.plant("plant-log-fifo-writer")
+        self.assertEqual((rep["reindex_finished"], rep["done_loading"]), (False, False))
+        self.assertIn("debug.log", rep["digest_error"])
+
+    def test_chain_directory_through_a_symbolic_link_is_not_read(self):
+        tu.make_datadir(self.target, heights=3, blk=True)
+        with open(os.path.join(self.target, "debug.log"), "w") as f:
+            f.write("2026-11-08 10:00:00 Reindexing finished\n2026-11-08 10:00:00 Done loading\n")
+        rep = self.plant("plant-regtest-link", "--regtest")
+        self.assertEqual((rep["reindex_finished"], rep["done_loading"]), (False, False))
+        self.assertEqual(rep["digest_error"], "the data directory holds regtest, which is neither a directory "
+                                              "nor a regular file")
+        self.assertIsNone(rep["block_file_check"])
+
+    def test_fifo_after_the_node(self):
+        rep = self.plant("after-lock-fifo")
+        self.assertTrue(rep["reindex_finished"] and rep["done_loading"])
+        self.assertEqual(rep["digest_error"], "the data directory holds .lock, which is neither a directory "
+                                              "nor a regular file")
+        self.assertIn("no digest", rep["incomplete_reasons"])
+
+    def test_symbolic_link_after_the_node(self):
+        rep = self.plant("after-chainstate-link")
+        self.assertEqual(rep["digest_error"], "the data directory holds chainstate, which is neither a directory "
+                                              "nor a regular file")
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists a directory without read permission")
+    def test_directory_that_cannot_be_listed(self):
+        self.addCleanup(os.chmod, os.path.join(self.tmp, "out", "datadir", "chainstate"), stat.S_IRWXU)
+        rep = self.plant("after-unlistable")
+        self.assertEqual(rep["digest_error"], "cannot read the data directory: Permission denied")
+
+    def test_only_the_errors_a_node_can_cause_are_refusals(self):
+        d = os.path.join(self.tmp, "d")
+        os.makedirs(os.path.join(d, "a"))
+        with open(os.path.join(d, "debug.log"), "w") as f:
+            f.write("2026-11-08 10:00:00 Reindexing finished\n")
+        error = lambda e: OSError(e, os.strerror(e))  # noqa: E731
+        with mock.patch.object(runner.os, "lstat", side_effect=error(errno.EACCES)):
+            self.assertEqual(runner.unreadable(d), "cannot read the data directory: Permission denied")
+        with mock.patch.object(runner.os, "lstat", side_effect=error(errno.EIO)):
+            with self.assertRaises(OSError) as raised:
+                runner.unreadable(d)
+        self.assertEqual(raised.exception.errno, errno.EIO)
+        for e in (errno.ELOOP, errno.ENOTDIR, errno.EACCES):
+            follower = logscan.LogFollower(os.path.join(d, "debug.log"), d)
+            with mock.patch.object(logscan.os, "open", side_effect=error(e)):
+                follower.poll()
+            follower.finish()
+            self.assertFalse(follower.scanner.reindex_finished, errno.errorcode[e])
+        follower = logscan.LogFollower(os.path.join(d, "debug.log"), d)
+        with mock.patch.object(logscan.os, "open", side_effect=error(errno.EIO)):
+            with self.assertRaises(OSError) as raised:
+                follower.poll()
+        self.assertEqual(raised.exception.errno, errno.EIO)
+
+    def test_other_errors_end_the_run_without_a_report(self):
+        error = OSError(errno.EIO, os.strerror(errno.EIO))
+        for name, target, attribute in (("follow", logscan, "open_below"), ("after", runner, "special_entry")):
+            with self.subTest(name=name):
+                out = os.path.join(self.tmp, name)
+                with mock.patch.dict(os.environ, {"FAKE_MODE": "normal"}), \
+                        mock.patch.object(target, attribute, side_effect=error):
+                    with self.assertRaises(OSError) as raised:
+                        runner.run(self.bin, self.source, out, *self.ports, log=lambda msg: None)
+                self.assertEqual(raised.exception.errno, errno.EIO)
+                self.assertFalse(os.path.exists(os.path.join(out, "report.json")))
+                self.assert_no_stop_signal_blocked()
+
+    def test_regular_entries_are_read(self):
+        os.makedirs(os.path.join(self.tmp, "d", "a", "b"))
+        open(os.path.join(self.tmp, "d", "a", "b", "f"), "w").close()
+        self.assertIsNone(runner.special_entry(os.path.join(self.tmp, "d")))
+        os.symlink("f", os.path.join(self.tmp, "d", "a", "b", "l"))
+        self.assertEqual(runner.special_entry(os.path.join(self.tmp, "d")), os.path.join("a", "b", "l"))
+
+
+class NodeContainerTest(FakeNodeCase):
+    """run --node-container with a fake container command."""
+
+    def setUp(self):
+        FakeNodeCase.setUp(self)
+        self.container = os.path.join(self.tmp, "container")
+        with open(self.container, "w") as f:
+            f.write(FAKE_CONTAINER % {"python": sys.executable})
+        os.chmod(self.container, stat.S_IRWXU)
+
+    def prefix(self, out="out"):
+        return [sys.executable, "-I", self.container, os.path.join(self.tmp, out, "datadir"), self.bin]
+
+    def run_container(self, mode, *args, end="", out="out", extra=()):
+        return self.run_cli(mode, "--node-container", json.dumps(self.prefix(out)), *args, out=out, extra=extra,
+                            env={"FAKE_CONTAINER_END": end})
+
+    def test_complete_run(self):
+        for options, chain_dir in (([], ""), (["--regtest"], "regtest")):
+            with self.subTest(options=options):
+                out = "out" + chain_dir
+                code, stdout, stderr = self.run_container("normal", *options, out=out, extra=["-par=2"])
+                self.assertEqual(code, 0, stdout + stderr)
+                rep = self.report(out)
+                datadir = os.path.join(self.tmp, out, "datadir")
+                self.assertEqual(rep["command"], self.prefix(out) + [
+                    "/yacoind", "-datadir=/datadir", "-conf=/datadir/yacoin.conf", "-daemon=0"]
+                    + (["-regtest"] if options else []) + [
+                    "-reindex", "-replayvalidation=report", "-connect=0", "-listen=0", "-dnsseed=0", "-discover=0",
+                    "-upnp=0", "-listenonion=0", "-server=0", "-disablewallet", "-printtoconsole=0",
+                    "-port=%d" % self.ports[0], "-rpcport=%d" % self.ports[1], "-par=2"])
+                self.assertEqual(self.node_args(out, chain_dir)[:3], [
+                    self.bin, "-datadir=" + datadir, "-conf=" + os.path.join(datadir, "yacoin.conf")])
+                self.assertEqual(rep["binary"], {"path": self.bin, "sha256": runner.file_sha256(self.bin)})
+                self.assertEqual((rep["status"], rep["exit_status"], rep["exit_signal"]), ("complete", 0, None))
+                self.assertEqual(rep["tip"]["height"], 3)
+                for key in ("cpu_seconds", "user_seconds", "system_seconds", "peak_rss_kib"):
+                    self.assertIsNone(rep[key], key)
+                self.assertGreaterEqual(rep["wall_seconds"], 0)
+                self.assertEqual(sorted(rep), sorted(RUN_REPORT_KEYS + (["regtest"] if options else [])))
+
+    def test_ports_of_the_host_are_not_checked(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.ports[0]))
+            s.listen(1)
+            code, stdout, stderr = self.run_container("normal")
+        self.assertEqual(code, 0, stdout + stderr)
+
+    def test_node_exit_status(self):
+        code, _, _ = self.run_container("error")
+        self.assertEqual(code, 1)
+        rep = self.report()
+        self.assertEqual((rep["exit_status"], rep["incomplete_reasons"][0]), (1, "node exit status 1"))
+        # A node ended by signal N: the container command's exit status 128 + N.
+        code, _, _ = self.run_cli("signal", "--node-container", json.dumps(self.prefix("abort")), out="abort",
+                                  env={"FAKE_SIGNAL": str(int(signal.SIGABRT))})
+        self.assertEqual(code, 1)
+        rep = self.report("abort")
+        self.assertEqual((rep["exit_status"], rep["exit_signal"]), (128 + signal.SIGABRT, None))
+        self.assertIn("node exit status %d" % (128 + signal.SIGABRT), rep["incomplete_reasons"])
+        # SIGKILL gives 137: no report.
+        code, _, _ = self.run_container("signal", out="kill")
+        self.assertEqual(code, 3)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "kill", "report.json")))
+
+    def test_container_command_that_failed(self):
+        for end, ended in (("125", "exit status 125"), ("126", "exit status 126"), ("127", "exit status 127"),
+                           ("137", "exit status 137"), ("kill", "signal SIGKILL")):
+            with self.subTest(end=end):
+                out = "out-" + end
+                code, stdout, stderr = self.run_container("normal", end=end, out=out)
+                self.assertEqual(code, 3, stdout + stderr)
+                self.assertIn("replay: the node's container command ended with %s\n" % ended, stderr)
+                self.assertEqual(stdout, "")
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, out, "report.json")))
+
+    def test_nothing_is_read_after_a_container_command_that_failed(self):
+        for end in ("125", "127", "137", "kill"):
+            with self.subTest(end=end):
+                out = os.path.join(self.tmp, "out-" + end)
+                with mock.patch.dict(os.environ, {"FAKE_MODE": "normal", "FAKE_CONTAINER_END": end}), \
+                        mock.patch.object(runner, "special_entry", wraps=runner.special_entry) as special, \
+                        mock.patch.object(runner.digest_mod, "compute", wraps=runner.digest_mod.compute) as compute, \
+                        mock.patch.object(logscan.LogFollower, "finish", autospec=True,
+                                          side_effect=logscan.LogFollower.finish) as finish:
+                    with self.assertRaises(runner.NodeContainerFailed):
+                        runner.run(self.bin, self.source, out, *self.ports, log=lambda msg: None,
+                                   node_container=self.prefix("out-" + end))
+                self.assertEqual((special.call_count, compute.call_count, finish.call_count), (0, 0, 0))
+                self.assertFalse(os.path.exists(os.path.join(out, "report.json")))
+                self.assert_no_stop_signal_blocked()
+        with mock.patch.dict(os.environ, {"FAKE_MODE": "normal", "FAKE_CONTAINER_END": ""}), \
+                mock.patch.object(runner, "special_entry", wraps=runner.special_entry) as special:
+            rep = runner.run(self.bin, self.source, os.path.join(self.tmp, "out"), *self.ports, log=lambda msg: None,
+                             node_container=self.prefix())
+        self.assertEqual((rep["status"], special.call_count), ("complete", 1))
+
+    def test_refusals(self):
+        for args in (["--kill-at-first-invalid-block"], ["--up-to-height", "2", "--chain", self.tmp],
+                     ["--snapshot", self.tmp, "--chain", self.tmp]):
+            with self.subTest(args=args):
+                code, _, err = self.run_container("normal", *args)
+                self.assertEqual(code, 2)
+                self.assertIn("--node-container is not taken with --snapshot, --up-to-height or "
+                              "--kill-at-first-invalid-block", err)
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "out")))
+        for value in ("x", "[]", "{}", '"c"', "[1]", '["c", ""]'):
+            with self.subTest(value=value):
+                code, _, err = self.run_cli("normal", "--node-container", value)
+                self.assertEqual(code, 2)
+                self.assertIn("--node-container must be a JSON list of non-empty strings", err)
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "out")))
 
 
 class UpToHeightTest(unittest.TestCase):
