@@ -172,28 +172,50 @@ public:
             unsigned char nfactor;
             if( !fTestNet )
             {     // nChainStartTime = 1367991200 is start
-    		    if      ( nTime < (nChainStartTime + nSpanOf4 ) ) nfactor = 4;
-                else if ( nTime < (nChainStartTime + nSpanOf5 ) ) nfactor = 5;
-                else if ( nTime < (nChainStartTime + nSpanOf6 ) ) nfactor = 6;
-                else if ( nTime < (nChainStartTime + nSpanOf7 ) ) nfactor = 7;
-                else if ( nTime < (nChainStartTime + nSpanOf8 ) ) nfactor = 8;
-                else if ( nTime < (nChainStartTime + nSpanOf9 ) ) nfactor = 9;
-                else if ( nTime < (nChainStartTime + nSpanOf10) ) nfactor = 10;
-                else if ( nTime < (nChainStartTime + nSpanOf11) ) nfactor = 11;
-                else if ( nTime < (nChainStartTime + nSpanOf12) ) nfactor = 12;
-                else if ( nTime < (nChainStartTime + nSpanOf13) ) nfactor = 13;
-                else if ( nTime < (nChainStartTime + nSpanOf14) ) nfactor = 14;
-                else if ( nTime < (nChainStartTime + nSpanOf15) ) nfactor = 15;
-                else if ( nTime < (nChainStartTime + nSpanOf16) ) nfactor = 16;
-                else if ( nTime < (nChainStartTime + nSpanOf17) ) nfactor = 17;
-                else if ( nTime < (nChainStartTime + nSpanOf18) ) nfactor = 18;
-                else if ( nTime < (nChainStartTime + nSpanOf19) ) nfactor = 19;
-                else if ( nTime < (nChainStartTime + nSpanOf20) ) nfactor = 20;
-                else if ( nTime < (nChainStartTime + nSpanOf21) ) nfactor = 21;
-                else if ( nTime < (nChainStartTime + nSpanOf22) ) nfactor = 22;
-                else if ( nTime < (nChainStartTime + nSpanOf23) ) nfactor = 23;
-                else if ( nTime < (nChainStartTime + nSpanOf24) ) nfactor = 24;
-                else if ( nTime < (nChainStartTime + nSpanOf25) ) nfactor = 25;
+                if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf4))
+                    nfactor = 4;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf5))
+                    nfactor = 5;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf6))
+                    nfactor = 6;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf7))
+                    nfactor = 7;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf8))
+                    nfactor = 8;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf9))
+                    nfactor = 9;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf10))
+                    nfactor = 10;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf11))
+                    nfactor = 11;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf12))
+                    nfactor = 12;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf13))
+                    nfactor = 13;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf14))
+                    nfactor = 14;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf15))
+                    nfactor = 15;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf16))
+                    nfactor = 16;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf17))
+                    nfactor = 17;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf18))
+                    nfactor = 18;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf19))
+                    nfactor = 19;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf20))
+                    nfactor = 20;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf21))
+                    nfactor = 21;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf22))
+                    nfactor = 22;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf23))
+                    nfactor = 23;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf24))
+                    nfactor = 24;
+                else if (static_cast<::uint64_t>(nTime) < (nChainStartTime + nSpanOf25))
+                    nfactor = 25;
                 else
                     nfactor = MAXIMUM_N_FACTOR;
             }
@@ -220,7 +242,7 @@ public:
 
     bool IsHeaderDifferent() const
     {
-      if ((nVersion == previousBlockHeader.version) &&
+        if ((static_cast<unsigned int>(nVersion) == previousBlockHeader.version) &&
           (hashPrevBlock == previousBlockHeader.prev_block) &&
           (hashMerkleRoot == previousBlockHeader.merkle_root) &&
           (nTime == previousBlockHeader.timestamp) &&

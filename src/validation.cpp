@@ -627,7 +627,7 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         // itself can contain sigops MAX_STANDARD_TX_SIGOPS is less than
         // MAX_BLOCK_SIGOPS; we still consider this an invalid rather than
         // merely non-standard transaction.
-        if (nSigOpsCost > GetMaxSize(MAX_BLOCK_SIGOPS)/5) // corresponding to MAX_STANDARD_TX_SIGOPS_COST in bitcoin
+        if (static_cast<uint64_t>(nSigOpsCost) > GetMaxSize(MAX_BLOCK_SIGOPS) / 5) // corresponding to MAX_STANDARD_TX_SIGOPS_COST in bitcoin
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-txns-too-many-sigops", false,
                 strprintf("%d", nSigOpsCost));
 
@@ -922,8 +922,7 @@ bool IsInitialBlockDownload()
     ::int64_t blockReward;
     // NEW LOGIC SINCE HARDFORK
     // Get reward of a specific block height
-    if (nHeight != 0 && nHeight >= nMainnetNewLogicBlockNumber)
-    {
+    if (nHeight != 0 && nHeight >= static_cast<unsigned int>(nMainnetNewLogicBlockNumber)) {
         // Default: nEpochInterval = 21000 blocks, recalculated with each epoch
         // PoW reward is 2%
         ::int32_t startEpochBlockHeight = (nHeight / nEpochInterval) * nEpochInterval;
@@ -1937,7 +1936,7 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
         // * p2sh (when P2SH enabled in flags and excludes coinbase)
         // * witness (when witness enabled in flags and excludes coinbase)
         nSigOpsCost += GetTransactionSigOpCost(tx, view, flags);
-        if (nSigOpsCost > GetMaxSize(MAX_BLOCK_SIGOPS, pindex->nHeight))
+        if (static_cast<uint64_t>(nSigOpsCost) > GetMaxSize(MAX_BLOCK_SIGOPS, pindex->nHeight))
             return state.DoS(100, error("ConnectBlock(): too many sigops"), REJECT_INVALID, "bad-blk-sigops");
 
         if (!tx.IsCoinBase())
@@ -4767,7 +4766,7 @@ double GuessVerificationProgress(const ChainTxData& data, CBlockIndex *pindex) {
 
     double fTxTotal;
 
-    if (pindex->nChainTx <= data.nTxCount) {
+    if (pindex->nChainTx <= static_cast<uint64_t>(data.nTxCount)) {
         fTxTotal = data.nTxCount + (nNow - data.nTime) * data.dTxRate;
     } else {
         fTxTotal = pindex->nChainTx + (nNow - pindex->GetBlockTime()) * data.dTxRate;

@@ -23,7 +23,7 @@
     unsigned int blockHeight = nHeight ? nHeight : chainActive.Genesis() ? chainActive.Tip()->nHeight + 1 : 0;
 
     // New logic since hardfork
-    if (blockHeight >= nMainnetNewLogicBlockNumber) {
+    if (blockHeight >= static_cast<unsigned int>(nMainnetNewLogicBlockNumber)) {
         nMaxSize = (GetProofOfWorkReward(0, 0, blockHeight) * 1000 / MIN_TX_FEE);
     } else {
         nMaxSize = MAX_GENESIS_BLOCK_SIZE;

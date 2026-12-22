@@ -414,8 +414,7 @@ protected:
 
     CScript& push_uint64(::uint64_t n)
     {
-        if (n == -1 || (n >= 1 && n <= 16))
-        {
+        if (n == static_cast<::uint64_t>(-1) || (n >= 1 && n <= 16)) {
             push_back((::uint8_t)n + (OP_1 - 1));
         }
         else

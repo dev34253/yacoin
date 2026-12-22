@@ -164,9 +164,8 @@ static unsigned int GetNextTargetRequired044(const CBlockIndex* pindexLast, bool
             // Go back by what we want to be 14 days worth of blocks
             const CBlockIndex* pindexFirst = pindexLast;
 
-            if (pindexLast->nHeight > nDifficultyInterval + 1)
-            {
-                for (int i = 0; pindexFirst && i < nDifficultyInterval; ++i)
+            if (static_cast<::uint32_t>(pindexLast->nHeight) > nDifficultyInterval + 1) {
+                for (int i = 0; pindexFirst && static_cast<::uint32_t>(i) < nDifficultyInterval; ++i)
                     pindexFirst = pindexFirst->pprev;
             }
             else // get block #0
