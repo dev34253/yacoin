@@ -80,6 +80,8 @@ BASE_SCRIPTS = [
     'feature_framework.py',  # 23
     'wallet_basic.py',  # 22
     'rpc_rawtransaction.py',  # 21
+    'tool_replay_pr_replay.py',  # 20
+    'tool_replay_pr.py',  # 19
     'wallet_tokens.py',  # 18
     'feature_shutdown.py',  # 16
     'feature_activated_chain.py',  # 15
@@ -226,6 +228,7 @@ NON_SCRIPTS = [
     # These are python files that live in the functional tests directory, but are not test scripts.
     "combine_logs.py",
     "create_cache.py",
+    "replay_pr_driver.py",
     "test_runner.py",
 ]
 

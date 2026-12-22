@@ -125,7 +125,6 @@ BITCOIN_CORE_H = \
   pow.h \
   protocol.h \
   random.h \
-  random_nonce.h \
   reverse_iterator.h \
   reverselock.h \
   rpc/blockchain.h \
@@ -180,16 +179,7 @@ obj/build.h: FORCE
 	  "$(abs_top_srcdir)"
 libyacoin_util_a-clientversion.$(OBJEXT): obj/build.h
 
-SCRYPTDEFS=-DBOOST_SPIRIT_THREADSAFE -DUSE_ASM 
-SCRYPTHARDENING=-fno-stack-protector -fstack-protector-all -Wstack-protector -D_FORTIFY_SOURCE=2 -fPIC
-xCXXFLAGS=-O2 -msse2 -pthread -Wall -Wextra -Wformat -Wformat-security -Wno-unused-parameter $(SCRYPTDEFS) $(SCRYPTHARDENING) -std=c++0x
-
-SCRYPTDEFS+=-DSCRYPT_KECCAK512 -DSCRYPT_CHACHA -DSCRYPT_CHOOSE_COMPILETIME
 DEFS+=-DSCRYPT_KECCAK512 -DSCRYPT_CHACHA -DSCRYPT_CHOOSE_COMPILETIME
-
-xCXXFLAGS_SCRYPT_JANE=-O3 -msse2 -pthread -Wall -Wextra -Wformat -Wformat-security -Wno-unused-parameter -DUSE_ASM $(DEBUGFLAGS) $(SCRYPTDEFS) $(SCRYPTHARDENING) 
-yacoind-scrypt-jane.o: scrypt-jane/scrypt-jane.c
-	gcc -c $(xCXXFLAGS_SCRYPT_JANE) -MMD -o $@ $<
 
 # server: shared between yacoind and yacoin-qt
 libyacoin_server_a_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(EVENT_CFLAGS) $(EVENT_PTHREADS_CFLAGS) -fPIC
@@ -217,7 +207,6 @@ libyacoin_server_a_SOURCES = \
   policy/fees.cpp \
   policy/policy.cpp \
   pow.cpp \
-  random_nonce.cpp \
   rpc/blockchain.cpp \
   rpc/client.cpp \
   rpc/mining.cpp \
