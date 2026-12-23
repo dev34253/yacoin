@@ -387,7 +387,7 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 |---|---|
 | `reference_dir` | absolute path of the reference folder (below), without `:` or `,` |
 | `reference_sums_sha256` | the SHA-256 of `SHA256SUMS`, 64 lowercase hex digits |
-| `state_dir` | absolute path of the command's state folder, not writable by group or others, without `:` or `,` |
+| `state_dir` | absolute path of the command's state folder, a directory (not a symbolic link) owned by the command's account and not writable by group or others, without `:` or `,` |
 | `free_space_floor_gb` | integer from 1 to 1000000: the free space the state folder's file system needs at the start and during the replay, in GB of 10^9 bytes; it must also cover what both run slots, their build steps included, can write in the 5 seconds between two readings |
 | `token_file` | absolute path of a file without permissions for group or others, holding a GitHub token of 1 to 255 visible ASCII characters and an optional final newline |
 | `container_runtime` | `docker` (a rootful Docker daemon) or `podman` (rootless Podman) |
@@ -396,7 +396,12 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 | `git_remote` | optional: an `https://` URL without user, query or fragment, or an absolute path (default `https://github.com/dev34253/yacoin.git`) |
 
 A configuration file or directory writable by group or others, a key missing or unknown, or a value not as above
-refuses the run before anything is sent. Otherwise the command writes its report from the start and then:
+refuses the run before anything is sent. The command adds group and other write to its umask, so the files and
+folders that it and the programs it starts on the host create are not writable by group or others. It then checks the
+state folder and everything in it except the contents of `runs/`: each must be a directory or regular file of the
+command's account, not writable by group or others; otherwise, or when one of them cannot be read or listed, it refuses
+the run before anything is sent and before the report is written. Otherwise the command writes its report from the
+start and then:
 
 1. takes one of two run slots, `STATE/slots/1.lock` and `2.lock` (`flock`, held until the command ends), and refuses
    when both are held; refuses when the free space of the state folder is below the floor;
