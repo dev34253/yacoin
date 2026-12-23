@@ -1,57 +1,210 @@
-Icon: src/qt/res/icons/clock*.png, src/qt/res/icons/tx*.png,
-      src/qt/res/src/*.svg
-Designer: Wladimir van der Laan
+YACoin is released under the MIT license (COPYING), which also covers the files
+whose MIT header points to it, whoever holds their copyright. This file lists
+the code in this source tree whose header gives another license or credits
+others' public-domain work, and the code that has its own LICENSE or COPYING
+file, then entries for icons and images, each with its designer. Each entry
+gives its files, license and where the license text is. Icons and images
+without an entry are not attributed in this file.
+
+Paths are relative to the top of the source tree. In Files:, ? matches one
+character and * any number of characters, neither of them a /; ** matches any
+number of directories, and a path ending in / stands for every file below it.
+
+Files: src/leveldb/
+Copyright: The LevelDB Authors
+License: BSD-3-Clause
+License text: src/leveldb/LICENSE
+Comment: LevelDB.
+
+Files: src/secp256k1/* src/secp256k1/build-aux/m4/bitcoin_secp.m4
+       src/secp256k1/contrib/ src/secp256k1/include/ src/secp256k1/obj/
+       src/secp256k1/sage/ src/secp256k1/src/* src/secp256k1/src/asm/
+       src/secp256k1/src/modules/ src/secp256k1/src/java/org_bitcoin_*
+       src/secp256k1/src/java/org/bitcoin/NativeSecp256k1Test.java
+Copyright: Pieter Wuille; the other holders are named in the header of each
+           file
 License: MIT
+License text: src/secp256k1/COPYING
+Comment: libsecp256k1, less the files of the next two entries.
 
-Icon: src/qt/res/icons/address-book.png, src/qt/res/icons/export.png,
-      src/qt/res/icons/history.png, src/qt/res/icons/key.png,
-      src/qt/res/icons/lock_*.png, src/qt/res/icons/overview.png,
-      src/qt/res/icons/receive.png, src/qt/res/icons/send.png,
-      src/qt/res/icons/synced.png, src/qt/res/icons/filesave.png
-Icon Pack: NUVOLA ICON THEME for KDE 3.x
-Designer: David Vignoni (david@icon-king.com)
-          ICON KING - www.icon-king.com
-License: LGPL
-Site: http://www.icon-king.com/projects/nuvola/
+Files: src/secp256k1/src/java/org/bitcoin/NativeSecp256k1.java
+       src/secp256k1/src/java/org/bitcoin/NativeSecp256k1Util.java
+       src/secp256k1/src/java/org/bitcoin/Secp256k1Context.java
+Copyright: Google Inc.; the libsecp256k1 contributors
+License: Apache-2.0
+License text: https://www.apache.org/licenses/LICENSE-2.0
+Comment: The Java bindings of libsecp256k1.
 
-Icon: src/qt/res/icons/connect*.png
-Icon Pack: Human-O2
-Designer: schollidesign
-License: GNU/GPL
-Site: http://findicons.com/icon/93743/blocks_gnome_netstatus_0
+Files: src/secp256k1/build-aux/m4/ax_jni_include_dir.m4
+       src/secp256k1/build-aux/m4/ax_prog_cc_for_build.m4
+Copyright: Don Anderson; Paolo Bonzini
+License: FSF All Permissive License
+License text: the header of each file
+Comment: Autoconf macros of the libsecp256k1 build.
 
-Icon: src/qt/res/icons/transaction*.png
-Designer: md2k7
-Site: https://forum.bitcoin.org/index.php?topic=15276.0
-License: You are free to do with these icons as you wish, including selling,
- copying, modifying etc.
+Files: src/univalue/
+Copyright: BitPay Inc.; the other holders are named in the header of each
+           file
+License: MIT
+License text: src/univalue/COPYING
+Comment: UniValue.
 
-Icon: src/qt/res/icons/configure.png, src/qt/res/icons/quit.png,
-      src/qt/res/icons/editcopy.png, src/qt/res/icons/editpaste.png,
-      src/qt/res/icons/add.png, src/qt/res/icons/edit.png,
-      src/qt/res/icons/remove.png (edited)
-Designer: http://www.everaldo.com
-Icon Pack: Crystal SVG
-License: LGPL
+Files: src/crypto/ctaes/
+Copyright: Pieter Wuille
+License: MIT
+License text: src/crypto/ctaes/COPYING
+Comment: ctaes.
 
-Icon: src/qt/res/icons/bitcoin.png, src/qt/res/icons/toolbar.png
-Designer: Bitboy (optimized for 16x16 by Wladimir van der Laan)
-License: Public Domain
-Site: http://forum.bitcoin.org/?topic=1756.0
+Files: src/scrypt-jane/
+Copyright: Andrew M
+License: Public Domain or MIT License, whichever is easier
+License text: https://github.com/floodyberry/scrypt-jane
+Comment: scrypt-jane. The header of its main source file states the license.
 
-Icon: share/qt/img/reload.xcf (modified)
-Icon Pack: Kids
-Designer: Everaldo (Everaldo Coelho)
-License: GNU/GPL 
-Site: http://findicons.com/icon/17102/reload?id=17102
+Files: src/scrypt.cpp src/scrypt-generic.cpp
+Copyright: 2009 Colin Percival, 2011 ArtForz, 2011 pooler, 2013 Balthazar
+License: BSD-2-Clause
+License text: the header of each file
 
-Image: src/qt/res/images/splash2.jpg (Wallet image)
-Designer: Crobbo (forum)
-Site: https://bitcointalk.org/index.php?topic=32273.0
+Files: src/scrypt-x86.S src/scrypt-x86_64.S
+Copyright: 2011-2012 pooler@litecoinpool.org
+License: BSD-2-Clause
+License text: the header of each file
+
+Files: src/tinyformat.h
+Copyright: 2011 Chris Foster
+License: BSL-1.0 (Boost Software License 1.0)
+License text: src/tinyformat.h
+Comment: tinyformat. The license text is in the header of the file.
+
+Files: src/crypto/chacha20.cpp
+Copyright: The Bitcoin Core developers; The Yacoin Core developers
+License: MIT
+License text: COPYING
+Comment: Based on the public-domain implementation "merged" by D. J. Bernstein.
+
+Files: test/functional/test_framework/authproxy.py
+Copyright: 2011 Jeff Garzik; 2007 Jan-Klaas Kollhof
+License: LGPL-2.1-or-later
+License text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+Files: test/functional/test_framework/messages.py
+       test/functional/test_framework/mininode.py
+Copyright: 2012 Jeff Garzik; The Bitcoin Core developers
+License: MIT
+License text: COPYING
+Comment: Based on ArtForz's public-domain half-a-node.
+
+Files: contrib/macdeploy/macdeployqtplus
+Copyright: 2011 Patrick "p2k" Schneider
+License: GPL-3.0-or-later
+License text: contrib/macdeploy/LICENSE
+
+Files: build-aux/m4/ax_check_*.m4 build-aux/m4/ax_pthread.m4
+Copyright: Guido U. Draheim; Maarten Bosmans; Steven G. Johnson;
+           Daniel Richard G.
+License: GPL-3.0-or-later with the Autoconf Macro exception
+License text: https://www.gnu.org/licenses/gpl-3.0.html
+Comment: The exception is stated in the header of each file.
+
+Files: build-aux/m4/ax_boost_*.m4 build-aux/m4/ax_cxx_compile_stdcxx.m4
+       build-aux/m4/ax_gcc_func_attribute.m4 build-aux/m4/l_atomic.m4
+Copyright: the authors named in the header of each file
+License: FSF All Permissive License
+License text: the header of each file
+
+Files: pkg.m4
+Copyright: 2004 Scott James Remnant
+License: GPL-2.0-or-later with the Autoconf exception
+License text: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+Comment: The exception is stated in the header of the file.
+
+Files: depends/config.guess depends/config.sub
+Copyright: 1992-2017 Free Software Foundation, Inc.
+License: GPL-3.0-or-later with the Autoconf exception
+License text: https://www.gnu.org/licenses/gpl-3.0.html
+Comment: The exception is stated in the header of each file.
+
+Files: contrib/debian/manpages/yacoind.1 contrib/debian/manpages/yacoin.conf.5
+Copyright: Micah Anderson
+License: GPL-3.0-or-later
+License text: https://www.gnu.org/licenses/gpl-3.0.html
+
+Files: src/qt/res/icons/add.png src/qt/res/icons/address-book.png
+       src/qt/res/icons/chevron.png src/qt/res/icons/configure.png
+       src/qt/res/icons/debugwindow.png src/qt/res/icons/edit.png
+       src/qt/res/icons/editcopy.png src/qt/res/icons/editpaste.png
+       src/qt/res/icons/export.png src/qt/res/icons/eye.png
+       src/qt/res/icons/filesave.png src/qt/res/icons/history.png
+       src/qt/res/icons/info.png src/qt/res/icons/key.png
+       src/qt/res/icons/lock_*.png src/qt/res/icons/open.png
+       src/qt/res/icons/overview.png src/qt/res/icons/quit.png
+       src/qt/res/icons/receive.png src/qt/res/icons/remove.png
+       src/qt/res/icons/send.png src/qt/res/icons/synced.png
+       src/qt/res/icons/transaction*.png src/qt/res/icons/tx_output.png
+       src/qt/res/icons/warning.png
+Copyright: Stephen Hutchings (and more), http://typicons.com
+License: MIT
+License text: https://opensource.org/license/mit
+Comment: Typicons. Site: https://github.com/stephenhutchings/typicons.font
+
+Files: src/qt/res/icons/connect?.png src/qt/res/src/connect-*.svg
+       src/qt/res/icons/network_disabled.png
+       src/qt/res/src/network_disabled.svg
+Copyright: Marco Falke; Luke Dashjr
+License: MIT
+License text: https://opensource.org/license/mit
+Comment: Inspired by Stephen Hutchings' Typicons.
+
+Files: src/qt/res/icons/tx_mined.png src/qt/res/src/mine.svg
+       src/qt/res/icons/fontbigger.png src/qt/res/icons/fontsmaller.png
+       src/qt/res/icons/hd_disabled.png src/qt/res/src/hd_disabled.svg
+       src/qt/res/icons/hd_enabled.png src/qt/res/src/hd_enabled.svg
+Copyright: Jonas Schnelli
+License: MIT
+License text: https://opensource.org/license/mit
+
+Files: src/qt/res/icons/clock*.png src/qt/res/icons/eye_*.png
+       src/qt/res/icons/verify.png src/qt/res/icons/tx_in*.png
+       src/qt/res/src/clock_?.svg src/qt/res/src/tx_*.svg
+       src/qt/res/src/verify.svg
+Copyright: Stephan Hutching; Jonas Schnelli
+License: MIT
+License text: https://opensource.org/license/mit
+Comment: Modifications of Stephen Hutchings' Typicons.
+
+Files: src/qt/res/src/bitcoin.svg
+Copyright: Jonas Schnelli
+License: MIT
+License text: https://opensource.org/license/mit
+Comment: Designer and license as the comment at the top of the file states
+         them.
+
+Files: src/qt/res/src/clock?.svg src/qt/res/src/clock_green.svg
+       src/qt/res/src/inout.svg src/qt/res/src/questionmark.svg
+Copyright: Wladimir van der Laan
+License: MIT
+License text: https://opensource.org/license/mit
+
+Files: src/qt/res/icons/connect0_16.png src/qt/res/icons/connect1_16.png
+       src/qt/res/icons/connect2_16.png src/qt/res/icons/connect3_16.png
+       src/qt/res/icons/connect4_16.png
+Copyright: schollidesign
+License: GNU/GPL (the source names no version)
+License text: https://www.gnu.org/licenses/licenses.html
+Comment: Icon pack Human-O2; two of the icons modified.
+         Site: http://findicons.com/icon/93743/blocks_gnome_netstatus_0
+
+Files: share/qt/img/reload.xcf
+Copyright: Everaldo (Everaldo Coelho)
+License: GNU/GPL (the source names no version)
+License text: https://www.gnu.org/licenses/licenses.html
+Comment: Icon pack Kids, modified.
+         Site: http://findicons.com/icon/17102/reload?id=17102
+
+Files: src/qt/res/icons/about.png src/qt/res/icons/yacoin*
+       src/qt/res/images/splash.png share/vector-logos/YACoin.svg
+Copyright: Mjbmonetarymetals (forum)
 License: Public domain
-
-Image: All YACoin logos and images.
-Designer: Mjbmonetarymetals (forum)
-Site: https://bitcointalk.org/index.php?topic=281595.0
-License: Public domain
-
+License text: https://bitcointalk.org/index.php?topic=281595.0
+Comment: All YACoin logos and images.
