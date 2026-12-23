@@ -150,4 +150,11 @@ public:
     bool BuildBlockHashIndex();
 };
 
+/**
+ * Whether the data directory datadir has blk0001.dat, no blocks/ directory and a
+ * txleveldb/ database whose first blockindex record ends right after blockHash
+ * (the format of versions before 1.0.1). Opens no database that does not exist.
+ */
+bool HasPre101BlockIndex(const fs::path& datadir);
+
 #endif // BITCOIN_DB_H

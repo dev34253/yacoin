@@ -1146,6 +1146,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
     // Upgrading to v1.5.0; hard-link the old blknnnn.dat files into /blocks/
     fs::path blocksDir = GetDataDir() / "blocks";
     if (!fs::exists(blocksDir)) {
+        if (HasPre101BlockIndex(GetDataDir())) {
+            return InitError(_("This data directory has a block index in the format of versions before 1.0.1, which this version cannot upgrade. A resync is required: start the node with a new, empty data directory."));
+        }
         fs::create_directories(blocksDir);
         bool linked = false;
         for (unsigned int i = 1; i < 10000; i++) {

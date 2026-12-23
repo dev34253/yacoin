@@ -79,6 +79,10 @@ Unreleased
   the missing `config.log`), when the build or one of its sub-configures (`src/secp256k1`, `src/univalue`) answered as
   for a cross build, a big-endian host or, where it checks for one, a native compiler that does not work, or has no
   answer to the cross-compiling or byte-order check.
+- A node started on a data directory that has `blk0001.dat` but no `blocks/` directory yet and whose block index
+  (`txleveldb/`) has the format of versions before 1.0.1 stops at startup with an error that asks for a resync with a
+  new data directory. It creates no `blocks/` directory and links no block files. Data directories whose block index has
+  the format of versions 1.0.1 to 1.4.0 are upgraded as before; other data directories start as before.
 
 ### Build changes
 

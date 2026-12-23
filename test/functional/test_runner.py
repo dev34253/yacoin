@@ -191,6 +191,7 @@ BASE_SCRIPTS = [
     'p2p_mempool.py',  # 2
     'mempool_resurrect.py',  # 2
     'mempool_spend_coinbase.py',  # 2
+    'feature_pre101_blockindex.py',  # 2
     'feature_op_cltv.py',  # 1
     'feature_op_csv.py',  # 1
     'mining_submitblock.py',  # 1
