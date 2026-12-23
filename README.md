@@ -114,6 +114,6 @@ Without a suitable host compiler, `./dev.sh container unit-tests` and `./dev.sh 
 
 ## License
 
-YACoin is released under the MIT license, see [`COPYING`](COPYING). Third-party code in `src/` keeps its own license, for example
-[`src/leveldb/LICENSE`](src/leveldb/LICENSE) and [`src/secp256k1/COPYING`](src/secp256k1/COPYING). Attributions for the icons and images
-are in [`doc/assets-attribution.txt`](doc/assets-attribution.txt).
+YACoin is released under the MIT license, see [`COPYING`](COPYING). Code in this source tree whose header gives another license, or
+that has its own LICENSE or COPYING file, keeps that license; [`doc/assets-attribution.txt`](doc/assets-attribution.txt) lists it with
+its files, license and license text, and has entries for icons and images with their designers.

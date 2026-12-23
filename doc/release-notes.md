@@ -83,6 +83,9 @@ Unreleased
   (`txleveldb/`) has the format of versions before 1.0.1 stops at startup with an error that asks for a resync with a
   new data directory. It creates no `blocks/` directory and links no block files. Data directories whose block index has
   the format of versions 1.0.1 to 1.4.0 are upgraded as before; other data directories start as before.
+- `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
+  file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
+  their designers, with their files, license and where the license text is.
 
 ### Build changes
 

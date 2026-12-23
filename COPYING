@@ -20,3 +20,18 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+Parts of this source tree come from other projects or authors and keep their
+own licenses: LevelDB (BSD-3-Clause); the scrypt code in scrypt.cpp,
+scrypt-generic.cpp, scrypt-x86.S and scrypt-x86_64.S (BSD-2-Clause);
+scrypt-jane (public domain or MIT); tinyformat (Boost Software License 1.0);
+the Java bindings of libsecp256k1 (Apache-2.0); the macOS deployment script
+macdeployqtplus (GPL-3.0-or-later); the test framework's authproxy.py
+(LGPL-2.1-or-later); the Autoconf macros of the build and of libsecp256k1,
+pkg.m4, config.guess and config.sub (GPL with the Autoconf exception, or the
+FSF's all-permissive terms); and the Debian manual pages (GPL-3.0-or-later).
+libsecp256k1, UniValue and ctaes are under the MIT license with their own
+copyright notices. The ChaCha20 code and the test framework's messages.py and
+mininode.py are based on others' public-domain work. Some icons and an image
+source are under the GPL. doc/assets-attribution.txt lists each of them with
+its files, license and where the license text is.
