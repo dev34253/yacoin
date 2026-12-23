@@ -1258,11 +1258,11 @@ BOOST_AUTO_TEST_CASE(script_copy_and_move)
 
 BOOST_AUTO_TEST_CASE(script_push_uint64_small_and_large)
 {
-    BOOST_CHECK(CScript() << uint64_t(0) == CScript() << OP_0);
-    BOOST_CHECK(CScript() << uint64_t(16) == CScript() << OP_16);
-    BOOST_CHECK(CScript() << uint64_t(17) == CScript() << std::vector<unsigned char>{0x11});
-    BOOST_CHECK(CScript() << std::numeric_limits<uint64_t>::max() == CScript() << OP_1NEGATE);
-    BOOST_CHECK(CScript() << (std::numeric_limits<uint64_t>::max() - 1) == CScript() << std::vector<unsigned char>{0x82});
+    BOOST_CHECK((CScript() << uint64_t(0)) == (CScript() << OP_0));
+    BOOST_CHECK((CScript() << uint64_t(16)) == (CScript() << OP_16));
+    BOOST_CHECK((CScript() << uint64_t(17)) == (CScript() << std::vector<unsigned char>{0x11}));
+    BOOST_CHECK((CScript() << std::numeric_limits<uint64_t>::max()) == (CScript() << OP_1NEGATE));
+    BOOST_CHECK((CScript() << (std::numeric_limits<uint64_t>::max() - 1)) == (CScript() << std::vector<unsigned char>{0x82}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
