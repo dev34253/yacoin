@@ -395,7 +395,22 @@ class Run:
 
 def main(number, backend, config, *, sleep=time.sleep, timeout=github.TIMEOUT):
     """Runs the pull request number with backend as the build-and-replay
-    step; returns the exit status."""
+    step, with group and other write added to the umask; returns the exit
+    status. The caller's umask is restored at the end."""
+    old = os.umask(0o077)
+    os.umask(old | 0o022)
+    try:
+        return run_main(number, backend, config, sleep, timeout)
+    finally:
+        os.umask(old)
+
+
+def run_main(number, backend, config, sleep, timeout):
+    try:
+        prconfig.check_state_dir(config.state_dir)
+    except Refused as e:
+        log("refused: %s" % e)
+        return 2
     run = Run(number, backend, config, sleep, timeout)
     try:
         run.start()
