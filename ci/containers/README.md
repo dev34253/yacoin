@@ -14,6 +14,7 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, of `all-jobs-passed.sh` and of `macos-arm64-tests.sh` |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
 | `macos-arm64-tests.sh` | Runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`) of the arm64 macOS programs on an arm64 Mac |
+| `dist-check.sh` | Checks configure's lcov and Berkeley DB option forms, then makes the source tarball with `make dist`, checks its contents and builds and tests it, on the tree a test mode of a Linux image left (the `warnings` job runs it) |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
 | `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), the format of the C and C++ lines a change adds or modifies (see [Format](#format)), image tags, digest pins, depends' prefix stamp, depends' OpenSSL for x86_64 Linux without `<termio.h>` and `dev.sh`'s shared cache (all three without Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone; it refuses `ubuntu.22.04.cross-arm64`, which CI does not publish |
@@ -305,7 +306,7 @@ to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `
 
 ## Lint
 
-`check.sh --steps lint` checks the shell scripts that build and test the tree, the workflows and the sources:
+`check.sh --steps lint` checks the shell scripts that build and test the tree, the workflows, the sources and the attribution list:
 
 - the scripts of this directory, `dev.sh`, `contrib/devtools/run-unit-suites.sh`, `contrib/devtools/coverage-capture.sh`,
   `ci/depends-sources.sh` and the image action's `registry-state.sh` (`LINT_SCRIPTS` in `check.sh`): `bash -n`, shellcheck 0.11.0
@@ -320,6 +321,13 @@ to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `
 - the Boost includes (active `#include` lines naming `boost/`, in `<>` or `""`) of the C and C++ files under `src/` outside those
   directories: at most the value in `contrib/devtools/lint-counts.json`. The step prints the count and the value; when the count is
   lower, it says the value can be lowered, and a change that removes Boost includes lowers it to the count;
+- `doc/assets-attribution.txt` (`lint-tree.py`): from its first field on, each line that is not blank is one of the fields
+  `Files:`, `Copyright:`, `License:`, `License text:` and `Comment:` or an indented line continuing one, so a misspelled field
+  such as `files:`, an `Icon:` line or a continuation line without indent fails; each path or glob of its `Files:` fields, and
+  each `License text:` value that is a single word without `://`, matches at least one tracked file (git glob rules: `?` and
+  `*` do not match `/`, `**` matches any depth, a path ending in `/` matches the files below it); every tracked file whose name
+  starts with `LICENSE` or `COPYING` (in any case), other than the top-level `COPYING`, is matched by one of them; a missing
+  list fails. A FAIL line names the line and its number, the path or glob with its line, or the license file;
 - the Python files under `test/functional/` and `contrib/` (`.py`, and scripts without an extension whose `#!` line names
   `python`): ruff 0.17.5, from its release archive, checked against the SHA-256 in `check.sh` before use, like shellcheck and
   actionlint, with the rule set of `contrib/devtools/lint-ruff.toml`; syntax errors always fail.
@@ -518,12 +526,21 @@ The `warnings` job runs the mode of the same name of the Ubuntu 22.04 image. Eve
 `src/Makefile.am` adds to `AM_CXXFLAGS` whether or not `CXXFLAGS` is set (depends' `config.site` sets it): the C++ compiles of the node's
 sources get them, LevelDB's get the other flags of `AM_CXXFLAGS`; the UniValue and libsecp256k1 sub-builds keep their own flags;
 C files and the macOS Objective-C++ files get
-none of these flags. The `warnings` job configures with `-O1 -g` only. The job log shows the counter's tables and the
+none of these flags. The warnings mode configures with `-O1 -g` only. The job log shows the counter's tables and the
 locations of every class above its value or without one, and the tables go to the job summary. A class with more unique locations than its
 value in `contrib/devtools/warning-counts.json`, or with no value there, fails the job; a class with fewer gets a note, and the pull request
 that lowers a count lowers its value in the same change. A value rises only in a pull request of its own for a toolchain change (a compiler
 or library version, or the warning flags) that adds locations without a code change, with the old and the new count of each class in its
 description. `test-image-tag.sh` checks that the job runs its mode with ccache on and its caches (below), and that the workflow has 22 jobs.
+
+After the mode, the `warnings` job runs `ci/containers/dist-check.sh` in the same image, on the depends prefix and the generated build
+system the mode left in the tree (`docker run ... --entrypoint /src/ci/containers/dist-check.sh`; locally the same after
+`./dev.sh container warnings`). It configures, in parallel, with `--disable-lcov` and `--enable-lcov=no` (no coverage), with
+`--enable-lcov` (coverage), and, with a `db_cxx.h` of Berkeley DB 5.3 first on the include path, without an option and with
+`--without-incompatible-bdb` (configure stops) and with `--with-incompatible-bdb` (a warning). It then runs `make dist` out of tree and
+checks the tarball (`src/clientversion.cpp` from `git archive`, every `doc/*.md`, `README.md`, the project's and the vendored code's licence files), unpacks it
+where git finds no repository, configures it with the depends prefix, builds `yacoind`, `yacoin-cli` and `test_bitcoin` and runs every
+unit test suite. Its files go to `/src/build/docker-<image>/dist`; the job uploads its logs only when it fails.
 
 The jobs also keep the depends packages, depends sources and ccache in the GitHub Actions cache: a ccache entry per job kind and image, and
 a depends entry per depends kind and image (the low-difficulty job shares the 22.04 release job's); the kinds are `release`,
@@ -547,7 +564,7 @@ the sanitizer jobs (`unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functi
 `functional-tests-depends-…` entry (the same image, packages and prefix) and never save one; they build with ccache off, since their
 `-O0` or sanitizer objects never match the cached ones; `static-analysis` restores that entry too, saves none and builds with ccache off. `unit-tests` restores the newest ccache entry of its own kind on every run,
 saves it only on a push to `master` when the key is missing, restores the `functional-tests` depends entry and saves none;
-`warnings` (Ubuntu 22.04 image) keeps a depends and a ccache entry of its own as the other saving jobs do, and uploads no artifact.
+`warnings` (Ubuntu 22.04 image) keeps a depends and a ccache entry of its own as the other saving jobs do, and uploads only `dist-check.sh`'s logs, when it fails.
 `test-image-tag.sh` checks these keys, paths and conditions, that only the build and compiler jobs' restores set `lookup-only`,
 that each compiler job runs its mode in one `docker run` with ccache on and uploads only when it fails, and that
 `prune-caches` runs only on a push to `master`, runs no docker, needs every job that saves a cache and is the one job with

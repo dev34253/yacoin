@@ -1,5 +1,6 @@
-"""The configuration of replay-pr.py and its checks of the machine: the run
-slots and the reference folder against its SHA256SUMS and its layout."""
+"""The configuration of replay-pr.py and its checks of the machine: the state
+folder, the run slots and the reference folder against its SHA256SUMS and
+its layout."""
 
 import collections
 import fcntl
@@ -210,6 +211,38 @@ def stored_origin(reference_dir):
     """What master's stored report names about its origin."""
     rep = stored_report(reference_dir, "master/report.json", "run")
     return {k: rep.get(k) for k in ("binary", "commit", "start_time", "end_time")}
+
+
+def check_state_dir(state_dir):
+    """Raises Refused unless the state folder and every entry below it,
+    apart from what lies below runs/, is a directory or regular file of
+    this account that group and others cannot write. Entries gone during
+    the check are left out."""
+    uid, pending = os.geteuid(), ["."]
+    while pending:
+        rel = pending.pop()
+        path = os.path.join(state_dir, rel) if rel != "." else state_dir
+        what = "the state folder %s" % state_dir if rel == "." else "state folder: " + rel
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            raise Refused("%s cannot be read: %s" % (what, e.strerror))
+        if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            raise Refused("%s is not a regular file or directory" % what)
+        if st.st_uid != uid:
+            raise Refused("%s is owned by another account" % what)
+        if st.st_mode & 0o022:
+            raise Refused("%s is writable by group or others" % what)
+        if stat.S_ISDIR(st.st_mode) and rel != "runs":
+            try:
+                names = os.listdir(path)
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                raise Refused("%s cannot be listed: %s" % (what, e.strerror))
+            pending += [os.path.normpath(os.path.join(rel, n)) for n in sorted(names, reverse=True)]
 
 
 def take_slot(state_dir):
