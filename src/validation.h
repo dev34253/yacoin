@@ -416,9 +416,6 @@ bool TestBlockValidity(CValidationState& state, const CChainParams& chainparams,
 /** Returns the script flags which should be checked for a given block (cs_main held) */
 unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& chainparams);
 
-/** When there are blocks in the active chain with missing data, rewind the chainstate and remove them from the block index */
-//bool RewindBlockIndex(const CChainParams& params);
-
 /** RAII wrapper for VerifyDB: Verify consistency of the block and coin databases */
 class CVerifyDB {
 public:
