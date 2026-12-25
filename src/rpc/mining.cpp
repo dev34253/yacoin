@@ -626,7 +626,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
     if (request.params.size() > 0 && !request.params[0].isNull())
     {
         const UniValue& oparam = request.params[0].get_obj();
-        const UniValue& modeval = find_value(oparam, "mode");
+        const UniValue modeval = find_value(oparam, "mode");
         if (modeval.isStr())
             strMode = modeval.get_str();
         else if (modeval.isNull())
@@ -639,7 +639,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
 
         if (strMode == "proposal")
         {
-            const UniValue& dataval = find_value(oparam, "data");
+            const UniValue dataval = find_value(oparam, "data");
             if (!dataval.isStr())
                 throw JSONRPCError(RPC_TYPE_ERROR, "Missing data String key for proposal");
 
@@ -670,7 +670,7 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
         // Client-declared softfork rules are read so that a BIP9-aware client is
         // accepted, and validated only for shape. Yacoin runs no versionbits
         // deployment, so there is nothing for them to select.
-        const UniValue& aClientRules = find_value(oparam, "rules");
+        const UniValue aClientRules = find_value(oparam, "rules");
         if (aClientRules.isArray()) {
             for (unsigned int idx = 0; idx < aClientRules.size(); ++idx) {
                 const UniValue& v = aClientRules[idx];
@@ -774,7 +774,8 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
         // Create new block. The coinbase output script is a placeholder: a miner
         // building on this template replaces the whole coinbase with one paying
         // itself, so the daemon needs no wallet here.
-        CScript scriptDummy = CScript() << OP_TRUE;
+        CScript scriptDummy;
+        scriptDummy << OP_TRUE;
         pblocktemplate = BlockAssembler().CreateNewBlock(scriptDummy);
 
         // Need to update only after we know CreateNewBlock succeeded

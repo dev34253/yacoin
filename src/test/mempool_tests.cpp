@@ -1217,7 +1217,7 @@ BOOST_FIXTURE_TEST_CASE(MempoolRemoveForReorgTest, TestChain100Setup)
         pool.addUnchecked(tx.GetHash(), old.FromTx(tx));
         pool.removeForReorg(pcoinsTip, nTip + 1, flags);
         BOOST_REQUIRE(pool.exists(tx.GetHash()));
-        const LockPoints& lp = Entry(pool, tx.GetHash()).GetLockPoints();
+        const LockPoints lp = Entry(pool, tx.GetHash()).GetLockPoints();
         BOOST_CHECK_EQUAL(lp.height, 2);
         BOOST_CHECK(lp.maxInputBlock == chainActive[1]);
     }
