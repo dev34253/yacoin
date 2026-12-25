@@ -166,15 +166,13 @@ public:
 
         bool isValid() const { return valid; }
 
-        // Copy operator and constructor transfer the context
-        UnlockContext(const UnlockContext& obj) { CopyFrom(obj); }
-        UnlockContext& operator=(const UnlockContext& rhs) { CopyFrom(rhs); return *this; }
+        UnlockContext(const UnlockContext&) = delete;
+        UnlockContext& operator=(const UnlockContext&) = delete;
+
     private:
         WalletModel *wallet;
         bool valid;
-        mutable bool relock; // mutable, as it can be set to false by copying
-
-        void CopyFrom(const UnlockContext& rhs);
+        bool relock;
     };
 
     UnlockContext requestUnlock();

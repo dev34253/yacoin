@@ -25,8 +25,6 @@
 // implemented)
 // TODO: receive errors and debug messages through ClientModel
 
-const QSize ICON_SIZE(24, 24);
-
 std::string BuildBlockinfoDetailsFrom(CBlock &block // in
                                       ,
                                       CBlockIndex *pblockindex // in
@@ -98,7 +96,7 @@ ExplorerPage::ExplorerPage(const PlatformStyle *platformStyle, QWidget *parent, 
     pBlockHashLineEdit = ui->BlockHashLineEdit;
     pTxIDLineEdit = ui->TxIDlineEdit;
 
-    ppcArrayOfBlockHeaders = new char *[BLOCK_VIEW_SIZE];
+    ppcArrayOfBlockHeaders = new const char*[BLOCK_VIEW_SIZE];
 
     ppcArrayOfBlockHeaders[HEIGHT] = "Height";
     ppcArrayOfBlockHeaders[TIME] = "Time (local)";
@@ -155,7 +153,7 @@ ExplorerPage::ExplorerPage(const PlatformStyle *platformStyle, QWidget *parent, 
 
     //_________________________________________________________________________
     // Generate transaction headers
-    ppcArrayOfTransactionHeaders = new char *[TX_VIEW_SIZE];
+    ppcArrayOfTransactionHeaders = new const char*[TX_VIEW_SIZE];
 
     ppcArrayOfTransactionHeaders[TX_ID] = "                       Tx ID                       ";
     ppcArrayOfTransactionHeaders[TX_TIME] = "Time (local)";
@@ -339,7 +337,7 @@ void ExplorerPage::showTxDetails(QModelIndex QMI) {
 //_____________________________________________________________________________
 
 void ExplorerPage::showTxInfoDetails(QModelIndex QMI) {
-    int row = QMI.row(), column = QMI.column();
+    int row = QMI.row();
 
     QString QSitem = pExplorerTransactionDialog->pQSIMtxinfo
                          ->item(row, pExplorerTransactionDialog->TRANSACTION_INFO_ITEM)
@@ -377,7 +375,7 @@ void ExplorerPage::showTxInfoDetails(QModelIndex QMI) {
 //_____________________________________________________________________________
 
 void ExplorerPage::showBkInfoDetails(QModelIndex QMI) {
-    int row = QMI.row(), column = QMI.column();
+    int row = QMI.row();
 
     QString QSitem = pExplorerBlockDialog->pQSIMblockinfo
                          ->item(row, pExplorerBlockDialog->BLOCK_INFO_ITEM)
@@ -393,8 +391,6 @@ void ExplorerPage::showBkInfoDetails(QModelIndex QMI) {
     uint256 hashOfSelectedValue(sTemp);
 
     CTransaction tx;
-
-    uint256 hashBlock = 0;
 
     if (("previous block" == QSitem.toStdString()) || ("hashPrevBlock" == QSitem.toStdString()) ||
         ("next block" == QSitem.toStdString())) {
@@ -428,8 +424,7 @@ void ExplorerPage::showBkInfoDetails(QModelIndex QMI) {
     const Consensus::Params &consensusParams = Params().GetConsensus();
     ReadBlockFromDisk(thisblock, pthisblockindex, consensusParams);
 
-    int nThisVTxSize = (int)thisblock.vtx.size(),
-        nThisVMerkleSize = (int)thisblock.vMerkleTree.size();
+    int nThisVTxSize = (int)thisblock.vtx.size();
 
     QString QStxhash = "";
 
@@ -713,9 +708,6 @@ ExplorerPage::~ExplorerPage() { delete ui; }
 
 void ExplorerPage::setTransactions(uint256 txhash) {
     {
-        QModelIndex // an index into the transaction Model
-            TransactionTableIndex;
-
         for (int column = 0; column < TX_VIEW_SIZE; ++column) {
         }
     }
@@ -731,8 +723,7 @@ void ExplorerPage::setNumBlocks(int count, const QDateTime& blockDate, double nV
     {
         QModelIndex // an index into the block Model of the explorer page
             BlockTableIndex;
-        static const int nNinetySeconds = 90, // arbitrary moment to get YAC price
-            nSECONDsPerMINUTE = 60, nMINUTEsPerHOUR = 60,
+        static const int nSECONDsPerMINUTE = 60, nMINUTEsPerHOUR = 60,
                          nSECONDsPerHOUR = nSECONDsPerMINUTE * nMINUTEsPerHOUR;
 
         // really should get the block determined from height parameter
@@ -756,8 +747,6 @@ void ExplorerPage::setNumBlocks(int count, const QDateTime& blockDate, double nV
 
         pblockindex = mapBlockIndex[theDefiningBlockHash];
         nHeight = pblockindex->nHeight;
-
-        bool fMostlyUpToDate = false;
 
         QDateTime Qnow = QDateTime::currentDateTime(),
                   QdateOfBestBlock = QDateTime::fromTime_t(pblockindex->GetBlockTime());
@@ -922,14 +911,9 @@ void ExplorerPage::setNumBlocks(int count, const QDateTime& blockDate, double nV
                                                                .toUTC()
                                                                .toString("mm:ss")
                                                                .toStdString();
-
-                                            if (nBlockAge < nNinetySeconds)
-                                                fMostlyUpToDate = true;
                                         }
                                     } else {
                                         strTemporary = strprintf("%d sec", nBlockAge);
-                                        if (nBlockAge > -nNinetySeconds)
-                                            fMostlyUpToDate = true;
                                     }
 
                                     pQSIMblocks->setData(BlockTableIndex, strTemporary.c_str());
@@ -1104,8 +1088,6 @@ void ExplorerPage::setNumBlocks(int count, const QDateTime& blockDate, double nV
                             if (TX_AGE == column) // recalculate the age displayed of the
                                                   // older transactions
                             {
-                                bool fOK;
-
                                 std::string sV = qlistOfTxRows[row][TX_ID].toStdString();
 
                                 if (sV != sHashToAvoid) // we need to update the age
@@ -1246,7 +1228,7 @@ BlockExplorerPage::BlockExplorerPage(QDialog *parent)
 
     fBlkInfoConnected = false;
 
-    char *pcArrayOfBlockinfoHeaders[BLOCK_INFO_VIEW_SIZE];
+    const char* pcArrayOfBlockinfoHeaders[BLOCK_INFO_VIEW_SIZE];
 
     pcArrayOfBlockinfoHeaders[BLOCK_INFO_ITEM] = "Name";
     pcArrayOfBlockinfoHeaders[BLOCK_INFO_VALUE] = "Value";
@@ -1287,8 +1269,6 @@ std::string BuildBlockinfoDetailsFrom(CBlock &block, CBlockIndex *pblockindex,
     uint256 hTarget = bnTarget.getuint256();
 
     std::string sTarget = hTarget.GetHex();
-
-    QModelIndex BlockinfoTableModelIndex;
 
     std::string sStandardItemModelElement,
         sTemp = strprintf("function BuildBlockinfoDetailsFrom()\n"
@@ -1632,7 +1612,7 @@ std::string BuildBlockinfoDetailsFrom(CBlock &block, CBlockIndex *pblockindex,
     ++nRowCount;
     //_________________________________________________________________________
     int nVTxSize = block.vtx.size();
-    for (unsigned int i = 0; i < nVTxSize; ++i) {
+    for (int i = 0; i < nVTxSize; ++i) {
         sStandardItemModelElement = strprintf("vtx[ %d ]", i);
         sTemp += sStandardItemModelElement;
         pQSIMblockinfo->setData(pQSIMblockinfo->index(nRowCount, BLOCK_INFO_ITEM, QModelIndex()),
@@ -1746,7 +1726,7 @@ TransactionExplorerPage::TransactionExplorerPage(QDialog *parent)
 
     fTxInfoConnected = false;
 
-    char *pcArrayOfTxinfoHeaders[TRANSACTION_INFO_VIEW_SIZE];
+    const char* pcArrayOfTxinfoHeaders[TRANSACTION_INFO_VIEW_SIZE];
 
     pcArrayOfTxinfoHeaders[TRANSACTION_INFO_ITEM] = "Name";
     pcArrayOfTxinfoHeaders[TRANSACTION_INFO_VALUE] = "Value";
