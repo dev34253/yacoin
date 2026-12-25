@@ -5,18 +5,10 @@
 
 ACLOCAL_AMFLAGS = -I build-aux/m4
 SUBDIRS = src
-#if ENABLE_MAN
-#SUBDIRS += doc/man
-#endif
 .PHONY: deploy FORCE
 
 GZIP_ENV="-9n"
 export PYTHONPATH
-
-#if BUILD_BITCOIN_LIBS
-#pkgconfigdir = $(libdir)/pkgconfig
-#pkgconfig_DATA = libbitcoinconsensus.pc
-#endif
 
 BITCOIND_BIN=$(top_builddir)/src/$(BITCOIN_DAEMON_NAME)$(EXEEXT)
 BITCOIN_QT_BIN=$(top_builddir)/src/qt/$(BITCOIN_GUI_NAME)$(EXEEXT)
@@ -39,7 +31,7 @@ OSX_INSTALLER_ICONS=$(top_srcdir)/src/qt/res/icons/bitcoin.icns
 OSX_PLIST=$(top_builddir)/share/qt/Info.plist #not installed
 OSX_QT_TRANSLATIONS = da,de,es,hu,ru,uk,zh_CN,zh_TW
 
-DIST_DOCS = $(wildcard doc/*.md) $(wildcard doc/release-notes/*.md)
+DIST_DOCS = $(wildcard $(srcdir)/doc/*.md) $(wildcard $(srcdir)/doc/release-notes/*.md)
 #DIST_CONTRIB = $(top_srcdir)/contrib/bitcoin-cli.bash-completion \
 #	       $(top_srcdir)/contrib/bitcoin-tx.bash-completion \
 #	       $(top_srcdir)/contrib/bitcoind.bash-completion \
@@ -64,7 +56,7 @@ DIST_DOCS = $(wildcard doc/*.md) $(wildcard doc/release-notes/*.md)
 #  $(top_srcdir)/contrib/macdeploy/detached-sig-create.sh
 
 dist-hook:
-	-$(GIT) archive --format=tar HEAD -- src/clientversion.cpp | $(AMTAR) -C $(top_distdir) -xf -
+	-$(GIT) -C $(top_srcdir) archive --format=tar HEAD -- src/clientversion.cpp | $(AMTAR) -C $(top_distdir) -xf -
 
 $(BITCOIN_WIN_INSTALLER): all-recursive
 	$(MKDIR_P) $(top_builddir)/release
@@ -297,20 +289,11 @@ cov-functional:
 .PHONY: cov-unit cov-functional
 endif
 
-
-# if USE_COMPARISON_TOOL
-# check-local:
-# 	$(MKDIR_P) qa/tmp
-# 	@qa/pull-tester/run-bitcoind-for-test.sh $(JAVA) -jar $(JAVA_COMPARISON_TOOL) qa/tmp/compTool $(COMPARISON_TOOL_REORG_TESTS) 2>&1
-# endif
-
 dist_noinst_SCRIPTS = autogen.sh
 
-EXTRA_DIST = $(top_srcdir)/share/genbuild.sh contrib/devtools/coverage-capture.sh contrib/devtools/coverage-functions.py contrib/devtools/run-unit-suites.sh qa/pull-tester/rpc-tests.sh qa/pull-tester/run-bitcoin-cli qa/rpc-tests $(DIST_DOCS) $(WINDOWS_PACKAGING) $(OSX_PACKAGING)
+EXTRA_DIST = $(top_srcdir)/share/genbuild.sh contrib/devtools/coverage-capture.sh contrib/devtools/coverage-functions.py contrib/devtools/run-unit-suites.sh $(DIST_DOCS) $(WINDOWS_PACKAGING) $(OSX_PACKAGING)
 
 CLEANFILES = $(OSX_DMG) $(BITCOIN_WIN_INSTALLER)
-
-DISTCHECK_CONFIGURE_FLAGS = --enable-man
 
 clean-local:
 	rm -rf test_bitcoin.coverage/ test_bitcoin.logs/ functional_test.coverage/ *.info.parts/ test/tmp/ cache/ $(OSX_APP)

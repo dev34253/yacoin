@@ -125,6 +125,24 @@ Unreleased
   Objective-C++ files get none of these flags. Flags given in `CXXFLAGS` come after the warning flags on the
   compile line, so `CXXFLAGS=-w` turns the warnings off and a `-Wno-` flag there turns off its warning.
 - Windows builds configured without `CXXFLAGS` no longer get `-w`.
+- `configure` no longer has the `--with-comparison-tool` and `--enable-comparison-tool-reorg-tests` options and ignores
+  them when they are given (it warns about them only with `--enable-option-checking`); no test used them.
+- `configure` no longer has the `--enable-experimental-asm` option and ignores it when it is given (it warns about it
+  only with `--enable-option-checking`); with it, `yacoind` and `test_bitcoin` did not link on x86_64.
+- `configure` no longer has the `--with-libressl` option and ignores it when it is given (it warns about it only with
+  `--enable-option-checking`); the option ignored its value, and the check now always stops on an unsupported OpenSSL.
+- `configure` no longer has the `--disable-gui-tests` option and ignores it when it is given (it warns about it only
+  with `--enable-option-checking`); there are no GUI tests.
+- `configure` no longer has the `--disable-man` option and ignores it when it is given (it warns about it only with
+  `--enable-option-checking`); `make install` installs no man pages.
+- `configure` no longer has the `--with-libs` option and ignores it when it is given (it warns about it only with
+  `--enable-option-checking`); the option built no library, and with tests the build stopped.
+- The `configure` summary no longer has the `with zmq` line, and `--with-utils` names only `yacoin-cli`.
+- `--disable-lcov` and `--enable-lcov=no` configure without coverage; before, they turned it on.
+- With a Berkeley DB other than 4.8, `--without-incompatible-bdb` (and `--with-incompatible-bdb=no`) stops `configure`,
+  as it does without the option; before, it accepted that version with a warning, as `--with-incompatible-bdb` does.
+- `make dist`, in the source tree or out of tree, makes a source tarball that configures and builds; it includes
+  `README.md`, the Markdown documents of `doc/` and the licence files of the project and of the vendored code.
 - New `configure` option `--enable-werror` (default no): treats compiler warnings in those C++ compiles as
   errors. `configure` stops if the compiler cannot use `-Werror`. The summary's `werror` line shows the setting.
 - `configure` no longer adds `-Wno-implicit-fallthrough` to the warning flags (the last release added it when

@@ -622,7 +622,7 @@ else
     builddir="$SRC/build/docker-$IMAGE/$MODE"
     echo "== Configuring in $builddir =="
     rm -rf "$builddir"; mkdir -p "$builddir"
-    flags=(--without-gui --disable-man --enable-ccache)
+    flags=(--without-gui --enable-ccache)
     case "$MODE" in
         unit-tests|compdb|static-analysis) flags+=(--enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;
         no-wallet) flags+=(--disable-wallet --enable-bench "CXXFLAGS=-O1 -g" "CFLAGS=-O1 -g") ;;

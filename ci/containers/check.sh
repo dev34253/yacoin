@@ -429,7 +429,7 @@ LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci
               ci/containers/run.sh ci/containers/clangd.sh ci/containers/parity.sh ci/containers/check.sh
               ci/containers/image-tag.sh ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh
               ci/containers/macos-arm64-tests.sh
-              dev.sh contrib/devtools/run-unit-suites.sh
+              ci/containers/dist-check.sh dev.sh contrib/devtools/run-unit-suites.sh
               .github/actions/yacoin-build-image/registry-state.sh ci/depends-sources.sh
               contrib/devtools/coverage-capture.sh)
 # The commands of the lint step; actionlint runs shellcheck over the run:
@@ -2762,7 +2762,7 @@ step_smoke() {
         docker run --rm -v "$stub:/src" "$tag" functional-tests > "$work/out.txt" 2>&1 || true
         args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
         if [[ " $args " == *" CXXFLAGS=-O1 -g "* && " $args " == *" CFLAGS=-O1 -g "* &&
-              " $args " == *" --without-gui --disable-man --enable-ccache "* &&
+              " $args " == *" --without-gui --enable-ccache "* &&
               " $args " != *" --enable-low-difficulty-for-development "* && " $args " != *-fsanitize* ]]; then
             pass "smoke: $image: functional-tests configures with: $args"
         else
@@ -2851,7 +2851,7 @@ step_smoke() {
                 args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
                 if [[ " $args " == *" --with-asm=no "* && " $args " == *" CXXFLAGS=-O1 -g1 $legsan "* &&
                       " $args " == *" CFLAGS=-O1 -g1 $legsan "* && " $args " == *" LDFLAGS=$legsan "* &&
-                      " $args " == *" --without-gui --disable-man --enable-ccache "* &&
+                      " $args " == *" --without-gui --enable-ccache "* &&
                       " $args " != *" --enable-low-difficulty-for-development "* ]]; then
                     pass "smoke: $image: unit-tests-asan (SANITIZE=${leg:-unset}) configures with: $args"
                 else
@@ -2874,7 +2874,7 @@ step_smoke() {
             args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
             if [[ " $args " == *" --with-asm=no "* && " $args " == *" CXXFLAGS=-O1 -g1 $san "* &&
                   " $args " == *" CFLAGS=-O1 -g1 $san "* && " $args " == *" LDFLAGS=$san -static-libasan -static-libubsan "* &&
-                  " $args " == *" --without-gui --disable-man --enable-ccache "* &&
+                  " $args " == *" --without-gui --enable-ccache "* &&
                   " $args " != *" --enable-low-difficulty-for-development "* ]]; then
                 pass "smoke: $image: functional-tests-asan configures with: $args"
             else
@@ -2889,7 +2889,7 @@ step_smoke() {
             args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
             if [[ " $args " == *" CXXFLAGS=-O1 -g $san "* && " $args " == *" CFLAGS=-O1 -g $san "* &&
                   " $args " == *" LDFLAGS=-fsanitize=thread "* &&
-                  " $args " == *" --without-gui --disable-man --enable-ccache "* &&
+                  " $args " == *" --without-gui --enable-ccache "* &&
                   " $args " != *" --enable-low-difficulty-for-development "* ]]; then
                 pass "smoke: $image: unit-tests-tsan configures with: $args"
             else
@@ -3320,7 +3320,7 @@ smoke_fuzz_corpus() {
         [[ " $1 " == *" --enable-fuzz "* && " $1 " == *" --with-asm=no "* &&
            " $1 " == *" CXXFLAGS=-O1 -g $san "* && " $1 " == *" CFLAGS=-O1 -g $san "* &&
            " $1 " == *" LDFLAGS=$san "* && " $1 " != *"-no-pie"* &&
-           " $1 " == *" --without-gui --disable-man --enable-ccache "* &&
+           " $1 " == *" --without-gui --enable-ccache "* &&
            " $1 " != *" --enable-low-difficulty-for-development "* ]]
     }
     make_fuzz_stub "$stub" "$tag" 0
@@ -3384,7 +3384,7 @@ smoke_fuzz_corpus() {
 smoke_compdb() {
     local image="$1" tag="$2" stub="$3" cache="$work/compdb-cache" run status args dir got want counter
     local build="/src/build/docker-$1/compdb"
-    local flags="--without-gui --disable-man --enable-ccache --enable-bench CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
+    local flags="--without-gui --enable-ccache --enable-bench CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
     [[ ! -e "$cache" ]] || docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${cache##*/}"
     mkdir -p "$cache"
     for run in 1 2; do
@@ -3447,7 +3447,7 @@ for e in entries:
 smoke_static_analysis() {
     local image="$1" tag="$2" stub="$work/analysis-stub" status args dir got want block start
     local build="/src/build/docker-$1/static-analysis" path
-    local flags="--without-gui --disable-man --enable-ccache --enable-bench CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
+    local flags="--without-gui --enable-ccache --enable-bench CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
     local marker="== Static analysis: counts per check (full reports in $build/reports) =="
     path=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$tag" | sed -n 's/^PATH=//p')
     # analysis_block <out file>: the lines from the count block's heading to
@@ -3595,7 +3595,7 @@ smoke_clangd() {
 # smoke_warnings <image> <tag> <stub dir>
 smoke_warnings() {
     local image="$1" tag="$2" stub="$3" args flags status
-    local want="--without-gui --disable-man --enable-ccache CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
+    local want="--without-gui --enable-ccache CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
     if [[ "$image" != ubuntu.22.04 ]]; then
         make_warnings_stub "$stub" "$tag" '{"-Wunused-variable": 1}'
         expect_status 1 "smoke: $image: warnings is refused (22.04 image only)" \

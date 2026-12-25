@@ -34,9 +34,6 @@ LIBBITCOIN_CRYPTO=crypto/libyacoin_crypto.a
 LIBBITCOINQT=qt/libyacoinqt.a
 LIBSECP256K1=secp256k1/libsecp256k1.la
 
-#if BUILD_BITCOIN_LIBS
-#LIBBITCOINCONSENSUS=libyacoinconsensus.la
-#endif
 if ENABLE_WALLET
 LIBBITCOIN_WALLET=libyacoin_wallet.a
 endif
@@ -55,8 +52,6 @@ EXTRA_LIBRARIES += \
   $(LIBBITCOIN_SERVER) \
   $(LIBBITCOIN_CLI) \
   $(LIBBITCOIN_WALLET)
-
-lib_LTLIBRARIES = $(LIBBITCOINCONSENSUS)
 
 bin_PROGRAMS =
 noinst_PROGRAMS =
@@ -163,7 +158,6 @@ BITCOIN_CORE_H = \
   utiltime.h \
   validation.h \
   validationinterface.h \
-  versionbits.h \
   wallet/coincontrol.h \
   wallet/crypter.h \
   wallet/db.h \
@@ -383,7 +377,7 @@ yacoind_LDADD = \
   $(LIBMEMENV) \
   $(LIBSECP256K1)
 
-yacoind_LDADD += $(BOOST_LIBS) $(BDB_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_PTHREADS_LIBS) $(EVENT_LIBS) $(ZMQ_LIBS)
+yacoind_LDADD += $(BOOST_LIBS) $(BDB_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_PTHREADS_LIBS) $(EVENT_LIBS)
 
 # yacoin-cli binary #
 yacoin_cli_SOURCES = yacoin-cli.cpp
@@ -404,22 +398,10 @@ yacoin_cli_LDADD = \
 yacoin_cli_LDADD += $(BOOST_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_LIBS)
 #
 
-# bitcoinconsensus library #
-#if BUILD_BITCOIN_LIBS
-#include_HEADERS = script/bitcoinconsensus.h
-#libyacoinconsensus_la_SOURCES = $(crypto_libyacoin_crypto_a_SOURCES) $(libyacoin_consensus_a_SOURCES)
-
-#libyacoinconsensus_la_LDFLAGS = $(AM_LDFLAGS) -no-undefined $(RELDFLAGS)
-#libyacoinconsensus_la_LIBADD = $(LIBSECP256K1)
-#libyacoinconsensus_la_CPPFLAGS = $(AM_CPPFLAGS) -I$(builddir)/obj -I$(srcdir)/secp256k1/include -DBUILD_BITCOIN_INTERNAL
-#libyacoinconsensus_la_CXXFLAGS = $(AM_CXXFLAGS) $(PIE_FLAGS)
-
-#endif
-#
-
 CTAES_DIST =  crypto/ctaes/bench.c
 CTAES_DIST += crypto/ctaes/ctaes.c
 CTAES_DIST += crypto/ctaes/ctaes.h
+CTAES_DIST += crypto/ctaes/COPYING
 CTAES_DIST += crypto/ctaes/README.md
 CTAES_DIST += crypto/ctaes/test.c
 
@@ -444,7 +426,7 @@ CLEANFILES += leveldb/helpers/memenv/*.gcda leveldb/helpers/memenv/*.gcno
 
 DISTCLEANFILES = obj/build.h
 
-EXTRA_DIST = $(CTAES_DIST)
+EXTRA_DIST = $(CTAES_DIST) leveldb/LICENSE $(wildcard $(srcdir)/scrypt-jane/*.h $(srcdir)/scrypt-jane/code/*.h)
 
 config/yacoin-config.h: config/stamp-h1
 	@$(MAKE) -C $(top_builddir) $(subdir)/$(@)

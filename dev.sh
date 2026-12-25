@@ -259,7 +259,7 @@ variant_flags() {
     local san="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
     # Debug info names paths relative to the checkout (gdb finds the sources
     # when started in it), so other checkouts can share the cached objects.
-    flags=(--without-gui --disable-man --enable-ccache "CPPFLAGS=-fdebug-prefix-map=$ROOT=.")
+    flags=(--without-gui --enable-ccache "CPPFLAGS=-fdebug-prefix-map=$ROOT=.")
     # The unit and functional tests run on the mainnet build (CI also runs
     # the unit tests and some functional tests on the low-difficulty one).
     case "$1" in
