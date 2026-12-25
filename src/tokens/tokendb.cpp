@@ -18,7 +18,6 @@
 static const char TOKEN_FLAG = 'A';
 static const char TOKEN_ADDRESS_QUANTITY_FLAG = 'B';
 static const char ADDRESS_TOKEN_QUANTITY_FLAG = 'C';
-static const char MY_TOKEN_FLAG = 'M';
 static const char BLOCK_TOKEN_UNDO_DATA = 'U';
 static const char MEMPOOL_REISSUED_TX = 'Z';
 

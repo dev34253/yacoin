@@ -3765,7 +3765,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     for (it = mapBlockIndex.begin(); it != mapBlockIndex.end(); it++)
     {
         CBlockIndex* pindexCurrent = (*it).second;
-        mapHash.insert(std::make_pair(pindexCurrent->GetSHA256Hash(), (*it).first)).first;
+        mapHash.insert(std::make_pair(pindexCurrent->GetSHA256Hash(), (*it).first));
     }
 
     // Calculate bnChainTrust and initialize block index: START
