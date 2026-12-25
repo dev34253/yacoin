@@ -520,7 +520,7 @@ void FormatHashBuffers(CBlock* pblock, char* pmidstate, char* pdata,
     uint256 hash1;
     unsigned char pchPadding1[64];
   } tmp;
-  memset(&tmp, 0, sizeof(tmp));
+  memset(static_cast<void*>(&tmp), 0, sizeof(tmp));
 
   tmp.block.nVersion = pblock->nVersion;
   tmp.block.hashPrevBlock = pblock->hashPrevBlock;
@@ -558,7 +558,7 @@ void FormatHashBuffers_64bit_nTime(char* pblock, char* pmidstate, char* pdata,
     uint256 hash1;
     unsigned char pchPadding1[64];
   } tmp;
-  memset(&tmp, 0, sizeof(tmp));
+  memset(static_cast<void*>(&tmp), 0, sizeof(tmp));
 
   char* pblockData = (char*)&tmp.block;
   memcpy((void*)pblockData, (const void*)pblock, 68);

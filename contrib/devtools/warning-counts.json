@@ -1,7 +1,7 @@
 {
   "(no flag: \"X\" redefined)": 0,
   "(no flag: extra tokens at end of #include directive)": 0,
-  "-Wclass-memaccess": 2,
+  "-Wclass-memaccess": 0,
   "-Wdeprecated-copy": 0,
   "-Wimplicit-fallthrough=": 0,
   "-Wmaybe-uninitialized": 0,
@@ -14,5 +14,5 @@
   "-Wswitch": 1,
   "-Wunused-but-set-variable": 0,
   "-Wunused-function": 0,
-  "-Wunused-variable": 1
+  "-Wunused-variable": 0
 }
