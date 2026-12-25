@@ -199,6 +199,32 @@ BOOST_AUTO_TEST_CASE(caddrdb_read_corrupted)
     BOOST_CHECK(addrman2.size() == 0);
 }
 
+BOOST_AUTO_TEST_CASE(message_header_command)
+{
+    struct Case {
+        const char* name;
+        std::string command;
+    };
+    // The bytes after the zero that ends a name are not part of it.
+    const Case cases[] = {
+        {"\0otherbytes", ""},
+        {"ping\0otherbytes", "ping"},
+        {"twelveletter", "twelveletter"},
+        {"thirteenchars", "thirteenchar"},
+    };
+    for (const Case& c : cases) {
+        BOOST_TEST_CONTEXT("name " << c.name)
+        {
+            const CMessageHeader header(c.name, 0);
+            std::string field = c.command;
+            field.resize(CMessageHeader::COMMAND_SIZE, '\0');
+            BOOST_CHECK(std::string(header.pchCommand, CMessageHeader::COMMAND_SIZE) == field);
+            BOOST_CHECK_EQUAL(header.GetCommand(), c.command);
+            BOOST_CHECK(header.IsValid());
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(cnode_simple_test)
 {
     SOCKET hSocket = INVALID_SOCKET;
