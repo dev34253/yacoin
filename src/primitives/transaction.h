@@ -16,7 +16,7 @@
 #include "util.h"
 
 class CValidationState;
-class CDiskTxPos;
+struct CDiskTxPos;
 class CBlockIndex;
 class CTransaction;
 
