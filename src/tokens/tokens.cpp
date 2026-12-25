@@ -2923,10 +2923,8 @@ bool ParseTokenScript(CScript scriptPubKey, uint160 &hashBytes, std::string &tok
             LogPrintf("%s : Unsupported token type: %s\n", __func__, nType);
         }
     } else {
-//        LogPrintf("%s : Found no token in script: %s\n", __func__, HexStr(scriptPubKey));
     }
     if (isToken) {
-//        LogPrintf("%s : Found tokens in script at address %s : %s (%s)\n", __func__, _strAddress, tokenName, tokenAmount);
         hashBytes = uint160(std::vector <unsigned char>(scriptPubKey.begin()+3, scriptPubKey.begin()+23));
         return true;
     }

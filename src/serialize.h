@@ -36,12 +36,7 @@
 #if defined __USE_MINGW_ANSI_STDIO
 #undef __USE_MINGW_ANSI_STDIO // This constant forces MinGW to conduct stupid behavior
 #endif
-#ifdef _MSC_VER
-    #include "stdint.h"
-    #include "inttypes.h"
-#else
 #include <inttypes.h>
-#endif
 
 #ifndef YACOIN_YASSERT_H
  #include "Yassert.h"

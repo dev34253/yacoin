@@ -57,6 +57,7 @@ public:
 
     void Clear() {
         out.SetNull();
+        out.scriptPubKey.shrink_to_fit(); // clear() keeps a std::vector's capacity
         fCoinBase = false;
         nHeight = 0;
         fCoinStake = false;

@@ -20,11 +20,11 @@
 #           version in a comment (first on planted copies, each with its
 #           expected result: an archive with another SHA-256 refused; a
 #           warning of shellcheck, workflow errors and a grep -q in dev.sh
-#           and run-unit-suites.sh reported; notes passed); the checks of
-#           contrib/devtools/lint-tree.py (its tests first) on src/ (include
-#           guards, using namespace in headers, the Boost include count) and
-#           ruff on the Python files of test/functional/ and contrib/ (first
-#           on planted files), less contrib/devtools/lint-allow.txt
+#           and run-unit-suites.sh reported; notes passed); lint-tree.py after
+#           its tests (in src/: include guards and using namespace in headers
+#           less lint-allow.txt, Boost includes; doc/assets-attribution.txt:
+#           paths, license files), ruff on the Python files of
+#           test/functional/ and contrib/ less lint-allow.txt (planted first)
 #   format  the C and C++ lines a change adds or modifies, against
 #           .clang-format, with the clang-format-19 (19.1.7) of the debian.13
 #           image built from ci/containers/Dockerfile.debian.13 (FORMAT_IMAGE

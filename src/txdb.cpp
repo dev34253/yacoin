@@ -2,11 +2,6 @@
 // Copyright (c) 2009-2012 The Bitcoin developers
 // Distributed under the MIT/X11 software license, see the accompanying
 // file license.txt or http://www.opensource.org/licenses/mit-license.php.
-#ifdef _MSC_VER
-#include <stdint.h>
-
-#include "msvc_warnings.push.h"
-#endif
 
 #include "txdb.h"
 #include "hash.h"
@@ -22,7 +17,9 @@
 #include "streams.h"
 #include "net_processing.h"
 
+#include <cstdarg>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <stdint.h>
@@ -681,6 +678,63 @@ bool CBlockTreeDB::BuildMapHashFromOldDB()
     return true;
 }
 
+namespace
+{
+/** Discards LevelDB's own messages, so the check writes no LOG file into txleveldb/. */
+class NullLevelDBLogger : public leveldb::Logger
+{
+public:
+    void Logv(const char*, va_list) override {}
+};
+} // namespace
+
+bool HasPre101BlockIndex(const fs::path& datadir)
+{
+    const fs::path path = datadir / "txleveldb";
+    // LevelDB creates the directory and its LOCK file even when it opens without create_if_missing,
+    // so only an existing database (one with a CURRENT file) is opened.
+    if (fs::exists(datadir / "blocks") || !fs::exists(datadir / "blk0001.dat") || !fs::exists(path / "CURRENT")) {
+        return false;
+    }
+
+    NullLevelDBLogger logger;
+    leveldb::Options options;
+    options.create_if_missing = false;
+    options.paranoid_checks = true;
+    options.max_open_files = 64;
+    options.info_log = &logger;
+    leveldb::DB* pdbRaw = nullptr;
+    if (!leveldb::DB::Open(options, fs::PathToString(path), &pdbRaw).ok()) {
+        return false;
+    }
+    std::unique_ptr<leveldb::DB> db(pdbRaw);
+    std::unique_ptr<leveldb::Iterator> iterator(db->NewIterator(leveldb::ReadOptions()));
+
+    CDataStream ssStartKey(SER_DISK, CLIENT_VERSION);
+    ssStartKey << std::make_pair(std::string("blockindex"), uint256(0));
+    iterator->Seek(leveldb::Slice(ssStartKey.data(), ssStartKey.size()));
+    if (!iterator->Valid()) {
+        return false;
+    }
+    try {
+        CDataStream ssKey(iterator->key().data(), iterator->key().data() + iterator->key().size(), SER_DISK, CLIENT_VERSION);
+        std::string strType;
+        ssKey >> strType;
+        if (strType != "blockindex") {
+            return false;
+        }
+        // A record of the format before 1.0.1 is a CDiskBlockIndexOld without its last field, nStatus:
+        // with four bytes appended in its place it reads exactly to the end.
+        CDataStream ssValue(iterator->value().data(), iterator->value().data() + iterator->value().size(), SER_DISK, CLIENT_VERSION);
+        ssValue << uint32_t{0};
+        CDiskBlockIndexOld diskindex;
+        ssValue >> diskindex;
+        return ssValue.empty();
+    } catch (const std::ios_base::failure&) {
+        return false;
+    }
+}
+
 bool CBlockTreeDB::BuildBlockHashIndex()
 {
     int newStoredBlock = 0;
@@ -702,7 +756,3 @@ bool CBlockTreeDB::BuildBlockHashIndex()
     }
     return true;
 }
-
-#ifdef _MSC_VER
-#include "msvc_warnings.pop.h"
-#endif

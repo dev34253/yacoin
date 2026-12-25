@@ -999,8 +999,6 @@ void static InvalidChainFound(CBlockIndex* pindexNew)
       tip->GetBlockHash().ToString(), chainActive.Height(), (tip->bnChainTrust).ToString(),
       FormatMoney(chainActive.Tip()->nMoneySupply),
       DateTimeStrFormat("%Y-%m-%d %H:%M:%S", tip->GetBlockTime()), FormatMoney(pindexNew->nMoneySupply));
-    // TODO: Add notification for a new best chain
-//    CheckForkWarningConditions();
 }
 
 void static InvalidBlockFound(CBlockIndex *pindex, const CValidationState &state) {
@@ -1385,9 +1383,6 @@ static DisconnectResult DisconnectBlock(const CBlock& block, const CBlockIndex* 
                         uint160 hashBytesUint160;
 
                         if (ParseTokenScript(out.scriptPubKey, hashBytesUint160, tokenName, tokenAmount)) {
-//                            std::cout << "ConnectBlock(): pushing tokens onto addressIndex: " << "1" << ", " << hashBytes.GetHex() << ", " << tokenName << ", " << pindex->nHeight
-//                                      << ", " << i << ", " << hash.GetHex() << ", " << k << ", " << "true" << ", " << tokenAmount << std::endl;
-
                             // undo receiving activity
                             addressIndex.push_back(std::make_pair(
                                     CAddressIndexKey(1, uint160(hashBytesUint160), tokenName, pindex->nHeight, i, hash, k,
@@ -1580,9 +1575,6 @@ static DisconnectResult DisconnectBlock(const CBlock& block, const CBlockIndex* 
                             uint160 hashBytesUint160;
 
                             if (ParseTokenScript(prevout.scriptPubKey, hashBytesUint160, tokenName, tokenAmount)) {
-//                                std::cout << "ConnectBlock(): pushing tokens onto addressIndex: " << "1" << ", " << hashBytes.GetHex() << ", " << tokenName << ", " << pindex->nHeight
-//                                          << ", " << i << ", " << hash.GetHex() << ", " << j << ", " << "true" << ", " << tokenAmount * -1 << std::endl;
-
                                 // undo spending activity
                                 addressIndex.push_back(std::make_pair(
                                         CAddressIndexKey(1, uint160(hashBytesUint160), tokenName, pindex->nHeight, i, hash, j,
@@ -1790,9 +1782,6 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
             }
         }
     }
-
-    // yac: Since hardfork v1.0.0, enforce BIP68 (sequence locks) and BIP112 (CHECKSEQUENCEVERIFY) by default
-//    int nLockTimeFlags = 1;
 
     // Get the script flags for this block
     unsigned int flags = GetBlockScriptFlags(pindex, chainparams.GetConsensus());
@@ -2781,13 +2770,6 @@ static bool ActivateBestChainStep(CValidationState& state, const CChainParams& c
     }
     // TODO: Support mempool frequency check
 //    mempool.check(pcoinsTip);
-
-    // Callbacks/notifications for a new best chain.
-    // TODO: Add notification for a new best chain
-//    if (fInvalidFound)
-//        CheckForkWarningConditionsOnNewFork(vpindexToConnect.back());
-//    else
-//        CheckForkWarningConditions();
 
     return true;
 }
@@ -4129,99 +4111,6 @@ bool ReplayBlocks(const CChainParams& params, CCoinsView* view)
     return true;
 }
 
-//bool RewindBlockIndex(const CChainParams& params)
-//{
-//    LOCK(cs_main);
-//
-//    // Note that during -reindex-chainstate we are called with an empty chainActive!
-//
-//    int nHeight = 1;
-//    while (nHeight <= chainActive.Height()) {
-//        if (IsWitnessEnabled(chainActive[nHeight - 1], params.GetConsensus()) && !(chainActive[nHeight]->nStatus & BLOCK_OPT_WITNESS)) {
-//            break;
-//        }
-//        nHeight++;
-//    }
-//
-//    // nHeight is now the height of the first insufficiently-validated block, or tipheight + 1
-//    CValidationState state;
-//    CBlockIndex* pindex = chainActive.Tip();
-//    while (chainActive.Height() >= nHeight) {
-////        if (fPruneMode && !(chainActive.Tip()->nStatus & BLOCK_HAVE_DATA)) {
-////            // If pruning, don't try rewinding past the HAVE_DATA point;
-////            // since older blocks can't be served anyway, there's
-////            // no need to walk further, and trying to DisconnectTip()
-////            // will fail (and require a needless reindex/redownload
-////            // of the blockchain).
-////            break;
-////        }
-//        if (!DisconnectTip(state, params, nullptr)) {
-//            return error("RewindBlockIndex: unable to disconnect block at height %i", pindex->nHeight);
-//        }
-//        // Occasionally flush state to disk.
-//        if (!FlushStateToDisk(params, state, FLUSH_STATE_PERIODIC))
-//            return false;
-//    }
-//
-//    // Reduce validity flag and have-data flags.
-//    // We do this after actual disconnecting, otherwise we'll end up writing the lack of data
-//    // to disk before writing the chainstate, resulting in a failure to continue if interrupted.
-//    for (BlockMap::iterator it = mapBlockIndex.begin(); it != mapBlockIndex.end(); it++) {
-//        CBlockIndex* pindexIter = it->second;
-//
-//        // Note: If we encounter an insufficiently validated block that
-//        // is on chainActive, it must be because we are a pruning node, and
-//        // this block or some successor doesn't HAVE_DATA, so we were unable to
-//        // rewind all the way.  Blocks remaining on chainActive at this point
-//        // must not have their validity reduced.
-//        if (IsWitnessEnabled(pindexIter->pprev, params.GetConsensus()) && !(pindexIter->nStatus & BLOCK_OPT_WITNESS) && !chainActive.Contains(pindexIter)) {
-//            // Reduce validity
-//            pindexIter->nStatus = std::min<unsigned int>(pindexIter->nStatus & BLOCK_VALID_MASK, BLOCK_VALID_TREE) | (pindexIter->nStatus & ~BLOCK_VALID_MASK);
-//            // Remove have-data flags.
-//            pindexIter->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
-//            // Remove storage location.
-//            pindexIter->nFile = 0;
-//            pindexIter->nDataPos = 0;
-//            pindexIter->nUndoPos = 0;
-//            // Remove various other things
-//            pindexIter->nTx = 0;
-//            pindexIter->nChainTx = 0;
-//            pindexIter->nSequenceId = 0;
-//            // Make sure it gets written.
-//            setDirtyBlockIndex.insert(pindexIter);
-//            // Update indexes
-//            setBlockIndexCandidates.erase(pindexIter);
-//            std::pair<std::multimap<CBlockIndex*, CBlockIndex*>::iterator, std::multimap<CBlockIndex*, CBlockIndex*>::iterator> ret = mapBlocksUnlinked.equal_range(pindexIter->pprev);
-//            while (ret.first != ret.second) {
-//                if (ret.first->second == pindexIter) {
-//                    mapBlocksUnlinked.erase(ret.first++);
-//                } else {
-//                    ++ret.first;
-//                }
-//            }
-//        } else if (pindexIter->IsValid(BLOCK_VALID_TRANSACTIONS) && pindexIter->nChainTx) {
-//            setBlockIndexCandidates.insert(pindexIter);
-//        }
-//    }
-//
-//    if (chainActive.Tip() != nullptr) {
-//        // We can't prune block index candidates based on our tip if we have
-//        // no tip due to chainActive being empty!
-////        PruneBlockIndexCandidates();
-//
-//        CheckBlockIndex(params.GetConsensus());
-//
-//        // FlushStateToDisk can possibly read chainActive. Be conservative
-//        // and skip it here, we're about to -reindex-chainstate anyway, so
-//        // it'll get called a bunch real soon.
-//        if (!FlushStateToDisk(params, state, FLUSH_STATE_ALWAYS)) {
-//            return false;
-//        }
-//    }
-//
-//    return true;
-//}
-
 // May NOT be used after any connections are up as much
 // of the peer-processing logic assumes a consistent
 // block index state
@@ -4267,9 +4156,7 @@ bool LoadBlockIndex(const CChainParams& chainparams)
         // needs_init.
 
         LogPrintf("Initializing databases...\n");
-        // Use the provided setting for -txindex in the new database
         // ppcoin: txindex is required for PoS calculations (might change in the future)
-//        fTxIndex = gArgs.GetBoolArg("-txindex", DEFAULT_TXINDEX);
         fTxIndex = true;
         pblocktree->WriteFlag("txindex", fTxIndex);
         LogPrintf("%s: transaction index %s\n", __func__, fTxIndex ? "enabled" : "disabled");

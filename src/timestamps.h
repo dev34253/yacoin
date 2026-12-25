@@ -22,7 +22,6 @@ const ::uint32_t nOneMillisecond = 1, nMillisecondsPerSecond = 1000,
 
 // saironiq : block height where "no consecutive PoS blocks" rule activates
 // Yacoin, updated to time.
-//static const int nConsecutiveStakeSwitchHeight = 420000;
 static const unsigned int 
     CONSECUTIVE_STAKE_SWITCH_TIME = (unsigned int)1392241857;   // 02/12/2014 9:50pm (UTC)
 // we should set the above value as given to match the no two consecutive 

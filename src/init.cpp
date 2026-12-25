@@ -1146,6 +1146,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
     // Upgrading to v1.5.0; hard-link the old blknnnn.dat files into /blocks/
     fs::path blocksDir = GetDataDir() / "blocks";
     if (!fs::exists(blocksDir)) {
+        if (HasPre101BlockIndex(GetDataDir())) {
+            return InitError(_("This data directory has a block index in the format of versions before 1.0.1, which this version cannot upgrade. A resync is required: start the node with a new, empty data directory."));
+        }
         fs::create_directories(blocksDir);
         bool linked = false;
         for (unsigned int i = 1; i < 10000; i++) {
@@ -1314,18 +1317,6 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
 
                 // yac: Load block reward and highest difficulty when starting node
                 LoadBlockRewardAndHighestDiff();
-
-                // yac: don't need this because yac doesn't support segwit
-//                if (!fReset) {
-//                    // Note that RewindBlockIndex MUST run even if we're about to -reindex-chainstate.
-//                    // It both disconnects blocks based on chainActive, and drops block data in
-//                    // mapBlockIndex based on lack of available witness data.
-//                    uiInterface.InitMessage(_("Rewinding blocks..."));
-//                    if (!RewindBlockIndex(chainparams)) {
-//                        strLoadError = _("Unable to rewind the database to a pre-fork state. You will need to redownload the blockchain");
-//                        break;
-//                    }
-//                }
 
                 if (!is_coinsview_empty) {
                     uiInterface.InitMessage(_("Verifying blocks..."));

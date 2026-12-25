@@ -27,6 +27,11 @@ WIDGET_GUARD = "BITCOIN_EXAMPLE_WIDGET_H"
 WANT_WIDGET = "want BITCOIN_EXAMPLE_WIDGET_H or YACOIN_EXAMPLE_WIDGET_H"
 NOT_NEEDED = "not needed (the rule reports nothing for this file)"
 VENDORED = ("src/leveldb/", "src/secp256k1/", "src/univalue/", "src/crypto/ctaes/", "src/scrypt-jane/")
+ATTRIBUTION = "doc/assets-attribution.txt"
+# The attribution list of every tree the helper makes, with the files it names.
+DEFAULT_ATTRIBUTION = ("Files: lib/example/\nCopyright: Example Author\nLicense: MIT\n"
+                       "License text: lib/example/LICENSE\n")
+DEFAULT_ATTRIBUTION_FILES = {"lib/example/example.c": "int f(void);\n", "lib/example/LICENSE": "License text.\n"}
 
 _module = None
 
@@ -52,10 +57,11 @@ def git_env(home):
 
 
 class LintTreeTest(unittest.TestCase):
-    def tree(self, files, allow=(), boost=0, untracked=None, config=RUFF_CONFIG):
+    def tree(self, files, allow=(), boost=0, untracked=None, config=RUFF_CONFIG, attribution=DEFAULT_ATTRIBUTION):
         """A git work tree with files (path: text), the allow file's entries,
-        the recorded Boost value and the ruff configuration; untracked files
-        are written after git add."""
+        the recorded Boost value, the ruff configuration and the attribution
+        list (the default one with the files it names); untracked files are
+        written after git add."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = tmp.name
@@ -63,6 +69,10 @@ class LintTreeTest(unittest.TestCase):
                 "contrib/devtools/lint-counts.json": json.dumps({"boost-includes": boost}) + "\n"}
         if config is not None:
             data["contrib/devtools/lint-ruff.toml"] = config
+        if attribution == DEFAULT_ATTRIBUTION:
+            data.update(DEFAULT_ATTRIBUTION_FILES)
+        if attribution is not None:
+            data[ATTRIBUTION] = attribution
         data.update(files)
         for path, text in data.items():
             self.write(root, path, text)
@@ -292,6 +302,163 @@ class AllowFileTest(LintTreeTest):
             status, lines = self.check({WIDGET: guarded(WIDGET_GUARD)}, config=config)
             self.assertEqual(status, 1)
             self.assertIn("contrib/devtools/lint-ruff.toml: no such file or no select list", self.fails(lines))
+
+
+NO_MATCH = "no tracked file matches"
+NOT_NAMED = "license file not named in " + ATTRIBUTION
+NOT_FIELD = "not a field (Files:, Copyright:, License:, License text:, Comment:) or an indented line continuing one"
+
+
+def entry(files, text="the header of each file"):
+    return "Files: %s\nCopyright: Example Author\nLicense: MIT\nLicense text: %s\n" % (files, text)
+
+
+class AttributionTest(LintTreeTest):
+    def attribution(self, text, files, untracked=None):
+        return self.check(files, attribution=text, untracked=untracked)
+
+    def test_default_list_passes(self):
+        status, lines = self.check({WIDGET: guarded(WIDGET_GUARD)})
+        self.assert_clean((status, lines))
+        self.assertIn("PASS %s: 2 paths and globs match tracked files, 1 license files named" % ATTRIBUTION, lines)
+
+    def test_every_form_of_token_passes(self):
+        text = ("The opening text is no field; its words are not checked: nosuchfile.txt\n\n"
+                "Files: lib/one.c, lib/*.h lib/two.c,\n"
+                "       lib/**/*.cpp\n"
+                "  share/\nCopyright: Example Author\n"
+                "License: MIT\n"
+                "License text: share/LICENSE\n\n"
+                "Files: lib/two.c\nCopyright: Another Author\nLicense: MIT\n"
+                "License text: https://example.org/license\n")
+        files = {"lib/one.c": "", "lib/two.c": "", "lib/one.h": "", "lib/sub/deep/three.cpp": "",
+                 "share/LICENSE": "License text.\n", "share/data/image.png": ""}
+        status, lines = self.attribution(text, files)
+        self.assert_clean((status, lines))
+        self.assertIn("PASS %s: 7 paths and globs match tracked files, 1 license files named" % ATTRIBUTION, lines)
+
+    def test_missing_file_fails_naming_the_token_and_its_line(self):
+        text = "Opening text.\n\n" + entry("lib/one.c, lib/nosuchfile.c")
+        self.assert_only_fail(self.attribution(text, {"lib/one.c": ""}),
+                              "%s:3: lib/nosuchfile.c: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_glob_matching_nothing_fails(self):
+        self.assert_only_fail(self.attribution(entry("lib/*.png"), {"lib/one.c": ""}),
+                              "%s:1: lib/*.png: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_star_does_not_cross_a_slash(self):
+        self.assert_only_fail(self.attribution(entry("lib/*.c"), {"lib/x/y.c": ""}),
+                              "%s:1: lib/*.c: %s" % (ATTRIBUTION, NO_MATCH))
+        self.assert_clean(self.attribution(entry("lib/**/*.c"), {"lib/x/y.c": ""}))
+
+    def test_question_mark_does_not_match_a_slash(self):
+        self.assert_only_fail(self.attribution(entry("lib/x?y.c"), {"lib/x/y.c": ""}),
+                              "%s:1: lib/x?y.c: %s" % (ATTRIBUTION, NO_MATCH))
+        self.assert_clean(self.attribution(entry("lib/x/?.c"), {"lib/x/y.c": ""}))
+
+    def test_directory_matching_no_tracked_file_fails(self):
+        self.assert_only_fail(self.attribution(entry("lib/ share/"), {"lib/one.c": ""}, untracked={"share/one.c": ""}),
+                              "%s:1: share/: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_two_tokens_on_one_line_are_both_checked(self):
+        status, lines = self.attribution(entry("lib/nosuchfile.c lib/nosuchfile.h"), {"lib/one.c": ""})
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["%s:1: lib/nosuchfile.c: %s" % (ATTRIBUTION, NO_MATCH),
+                                             "%s:1: lib/nosuchfile.h: %s" % (ATTRIBUTION, NO_MATCH)])
+
+    def test_missing_token_on_a_continuation_line_gives_that_line(self):
+        text = "Files: lib/one.c,\n       lib/two.c,\n       lib/nosuchfile.c\nLicense text: the header of each file\n"
+        self.assert_only_fail(self.attribution(text, {"lib/one.c": "", "lib/two.c": ""}),
+                              "%s:3: lib/nosuchfile.c: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_untracked_file_does_not_count(self):
+        self.assert_only_fail(self.attribution(entry("lib/one.c lib/two.c"), {"lib/one.c": ""},
+                                               untracked={"lib/two.c": ""}),
+                              "%s:1: lib/two.c: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_license_text_path_to_a_missing_file_fails(self):
+        self.assert_only_fail(self.attribution(entry("lib/one.c", "lib/LICENSE"), {"lib/one.c": ""}),
+                              "%s:4: lib/LICENSE: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_license_text_of_several_words_or_a_url_is_not_a_path(self):
+        for text in ("the header of each file", "https://example.org/nosuchfile", "http://example.org/license.txt"):
+            self.assert_clean(self.attribution(entry("lib/one.c", text), {"lib/one.c": ""}))
+
+    def test_license_text_of_one_word_that_is_no_path_fails(self):
+        self.assert_only_fail(self.attribution(entry("lib/one.c", "none"), {"lib/one.c": ""}),
+                              "%s:4: none: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_license_text_on_a_continuation_line_gives_that_line(self):
+        text = "Files: lib/one.c\nLicense text:\n  lib/LICENSE\n"
+        self.assert_only_fail(self.attribution(text, {"lib/one.c": ""}), "%s:3: lib/LICENSE: %s" % (ATTRIBUTION, NO_MATCH))
+
+    def test_other_fields_are_not_checked(self):
+        text = ("Files: lib/one.c\nCopyright: nosuchfile.c\nLicense: nosuchfile.c\n"
+                "Comment: nosuchfile.c\n  nosuchfile.h\nLicense text: the header of each file\n")
+        self.assert_clean(self.attribution(text, {"lib/one.c": ""}))
+
+    def test_text_before_the_first_field_is_not_checked(self):
+        text = "Opening text.\nIcon: nosuchfile.png\nfiles: nosuchfile.c\n  an indented line\n\n" + entry("lib/one.c")
+        self.assert_clean(self.attribution(text, {"lib/one.c": ""}))
+
+    def test_misspelled_field_fails_and_its_tokens_are_not_read(self):
+        text = entry("lib/one.c") + "files: lib/nosuchfile.c\n"
+        self.assert_only_fail(self.attribution(text, {"lib/one.c": ""}),
+                              "%s:5: files: lib/nosuchfile.c: %s" % (ATTRIBUTION, NOT_FIELD))
+
+    def test_entry_of_another_format_after_a_field_fails(self):
+        text = entry("lib/one.c") + "\nIcon: lib/one.c\n"
+        self.assert_only_fail(self.attribution(text, {"lib/one.c": ""}), "%s:6: Icon: lib/one.c: %s" % (ATTRIBUTION, NOT_FIELD))
+
+    def test_continuation_line_without_indent_fails(self):
+        text = "Files: lib/one.c,\nlib/two.c\nLicense text: the header of each file\n"
+        self.assert_only_fail(self.attribution(text, {"lib/one.c": "", "lib/two.c": ""}),
+                              "%s:2: lib/two.c: %s" % (ATTRIBUTION, NOT_FIELD))
+
+    def test_indented_line_after_a_blank_line_fails(self):
+        text = entry("lib/one.c") + "\n  lib/one.c\n"
+        self.assert_only_fail(self.attribution(text, {"lib/one.c": ""}), "%s:6: lib/one.c: %s" % (ATTRIBUTION, NOT_FIELD))
+
+    def test_license_files_not_named_fail(self):
+        files = {"lib/one.c": "", "sub/LICENSE": "", "sub/COPYING.txt": "", "sub/license.md": "", "sub/Copying": ""}
+        status, lines = self.attribution(entry("lib/one.c"), files)
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["sub/COPYING.txt: " + NOT_NAMED, "sub/Copying: " + NOT_NAMED,
+                                             "sub/LICENSE: " + NOT_NAMED, "sub/license.md: " + NOT_NAMED])
+
+    def test_license_files_named_by_files_or_license_text_pass(self):
+        files = {"lib/one.c": "", "sub/LICENSE": "", "sub/COPYING.txt": "", "sub/license.md": "", "other/Copying": ""}
+        text = entry("lib/one.c sub/LICENSE sub/*.txt", "sub/license.md") + "\n" + entry("other/")
+        status, lines = self.attribution(text, files)
+        self.assert_clean((status, lines))
+        self.assertIn("PASS %s: 5 paths and globs match tracked files, 4 license files named" % ATTRIBUTION, lines)
+
+    def test_license_file_named_only_by_license_text_passes(self):
+        self.assert_clean(self.attribution(entry("lib/one.c", "sub/LICENSE"), {"lib/one.c": "", "sub/LICENSE": ""}))
+
+    def test_license_file_at_the_top_level_not_named_fails(self):
+        self.assert_only_fail(self.attribution(entry("lib/one.c"), {"lib/one.c": "", "LICENSE.txt": ""}),
+                              "LICENSE.txt: " + NOT_NAMED)
+
+    def test_tracked_file_missing_from_the_work_tree_fails_once(self):
+        root = self.tree({"lib/one.c": "", "lib/two.c": ""}, attribution=entry("lib/one.c lib/*.c lib/two.c"))
+        os.remove(os.path.join(root, "lib/two.c"))
+        status, lines = self.run_lint(root, "check")
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["lib/two.c: tracked by git but missing from the work tree",
+                                             "%s:1: lib/two.c: %s" % (ATTRIBUTION, NO_MATCH)])
+
+    def test_untracked_license_file_need_not_be_named(self):
+        self.assert_clean(self.attribution(entry("lib/one.c"), {"lib/one.c": ""}, untracked={"sub/LICENSE": ""}))
+
+    def test_name_that_only_contains_license_need_not_be_named(self):
+        self.assert_clean(self.attribution(entry("lib/one.c"), {"lib/one.c": "", "sub/NOTLICENSE": "", "sub/copy.txt": ""}))
+
+    def test_top_level_copying_need_not_be_named(self):
+        self.assert_clean(self.attribution(entry("lib/one.c"), {"lib/one.c": "", "COPYING": "MIT\n"}))
+
+    def test_missing_list_fails(self):
+        self.assert_only_fail(self.attribution(None, {WIDGET: guarded(WIDGET_GUARD)}), ATTRIBUTION + ": no such file")
 
 
 class PythonFilesTest(LintTreeTest):
