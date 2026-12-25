@@ -32,7 +32,7 @@ public:
     {
         vValues.reserve(_size);
         vValues.push_back(initial_value);
-        vSorted = vValues;
+        vSorted.push_back(initial_value);
     }
 
     void input(T value)
