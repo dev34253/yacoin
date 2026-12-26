@@ -10,8 +10,9 @@ Usage:
 database writes OUTDIR/clang-tidy/compile_commands.json and
 OUTDIR/cppcheck/compile_commands.json from the compilation database IN: the
 entries of the files under DIR/src/ but those of EXCLUDED, the cppcheck copy
-without the -I paths under the depends prefix. It prints the number of
-entries kept and the number in IN.
+without the -I and -isystem paths (in one word with the option or in the
+next one) under the depends prefix. It prints the number of entries kept and
+the number in IN.
 
 header-filter prints the regular expression of the excluded headers for
 clang-tidy's --exclude-header-filter; cppcheck-options prints cppcheck's
@@ -112,10 +113,11 @@ def without_depends_includes(arguments, directory, prefix):
             skip = False
             continue
         path = None
-        if arg == "-I" and i + 1 < len(arguments):
+        option = next((o for o in ("-isystem", "-I") if arg.startswith(o)), None)
+        if arg == option and i + 1 < len(arguments):
             path, skip = arguments[i + 1], True
-        elif arg.startswith("-I"):
-            path = arg[2:]
+        elif option:
+            path = arg[len(option):]
         if path is not None:
             full = os.path.normpath(os.path.join(directory, path))
             if full == prefix or full.startswith(prefix.rstrip("/") + "/"):

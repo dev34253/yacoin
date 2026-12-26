@@ -329,6 +329,21 @@ class StaticAnalysisTest(unittest.TestCase):
         with open(os.path.join(self.dir, "out", "cppcheck", "compile_commands.json"), encoding="utf8") as f:
             self.assertEqual(json.load(f)[0]["arguments"], ["/usr/bin/g++", "-I/src/src", "-c", "/src/src/sample_a.cpp"])
 
+    def test_system_include_paths(self):
+        """-isystem is treated as -I is, in one word with its path or in two."""
+        kept = ["-isystem/usr/local/include", "-isystem", "/usr/share/sample/include", "-I", "/src/src"]
+        entry = self.entry("/src/src/sample_a.cpp", "-isystem%s/share/../include" % PREFIX, *kept, "-isystem",
+                           "%s/include/sample" % PREFIX, "-I", "%s/include" % PREFIX)
+        source = os.path.join(self.dir, "compile_commands.json")
+        with open(source, "w", encoding="utf8") as f:
+            json.dump([entry], f)
+        status, _, err = self.run_script("database", "--root", ROOT, "--depends-prefix", PREFIX, source,
+                                         os.path.join(self.dir, "out"))
+        self.assertEqual(status, 0, err)
+        with open(os.path.join(self.dir, "out", "cppcheck", "compile_commands.json"), encoding="utf8") as f:
+            self.assertEqual(json.load(f)[0]["arguments"], ["/usr/bin/g++", "-I.", "-I../src/config", "-I/src/src", *kept,
+                                                            "-c", "-o", "x.o", "/src/src/sample_a.cpp"])
+
     def test_database_unreadable_exits_2(self):
         source = os.path.join(self.dir, "compile_commands.json")
         with open(source, "w", encoding="utf8") as f:
