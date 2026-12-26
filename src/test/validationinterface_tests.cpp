@@ -47,7 +47,7 @@ const char* const METHOD_NAMES[METHOD_COUNT] = {
 typedef std::array<int, METHOD_COUNT> Counts;
 
 /** Counts the calls of each of its nine methods */
-struct CountingInterface : public CValidationInterface {
+struct CountingInterface final : public CValidationInterface {
     Counts counts{};
 
     void UpdatedBlockTip(const CBlockIndex*, const CBlockIndex*, bool) override { ++counts[UPDATED_BLOCK_TIP]; }

@@ -11,7 +11,7 @@
   "-Wreorder": 0,
   "-Wsign-compare": 1,
   "-Wstack-protector": 0,
-  "-Wswitch": 1,
+  "-Wswitch": 0,
   "-Wunused-but-set-variable": 0,
   "-Wunused-function": 0,
   "-Wunused-variable": 0

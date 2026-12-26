@@ -1306,23 +1306,6 @@ uint32_t GetFetchFlags(CNode* pfrom) {
     return nFetchFlags;
 }
 
-inline void static SendBlockTransactions(const CBlock& block, const BlockTransactionsRequest& req, CNode* pfrom, CConnman* connman) {
-    BlockTransactions resp(req);
-    for (size_t i = 0; i < req.indexes.size(); i++) {
-        if (req.indexes[i] >= block.vtx.size()) {
-            LOCK(cs_main);
-            Misbehaving(pfrom->GetId(), 100);
-            LogPrintf("Peer %d sent us a getblocktxn with out-of-bounds tx indices", pfrom->GetId());
-            return;
-        }
-
-        resp.txn[i] = std::make_shared<CTransaction>(block.vtx[req.indexes[i]]);
-    }
-    LOCK(cs_main);
-    const CNetMsgMaker msgMaker(pfrom->GetSendVersion());
-    connman->PushMessage(pfrom, msgMaker.Make(NetMsgType::BLOCKTXN, resp));
-}
-
 bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, std::vector<CBlockHeader>& headers, const CChainParams& chainparams, bool punish_duplicate_invalid)
 {
     const CNetMsgMaker msgMaker(pfrom->GetSendVersion());
@@ -1387,12 +1370,10 @@ bool static ProcessHeadersMessage(CNode *pfrom, CConnman *connman, std::vector<C
             std::vector<CHashCalculation> vHashCalc;
             vHashCalc.reserve(nCount);
 
-            int index = 0;
             for (CBlockHeader& header : headers) {
                 CHashCalculation hashCalc(&header, pfrom);
                 vHashCalc.push_back(CHashCalculation());
                 hashCalc.swap(vHashCalc.back());
-                index++;
             }
 
             control.Add(vHashCalc);

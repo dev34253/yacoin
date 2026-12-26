@@ -88,7 +88,7 @@ TX_nm               = 4,
 
     QLineEdit *pTxIDLineEdit, *pBlockHashLineEdit, *pBlockNumberLineEdit;
     QLabel *pQLaverage;
-    char **ppcArrayOfBlockHeaders, **ppcArrayOfTransactionHeaders;
+    const char **ppcArrayOfBlockHeaders, **ppcArrayOfTransactionHeaders;
     bool fBlockEditConnected, fBlockHashEditConnected, fBlkConnected, fTxHashEditConnected,
         fTxConnected;
     void setClientModel(ClientModel *model);

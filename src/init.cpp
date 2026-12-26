@@ -277,6 +277,7 @@ void Shutdown()
  * The execution context the handler is invoked in is not guaranteed,
  * so we restrict handler operations to just touching variables:
  */
+#ifndef WIN32
 static void HandleSIGTERM(int)
 {
     fRequestShutdown = true;
@@ -287,7 +288,6 @@ static void HandleSIGHUP(int)
     fReopenDebugLog = true;
 }
 
-#ifndef WIN32
 static void registerSignalHandler(int signal, void(*handler)(int))
 {
     struct sigaction sa;
@@ -577,7 +577,7 @@ bool AppInitBasicSetup()
     // Minimum supported OS version: Windows 10
     // A failure is non-critical and needs no further attention!
     typedef BOOL (WINAPI *PSETPROCDEPPOL)(DWORD);
-    PSETPROCDEPPOL setProcDEPPol = (PSETPROCDEPPOL)GetProcAddress(GetModuleHandleA("Kernel32.dll"), "SetProcessDEPPolicy");
+    PSETPROCDEPPOL setProcDEPPol = (PSETPROCDEPPOL)(void*)GetProcAddress(GetModuleHandleA("Kernel32.dll"), "SetProcessDEPPolicy");
     if (setProcDEPPol != nullptr) setProcDEPPol(PROCESS_DEP_ENABLE);
 #endif
 

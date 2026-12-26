@@ -3610,6 +3610,8 @@ bool CWallet::CreateTransactionAll(
                             nSequenceIn = lockDuration;
                             break;
                         }
+                        default:
+                            break;
                         }
                     }
 

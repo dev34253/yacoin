@@ -45,24 +45,6 @@ using std::deque;
 // END OF FUNCTIONS USED FOR TOKEN MANAGEMENT SYSTEM
 //
 
-const ::uint32_t 
-    nTestNetGenesisNonce = 0x1F656; // = 128,598 decimal
-/*
-Read best chain
-block.nNonce == 0001F66B
-block.nNonce == 0001F66B (128619 dec) after 31 tries
-block.GetHash() ==
-0bd0495ffce47a76504f338692b70dfcd8fabc5176a49cc646f3f28478b132dc
-block.nBits ==
-0fffff0000000000000000000000000000000000000000000000000000000000
-block.hashMerkleRoot ==
-389003d67b17d9a38a9c83b9289225f5e5469b9f6a2d70fc7c97ee6e8f995f23
-*/
-//
-const int
-    nBigLinearTrailingAverageLength = 2100, // arbitrary but 35 hours
-    nNewBigLinearTrailingAverageLength = 10 * nBigLinearTrailingAverageLength, // 21000 arbitrary but 350 hours!!
-    nExponentialTrailingAverageLength = 8;  //arbitrary
 int nConsecutiveStakeSwitchHeight = 420000;  // see timesamps.h
 
 CBigNum bnProofOfStakeLegacyLimit(~uint256(0) >> 24); 
@@ -89,7 +71,6 @@ struct QueuedBlock {
 // yacoin: increasing Nfactor gradually
 const unsigned char minNfactor = 4;
 const unsigned char maxNfactor = MAXIMUM_N_FACTOR; //30; since uint32_t fails on 07 Feb 2106 06:28:15 GMT when stored as an uint32_t in a block so there is no point going past Nf = 25
-const unsigned char maxNfactorYc1dot0 = 21;
 
 unsigned char GetNfactor(::int64_t nTimestamp, bool fYac1dot0BlockOrTx)
 {

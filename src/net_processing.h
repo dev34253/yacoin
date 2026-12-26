@@ -41,7 +41,8 @@ extern boost::mutex mapHashmutex;
 extern std::map<uint256, uint256> mapHash; // map of (SHA256-hash, chacha-hash)
 extern int nHashCalcThreads;
 
-class PeerLogicValidation : public CValidationInterface, public NetEventsInterface {
+class PeerLogicValidation final : public CValidationInterface, public NetEventsInterface
+{
 private:
     CConnman* const connman;
 
@@ -92,7 +93,7 @@ private:
     CNode* pNode;
 
 public:
-    CHashCalculation() {}
+    CHashCalculation() : pBlock(nullptr), pNode(nullptr) {}
     CHashCalculation(CBlockHeader* pBlock, CNode* pNode) :
         pBlock(pBlock), pNode(pNode) { }
 
