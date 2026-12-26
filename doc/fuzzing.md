@@ -65,7 +65,8 @@ The Debian 13 CI image has clang 19. Its `fuzz-corpus` mode builds the binary an
 
 It configures with `--enable-fuzz --with-asm=no`, `CC=clang CXX=clang++` and
 `-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined` (the flags of the `unit-tests-asan` mode)
-in `CFLAGS`, `CXXFLAGS` and `LDFLAGS`, against the depends of the test modes. The binary is
+in `CFLAGS`, `CXXFLAGS` and `LDFLAGS`, against the depends of the test modes, and with warnings as errors (see
+[`ci/containers/README.md`](../ci/containers/README.md#warnings-as-errors)). The binary is
 `build/docker-debian.13/fuzz-corpus/src/test/fuzz/fuzz`, the logs of the replay are in
 `build/docker-debian.13/fuzz-corpus/fuzz-corpus-logs/`.
 

@@ -190,7 +190,7 @@ system headers and depends headers of the Debian 13 image (on an x86_64 host wit
 ci/containers/clangd.sh --version       # clangd 19 of the image; the editor starts this script as its clangd
 ```
 
-- `./dev.sh container compdb` configures as `unit-tests` does and builds under `bear`, which writes the compile commands of that
+- `./dev.sh container compdb` configures as `unit-tests` does (no warnings as errors) and builds under `bear`, which writes the compile commands of that
   build, with the paths inside the container (`/src/...`); a `compile_commands.json` written by a tool on the host does not work with
   `clangd.sh`. A failed run leaves the earlier file as it was, but from the start of a run until one succeeds the headers generated in
   its build directory are missing for clangd. Like every container mode it runs `autogen.sh` in the tree: run no host build of the same
