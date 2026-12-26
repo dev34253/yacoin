@@ -142,7 +142,14 @@ echo "== Building yacoin for macOS =="
 ./autogen.sh
 # Exported so that configure re-runs started by make also find the depends.
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
-./configure --prefix=/ ${configure_mode[@]+"${configure_mode[@]}"}
+# depends' include directories as system headers, as in entrypoint.sh.
+system_headers=$(shopt -s nullglob; printf -- '-isystem%s ' "$DEPENDS_PREFIX"/share/../include "$DEPENDS_PREFIX"/include/Qt*)
+# These classes stay warnings: deprecated-declarations (src/uint256.h,
+# src/yacoind.cpp; for x86_64 also src/qt/notificator.cpp) and
+# unused-command-line-argument (printed at the link of each program).
+./configure --enable-werror "CPPFLAGS=$system_headers" --prefix=/ \
+    CXXFLAGS="-Wno-error=deprecated-declarations -Wno-error=unused-command-line-argument" \
+    ${configure_mode[@]+"${configure_mode[@]}"}
 make -j"$JOBS"
 echo "== Testing the security check (Mach-O) =="
 MACOS_SDK="$SDK_PATH/$SDK_NAME" SECURITY_CHECK_TESTS_REQUIRE=MACHO python3 -I -B contrib/devtools/test/test_security_check.py -v MachoTests

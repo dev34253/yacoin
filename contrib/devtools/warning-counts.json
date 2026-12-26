@@ -9,7 +9,7 @@
   "-Wparentheses": 0,
   "-Wrange-loop-construct": 0,
   "-Wreorder": 0,
-  "-Wsign-compare": 1,
+  "-Wsign-compare": 0,
   "-Wstack-protector": 0,
   "-Wswitch": 0,
   "-Wunused-but-set-variable": 0,

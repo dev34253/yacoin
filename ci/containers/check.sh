@@ -327,6 +327,11 @@
 #           ci/containers/clangd.sh with the Debian 13 image prints clangd
 #           19's version and ends at the end of its input, leaving no
 #           container
+#           every mode but compdb and warnings, also of the Windows and
+#           macOS images, configures with --enable-werror, depends' include
+#           directory with -isystem and only its own -Wno-error classes; a
+#           planted entrypoint.sh or entrypoint.macos.sh without
+#           --enable-werror fails
 #   ccache  the entrypoint creates the ccache config before anything runs
 #           ccache, with an empty /cache and with none (the Debian 13 image in
 #           its unit-tests mode, the Ubuntu 26.04 image in unit-tests-gcc15,
@@ -2818,6 +2823,8 @@ step_smoke() {
         # (Ubuntu 22.04 image), whole.
         depends_args_checks "$image" "$tag"
         depends_args_plants "$image" "$tag"
+        werror_checks "$image" "$tag"
+        werror_plant "$image" "$tag"
         if [[ "$image" == "$TEST_IMAGE" ]]; then
             compiler_mode_checks "$image" "$tag" unit-tests-clang19
             compiler_mode_plants "$image" "$tag" unit-tests-clang19
@@ -3448,6 +3455,7 @@ smoke_static_analysis() {
     local image="$1" tag="$2" stub="$work/analysis-stub" status args dir got want block start
     local build="/src/build/docker-$1/static-analysis" path
     local flags="--without-gui --enable-ccache --enable-bench CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
+    flags+=" --enable-werror CPPFLAGS=-isystem/src/build/docker-$1/depends/share/../include "
     local marker="== Static analysis: counts per check (full reports in $build/reports) =="
     path=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$tag" | sed -n 's/^PATH=//p')
     # analysis_block <out file>: the lines from the count block's heading to
@@ -3595,7 +3603,7 @@ smoke_clangd() {
 # smoke_warnings <image> <tag> <stub dir>
 smoke_warnings() {
     local image="$1" tag="$2" stub="$3" args flags status
-    local want="--without-gui --enable-ccache CXXFLAGS=-O1 -g CFLAGS=-O1 -g"
+    local want="--without-gui --enable-ccache CXXFLAGS=-O1 -g CFLAGS=-O1 -g CPPFLAGS=-isystem/src/build/docker-$1/depends/share/../include "
     if [[ "$image" != ubuntu.22.04 ]]; then
         make_warnings_stub "$stub" "$tag" '{"-Wunused-variable": 1}'
         expect_status 1 "smoke: $image: warnings is refused (22.04 image only)" \
@@ -3796,7 +3804,9 @@ arm64_mode_checks() {
     docker run --rm "${machine[@]}" "${arm[@]}" -v "$stub:/src" -v "$cache:/cache" -e JOBS=3 "$tag" "$mode" \
         > "$work/out.txt" 2>&1 || true
     args=$(cat "$stub/configure-args" 2>/dev/null || echo "configure did not run")
-    [[ "$args" == "--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/ --without-gui" ]] &&
+    want="--enable-reduce-exports --enable-werror CPPFLAGS=-isystem/src/depends/aarch64-linux-gnu/share/../include "
+    want+=" CXXFLAGS=-fno-canonical-system-headers LDFLAGS=-static-libstdc++ --prefix=/ --without-gui"
+    [[ "$args" == "$want" ]] &&
         pass "smoke: $image: $mode configures with: $args" ||
         { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode configure arguments: $args"; }
     got=$(cat "$stub/depends-args" 2>/dev/null) || got="depends did not run"
@@ -3980,7 +3990,8 @@ compiler_mode_checks() {
     compiler_run 0
     [[ $st == 0 ]] && pass "smoke: $image: $mode exits 0" || { tail -n 5 "$work/out.txt"; fail "smoke: $image: $mode exits 0"; }
     got=$(cat "$d/configure-args" 2>/dev/null) || got="configure did not run"
-    want="--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache $gui"
+    want="--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache $gui --enable-werror"
+    want+=" CPPFLAGS=-isystem$prefix/share/../include "
     [[ "$got" == "$want" ]] && pass "smoke: $image: $mode configures with the release options and tests" ||
         { echo "  got: $got"; echo "  want: $want"; fail "smoke: $image: $mode configures with the release options and tests"; }
     got=$(cat "$d/depends-args" 2>/dev/null) || got="depends did not run"
@@ -4145,6 +4156,51 @@ depends_args_plants() {
     done
 }
 
+# werror_args <arguments> <depends prefix, a pattern> [<option>...]: true when
+# configure's arguments hold --enable-werror, the prefix's include directory
+# with -isystem and exactly these -Wno-error options.
+werror_args() {
+    local args="$1" include=" CPPFLAGS=-isystem$2/share/../include " stays
+    shift 2
+    stays=$(grep -oE -- '-Wno-error[^ ]*' <<< "$args" | tr '\n' ' ') || stays=""
+    [[ " $args " == *" --enable-werror "* && " $args " == *$include* && "${stays% }" == "$*" ]]
+}
+
+# On a stub tree (make_configure_stub), configure gets --enable-werror,
+# depends' include directory with -isystem and no -Wno-error but the one of the
+# AddressSanitizer builds in the image's modes below (<mode>[:<SANITIZE>]; the
+# whole argument list of the other modes is checked elsewhere). With <plant
+# dir>, the entrypoint.sh in it runs in place of the image's.
+# werror_checks <image> <tag> [<plant dir>]
+werror_checks() {
+    local image="$1" tag="$2" plant="${3:-}" d="$work/werror-stub" mode leg args want what
+    local -a opts=(--security-opt seccomp=unconfined) modes=(build build-low-difficulty)
+    [[ -z "$plant" ]] || opts+=(--entrypoint /plant/entrypoint.sh -v "$plant:/plant:ro")
+    [[ "$image" != "$TEST_IMAGE" ]] || modes=(unit-tests no-wallet unit-tests-asan unit-tests-asan:address
+        unit-tests-asan:undefined unit-tests-tsan fuzz-corpus functional-tests functional-tests-asan cov-unit cov-functional)
+    for mode in "${modes[@]}"; do
+        make_configure_stub "$d" "$tag"
+        printf 'cov-unit:\ncov-functional:\n' > "$d/Makefile.am"
+        leg=""; [[ $mode != *:* ]] || leg=${mode#*:}
+        docker run --rm "${opts[@]}" -e SANITIZE="$leg" -v "$d:/src" "$tag" "${mode%%:*}" > "$work/out.txt" 2>&1 || true
+        args=$(cat "$d/configure-args" 2>/dev/null) || args="configure did not run"
+        case "$mode" in *-asan|*-asan:address) want=-Wno-error=maybe-uninitialized ;; *) want="" ;; esac
+        what="smoke: $image: $mode configures with --enable-werror, depends' system headers and ${want:-no -Wno-error}"
+        werror_args "$args" "/src/*" ${want:+"$want"} && pass "$what" ||
+            { echo "  got: $args"; fail "$what"; }
+    done
+    docker run --rm -v "$work:/w" --entrypoint rm "$tag" -rf "/w/${d##*/}"
+}
+
+# werror_plant <image> <tag>: a copy of entrypoint.sh without --enable-werror
+# fails every check of werror_checks, each on the arguments configure got.
+werror_plant() {
+    local dir="$work/entrypoint-plant" out what="smoke: $1: planted entrypoint.sh without --enable-werror fails every check"
+    plant_entrypoint "$dir" '/^ *#/!s/--enable-werror//' || { fail "planted (werror): the copy is unchanged"; return; }
+    out=$(werror_checks "$1" "$2" "$dir") || true
+    [[ "$out" == *"FAIL  "* && "$out" != *"PASS  "* && "$out" != *"configure did not run"* ]] && pass "$what" || fail "$what"
+}
+
 # A stub source tree for the compiler modes: depends records its arguments
 # (DEPENDS_RECORD) and writes the config.site of its prefix with CC and CXX
 # from x86_64_linux_CC and x86_64_linux_CXX, as depends does ("site-cc=<cmd>"
@@ -4255,6 +4311,9 @@ windows_mode_checks() {
     else
         tail -n 5 "$work/out.txt"; fail "smoke: windows: (exit status $status) runs: $steps"
     fi
+    args=$(cat "$stub/configure-args" 2>/dev/null) || args="configure did not run"
+    if werror_args "$args" /src/depends/x86_64-w64-mingw32; then pass "smoke: windows: configure gets the arguments of warnings as errors"
+    else fail "smoke: windows: configure gets the arguments of warnings as errors: $args"; fi
     args=$(cat "$stub/security-tests-args" 2>/dev/null) || args="the tests did not run"
     if [[ "$args" == "PE -v PeTests" ]]; then pass "smoke: windows: runs the security check's tests: $args"
     else fail "smoke: windows: runs the security check's tests: $args (want PE -v PeTests)"; fi
@@ -4425,6 +4484,9 @@ macos_mode_checks() {
                 { echo "  $args"; fail "smoke: macos: $what: depends gets no NO_QT"; }
         fi
         args=$(cat "$d/configure-args" 2>/dev/null) || args="configure did not run"
+        werror_args "$args" "/src/depends/$host" -Wno-error=deprecated-declarations -Wno-error=unused-command-line-argument &&
+            pass "smoke: macos: $what: configure gets the arguments of warnings as errors" ||
+            { echo "  $args"; fail "smoke: macos: $what: configure gets the arguments of warnings as errors"; }
         if [[ -n $gui ]]; then
             [[ " $args " == *"$gui"* ]] && pass "smoke: macos: $what: configure gets --without-gui" ||
                 { echo "  $args"; fail "smoke: macos: $what: configure gets --without-gui"; }
@@ -4570,6 +4632,7 @@ macos_plants() {
         fail "smoke: an unchanged copy of depends/ for the stub's link flags passes every check"
     fi
     plant_macos "$tag" "$a: depends gets NO_QT=1" 's/depends_mode=(NO_QT=1)/depends_mode=()/'
+    plant_macos "$tag" "$a: configure gets the arguments of warnings as errors" 's/ --enable-werror//'
     plant_macos "$tag" "$a: configure gets --without-gui" 's/configure_mode=(--without-gui)/configure_mode=()/'
     plant_macos "$tag" "$a: depends gets HOST=aarch64-apple-darwin" \
         '/^ *build-arm64)/s/HOST_TRIPLET=aarch64-apple-darwin/HOST_TRIPLET=x86_64-apple-darwin15/'

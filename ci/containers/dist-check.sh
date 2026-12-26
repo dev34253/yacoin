@@ -18,8 +18,9 @@
 #      doc/*.md of the tree, README.md and the licence files of the project
 #      and of the vendored code;
 #   3. the tarball unpacked where git finds no repository, configured with
-#      the depends prefix, yacoind, yacoin-cli and test_bitcoin built, and
-#      every unit test suite run (run-unit-suites.sh of the tarball).
+#      the depends prefix and with warnings as errors, yacoind, yacoin-cli
+#      and test_bitcoin built, and every unit test suite run
+#      (run-unit-suites.sh of the tarball).
 # Everything goes to /src/build/docker-<image>/dist, recreated on every run.
 # A failed check stops the script with a non-zero exit status.
 #
@@ -111,8 +112,10 @@ done
 echo "== The tarball: configure, build and unit tests =="
 # genbuild.sh then finds no git repository, as in a tarball unpacked anywhere.
 export GIT_CEILING_DIRECTORIES="$unpacked"
-(cd "$tree" && CONFIG_SITE="$site" ./configure --without-gui --enable-ccache) > "$work/configure.out" 2>&1 ||
+(cd "$tree" && CONFIG_SITE="$site" ./configure --without-gui --enable-ccache --enable-werror \
+    "CPPFLAGS=-isystem$prefix/share/../include") > "$work/configure.out" 2>&1 ||
     { tail -n 20 "$work/configure.out"; die "configure of the tarball failed"; }
+sed -n '/^  werror /p' "$work/configure.out"
 make -C "$tree/src" -j"$JOBS" yacoind yacoin-cli test/test_bitcoin > "$work/make.log" 2>&1 ||
     { grep -m 20 -E 'error|No rule' "$work/make.log" || tail -n 20 "$work/make.log"; die "the build of the tarball failed"; }
 version=$("$tree/src/yacoind" -version) || die "yacoind -version of the tarball's build failed"
