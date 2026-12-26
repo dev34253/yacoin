@@ -42,7 +42,8 @@ These rules apply to every contributor, human or coding agent.
   `test/sanitizer_suppressions/asan-excluded-scripts`. Among others, CI also builds depends, `yacoind`, `yacoin-cli` and
   `test_bitcoin` with gcc 15 (the `unit-tests-gcc15` job, with `yacoin-qt`) and with clang 19 (the `unit-tests-clang19` job) and
   runs every unit test suite on both builds; `./dev.sh container unit-tests-gcc15` and `./dev.sh container unit-tests-clang19`
-  run these builds locally.
+  run these builds locally. The unit tests on arm64 macOS are a workflow of their own, `macos-arm64-tests.yml`, which a maintainer
+  starts by hand (see [`ci/containers/README.md`](ci/containers/README.md#github-actions)).
 - The C and C++ lines a change adds or modifies follow [`.clang-format`](.clang-format). `ci/containers/check.sh --steps format` runs
   locally the check that the `unit-tests` job runs in CI; it compares the work tree with the merge base of `HEAD` and `origin/master` (see
   [`ci/containers/README.md`](ci/containers/README.md#format)). The check covers the lines a change adds or modifies: it fails when
