@@ -23,17 +23,16 @@ Bitcoin Core's documents, which may name macros and types that do not exist here
 | Class, function, method | `ItemList`, `AddItem`; no `C` prefix for a class |
 | Enumerator | `oak_wood` or `OakWood`, not `OAK_WOOD` |
 
-- Code added inside an existing class, function or enum follows the names around it.
+- Test cases, RPC handlers and code added inside an existing class, function or enum follow the names around them.
 - In ported code, Bitcoin Core's names win, inside existing code too.
-- A name that an interface or framework fixes stays as it must be: an override, a serialisation method, a Qt slot connected by name.
-- Existing names stay as they are.
+- A name that an interface or framework fixes stays: an override, a serialisation method, a Qt slot connected by name.
 
 More: [naming conventions][core-style].
 
 ## Casts and integer types
 
 - Use a named or functional cast, not a C-style cast: `int(x)` between integer types; `static_cast` for other types and
-  for a type name of two words, such as `unsigned int`; `reinterpret_cast` or `const_cast` where one is needed.
+  for a type name of two words, such as `unsigned int`; `reinterpret_cast` or `const_cast` where needed.
 - Use `uint8_t` or `int8_t` for bytes. The sign of a bare `char` depends on the platform; use it only for text and for interfaces that
   take `char*`, such as the streams or a third-party API.
 
@@ -159,7 +158,8 @@ More: [threads and synchronization][core-threads].
 
 ## Includes and namespaces
 
-- Include every header whose names a file uses directly, even when another header includes it.
+- Include every header whose names a file uses directly, even when another header includes it; a Boost header only within the
+  limit the `lint` step of `ci/containers/check.sh` sets.
 - Put code in the `.cpp` file, except for templates and functions that must be inlined for speed. One-line accessors in the class are
   fine.
 - Do not add `using namespace`; write `std::string`.
@@ -170,8 +170,7 @@ More: [source code organization][core-source].
 ## Commits
 
 - Make one change per commit. Each commit builds.
-- Keep moves, renames and formatting apart from changes in behaviour. In consensus-critical code the rule at the top of this
-  guide comes first.
+- Keep moves, renames and formatting apart from changes in behaviour. In consensus-critical code the rule at the top comes first.
 - The message says what the commit changes and why, within the rules of [`CONTRIBUTING.md`](../CONTRIBUTING.md#rules).
 
 More: [committing patches][core-commits].
