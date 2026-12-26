@@ -3,6 +3,8 @@ name: macOS arm64 tests
 # Runs the arm64 macOS programs of a run of yacoinbuildmultiplatform.yml on a
 # GitHub-hosted arm64 macOS runner. Started by hand only.
 on:
+  push:
+    branches: ['scratch/**']
   workflow_dispatch:
     inputs:
       run_id:
