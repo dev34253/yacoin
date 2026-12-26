@@ -31,7 +31,7 @@ jobs:
       - name: choose the run
         id: run
         env:
-          RUN_ID: ${{ inputs.run_id }}
+          RUN_ID: 1
           GH_TOKEN: ${{ github.token }}
         run: ci/containers/macos-arm64-choose-run.sh
   unit-tests-macos-arm64:
