@@ -114,15 +114,13 @@
 #     one step of one job runs this script, with no if: on the step or the
 #     job. Planted copies of the workflow, each with one change, must fail
 #     their named check;
-#   - unit-tests-macos-arm64 needs exactly build-macos-arm64, runs on
-#     macos-26, has no if: and only contents: read, downloads exactly the
-#     three arm64 programs (name and path only, from this run), which
-#     build-macos-arm64 uploads (test_bitcoin too), makes them executable,
-#     runs macos-arm64-tests.sh on them in one step as written here, and
-#     uploads its LOGDIR only on failure, named per attempt; it runs no
-#     docker, image step or cache; all-jobs-passed.sh's NO_RUNNER_JOB is that
-#     job. Planted copies, each with one change, must fail their named check;
-#   - the workflow has 23 jobs.
+#   - every job of the workflow runs on an ubuntu- runner, and it has 22 jobs;
+#   - the workflow macos-arm64-tests.yml has the jobs choose-run and
+#     unit-tests-macos-arm64, and its lines before jobs: and both jobs are
+#     written as expected; build-macos-arm64 of the main workflow uploads the
+#     three programs it downloads, and macos-arm64-choose-run.sh names them
+#     and the main workflow. Planted copies, each with one change, must fail
+#     their named check.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1589,11 +1587,9 @@ aggregate_job="  all-jobs-passed:
         run: ci/containers/all-jobs-passed.sh"
 layout="the workflow's jobs are plain keys at two spaces"
 
-# aggregate_checks <workflow>: the checks of the workflow's jobs and of
-# all-jobs-passed, the job that needs every other job.
-aggregate_checks() {
-    local recs line bad others needed text
-    recs=$(cache_records "$1")
+# layout_checks <workflow>: the checks of how the workflow's jobs are written.
+layout_checks() {
+    local line bad
     # Every line at two spaces under jobs: is a job key the checks here read,
     # and jobs: is the last top-level key: no line after it starts in
     # column 0 but blank lines and comments.
@@ -1606,6 +1602,19 @@ aggregate_checks() {
         while IFS= read -r line; do fail "$layout: $line"; done <<< "$bad"
     fi
     check "the workflow holds no continue-on-error" test -z "$(grep -F continue-on-error "$1" || true)"
+}
+runners="every job runs on an ubuntu- runner"
+
+# aggregate_checks <workflow>: the checks of the workflow's jobs and of
+# all-jobs-passed, the job that needs every other job.
+aggregate_checks() {
+    local recs others needed text labels
+    recs=$(cache_records "$1")
+    layout_checks "$1"
+    # One runs-on: per job, each with an ubuntu- label on its line.
+    labels=$(sed -n 's/^    runs-on:/&/p' "$1")
+    check "$runners" test "$(grep -cE '^    runs-on: ubuntu-[a-z0-9.-]+$' <<< "$labels"):$(wc -l <<< "$labels")" = \
+        "$(awk -F'\t' '$1 == "J" && $3 == "name" { n++ } END { print n ":" n }' <<< "$recs")"
     others=$(awk -F'\t' '$1 == "J" && $3 == "name" && $2 != "all-jobs-passed" { print $2 }' <<< "$recs" | LC_ALL=C sort)
     needed=$(awk -F'\t' '$1 == "J" && $2 == "all-jobs-passed" && $3 == "needs" { print $4 }' <<< "$recs" | LC_ALL=C sort)
     check "all-jobs-passed needs every other job and nothing else" test "$needed" = "$others"
@@ -1645,16 +1654,72 @@ tag_test_steps() {
 echo "== the workflow's jobs and all-jobs-passed =="
 aggregate_checks "$wf"
 
-# The job that runs the arm64 macOS programs on an arm64 macOS runner.
+# The workflow that runs the arm64 macOS programs on an arm64 macOS runner:
+# its lines before jobs: and its two jobs as written, without comments and
+# blank lines.
+mwf="$ROOT/.github/workflows/macos-arm64-tests.yml"
 mt_job=unit-tests-macos-arm64
-mt_label=macos-26
-mt_bindir=build/macos-arm64/bin
-mt_logdir=build/macos-arm64/unit-test-logs
-mt_run="/bin/bash ci/containers/macos-arm64-tests.sh $mt_bindir $mt_logdir \"\$(sysctl -n hw.ncpu)\""
-mt_chmod="chmod +x $mt_bindir/yacoind $mt_bindir/yacoin-cli $mt_bindir/test_bitcoin"
 mt_artifacts="test_bitcoin-macos-arm64 yacoin-cli-macos-arm64 yacoind-macos-arm64"
-mt_download="actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0"
-mt_upload_name="unit-test-logs-macos-arm64-\${{ github.run_attempt }}"
+mt_head="name: macOS arm64 tests
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: \"Run id of the main workflow; empty: the newest master run whose all-jobs-passed succeeded\"
+        type: string
+        required: false
+permissions:
+  contents: read
+  actions: read"
+mt_choose="  choose-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run_id: \${{ steps.run.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: choose the run
+        id: run
+        env:
+          RUN_ID: \${{ inputs.run_id }}
+          GH_TOKEN: \${{ github.token }}
+        run: ci/containers/macos-arm64-choose-run.sh"
+# mt_download <artifact>: the step that downloads it.
+mt_download() {
+    echo "      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
+        with:
+          name: $1
+          path: build/macos-arm64/bin
+          run-id: \${{ needs.choose-run.outputs.run_id }}
+          github-token: \${{ github.token }}"
+}
+mt_tests="  $mt_job:
+    needs: choose-run
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+$(mt_download yacoind-macos-arm64)
+$(mt_download yacoin-cli-macos-arm64)
+$(mt_download test_bitcoin-macos-arm64)
+      - name: make the programs executable
+        run: chmod +x build/macos-arm64/bin/yacoind build/macos-arm64/bin/yacoin-cli build/macos-arm64/bin/test_bitcoin
+      - name: run the programs and the unit tests
+        timeout-minutes: 10
+        run: /bin/bash ci/containers/macos-arm64-tests.sh build/macos-arm64/bin build/macos-arm64/unit-test-logs \"\$(sysctl -n hw.ncpu)\"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        if: failure()
+        with:
+          name: unit-test-logs-macos-arm64-\${{ github.run_attempt }}
+          path: build/macos-arm64/unit-test-logs
+          if-no-files-found: error
+          retention-days: 14"
+# written: the lines of its input but the comments and blank lines.
+written() { grep -vE '^[[:space:]]*(#|$)'; }
 # step_records <workflow> <job>: one tab-separated line per key of each step
 # of the job, "<step number>\t<key>\t<value>", the keys under with: as
 # with.<key>, from the layout the workflow is written in (steps at
@@ -1674,67 +1739,35 @@ step_records() {
     line ~ /^          [^ ]/ && sec == "with" { kv(line, "with."); next }
     { printf "%d\tother\t%s\n", n, trim(line) }'
 }
-# macos_test_checks <workflow>: the checks of the job that runs the arm64
-# macOS programs.
+# macos_test_checks <workflow>: the checks of the workflow that runs the
+# arm64 macOS programs.
+mt_jobs="the workflow has the jobs choose-run and $mt_job"
 macos_test_checks() {
-    local recs text steps n ok names keys run words got build_uploads name
-    recs=$(cache_records "$1")
-    text=$(job_text_of "$1" "$mt_job")
-    steps=$(step_records "$1" "$mt_job")
-    jfield() { awk -F'\t' -v j="$mt_job" -v f="$1" '$1 == "J" && $2 == j && $3 == f { print $4 }' <<< "$recs"; }
-    # sfield <n> <key>: the value of a key of step n; snums <key> <value regex>: the steps with a matching key.
-    sfield() { awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { print $3 }' <<< "$steps"; }
-    snums() { awk -F'\t' -v k="$1" -v v="$2" '$2 == k && $3 ~ v { print $1 }' <<< "$steps"; }
-    check "$mt_job: needs exactly build-macos-arm64" test "$(jfield needs)" = build-macos-arm64
-    check "$mt_job: runs on $mt_label" test "$(grep '^    runs-on:' <<< "$text")" = "    runs-on: $mt_label"
-    check "$mt_job: has no if:" test -z "$(jfield if)"
-    check "$mt_job: permissions are exactly contents: read" test "$(jfield perm)" = "contents: read"
-    # The downloads: the three programs of this run, by name only.
-    ok=1 names=""
-    for n in $(snums uses '^actions/download-artifact'); do
-        [[ "$(sfield "$n" uses)" == "$mt_download" ]] || ok=0
-        keys=$(awk -F'\t' -v n="$n" '$1 == n && $2 ~ /^with\./ { print $2 }' <<< "$steps" | LC_ALL=C sort | tr '\n' ' ')
-        [[ "$keys" == "with.name with.path " && "$(sfield "$n" with.path)" == "$mt_bindir" ]] || ok=0
-        names+="$(sfield "$n" with.name)"$'\n'
-    done
-    [[ "$(LC_ALL=C sort <<< "${names%$'\n'}" | tr '\n' ' ')" == "$mt_artifacts " ]] || ok=0
-    check "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" test "$ok" = 1
-    # Each of them is an upload of build-macos-arm64, test_bitcoin too.
+    layout_checks "$1"
+    check "$mt_jobs" test "$(cache_records "$1" | awk -F'\t' '$1 == "J" && $3 == "name" { print $2 }' | xargs)" = "choose-run $mt_job"
+    check "the lines before jobs: are written as expected" test "$(sed '/^jobs:/,$d' "$1" | written)" = "$mt_head"
+    check "choose-run is written as expected" test "$(job_text_of "$1" choose-run | written)" = "$mt_choose"
+    check "$mt_job is written as expected" test "$(job_text_of "$1" "$mt_job" | written)" = "$mt_tests"
+}
+# macos_upload_checks <workflow>: build-macos-arm64 uploads the programs that
+# the workflow above downloads, test_bitcoin too.
+macos_upload_checks() {
+    local build_uploads name ok=1
     build_uploads=$(step_records "$1" build-macos-arm64 |
         awk -F'\t' '$2 == "with.name" { name[$1] = $3 } $2 == "with.path" { path[$1] = $3 }
                     $2 == "with.if-no-files-found" { nf[$1] = $3 }
                     END { for (n in name) print name[n] "\t" path[n] "\t" nf[n] }')
-    ok=1
     for name in $mt_artifacts; do grep -q "^$name"$'\t' <<< "$build_uploads" || ok=0; done
     grep -qxF "test_bitcoin-macos-arm64"$'\t'"\${{ github.workspace }}/release-root/bin/test_bitcoin"$'\t'error \
         <<< "$build_uploads" || ok=0
     check "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" test "$ok" = 1
-    # The test step: the script on the downloaded programs, as written here.
-    n=$(snums run 'macos-arm64-tests\.sh')
-    ok=0
-    if [[ -n "$n" && "$n" != *$'\n'* && "$(sfield "$n" run)" == "$mt_run" && -z "$(sfield "$n" if)" ]]; then ok=1; fi
-    check "$mt_job: one step runs '$mt_run', without if:" test "$ok" = 1
-    run=$(sfield "${n%%$'\n'*}" run)
-    read -ra words <<< "$run"
-    # The logs: uploaded only on failure, from the LOGDIR the test step passes.
-    ok=0
-    n=$(snums uses '^actions/upload-artifact')
-    if [[ -n "$n" && "$n" != *$'\n'* ]]; then
-        keys=$(awk -F'\t' -v n="$n" '$1 == n && $2 ~ /^with\./ { print $2 }' <<< "$steps" | LC_ALL=C sort | tr '\n' ' ')
-        got="$(sfield "$n" if)|$keys|$(sfield "$n" with.name)|$(sfield "$n" with.path)|"
-        got+="$(sfield "$n" with.if-no-files-found)|$(sfield "$n" with.retention-days)"
-        [[ "$got" == "failure()|with.if-no-files-found with.name with.path with.retention-days |$mt_upload_name|${words[3]:-}|error|14" ]] && ok=1
-    fi
-    check "$mt_job: one upload, on failure only, of the LOGDIR of the test step" test "$ok" = 1
-    check "$mt_job: makes the three programs executable" test "$(snums run '^chmod ' | wc -l):$(sfield "$(snums run '^chmod ')" run)" = "1:$mt_chmod"
-    ok=1
-    grep -qE '^[[:space:]]*(- )?(run: )?docker |yacoin-build-image|actions/cache|^ +publish:|^ +IMAGE:' <<< "$text" && ok=0
-    check "$mt_job: runs no docker, no image step, no cache, no publish" test "$ok" = 1
-    check "all-jobs-passed.sh: its NO_RUNNER_JOB is $mt_job, a job on $mt_label" \
-        test "$(sed -n 's/^NO_RUNNER_JOB=//p' "$HERE/all-jobs-passed.sh")|$(job_text_of "$1" "$mt_job" | grep -c "^    runs-on: $mt_label$")" = "$mt_job|1"
 }
-echo "== the arm64 macOS test job =="
-macos_test_checks "$wf"
+echo "== macos-arm64-tests.yml =="
+macos_test_checks "$mwf"
+macos_upload_checks "$wf"
+check "macos-arm64-choose-run.sh: its WORKFLOW is ${wf##*/}" test "$(sed -n 's/^WORKFLOW=//p' "$choose")" = "${wf##*/}"
+check "macos-arm64-choose-run.sh: its PROGRAMS are the three programs $mt_job downloads" \
+    test "$(sed -n 's/^PROGRAMS=(\(.*\))$/\1/p' "$choose" | tr ' ' '\n' | LC_ALL=C sort | xargs)" = "$mt_artifacts"
 
 # image_step_checks <workflow>: each job that runs docker, or has an image
 # step, has exactly one image step and runs docker.
@@ -1775,8 +1808,6 @@ compiler_job_checks() {
 echo "== the compiler jobs =="
 compiler_job_checks "$wf"
 
-# plant <check> <job> <sed script>: a copy of the workflow with the script
-# applied to one job's lines must fail <check>.
 # static-analysis: the job of the static-analysis mode.
 analysis_if="static-analysis runs only on a push to master or to a scratch/ branch"
 analysis_env="all-jobs-passed's ANALYSIS_PUSH is static-analysis's if:"
@@ -1830,16 +1861,25 @@ analysis_job_checks() {
         up && /static-analysis/' "$1")"
 }
 
+# main_checks <workflow>: the checks of the main workflow.
+main_checks() {
+    cache_checks "$1"; aggregate_checks "$1"; image_step_checks "$1"; image_checks "$1"
+    macos_upload_checks "$1"; compiler_job_checks "$1"; analysis_job_checks "$1"
+}
+# plant <check> <job> <sed script>: a copy of plant_wf with the script applied
+# to one job's lines, or for the job head to the lines before jobs:, must fail
+# <check> of plant_checks.
+plant_wf="$wf" plant_checks=main_checks
 plant() {
     local want="$1" job="$2" script="$3" range copy="$work/planted.yml" out
     range=$(awk -v name="  $job:" '$0 == name { s = NR; next }
                                    s && /^  [A-Za-z0-9_-]+:$/ { print s "," NR - 1; done = 1; exit }
-                                   END { if (s && !done) print s ",$" }' "$wf")
+                                   END { if (s && !done) print s ",$" }' "$plant_wf")
+    [[ "$job" != head ]] || range="1,/^jobs:$/"
     if [[ -z "$range" ]]; then fail "planted ($want): the workflow has no job $job"; return; fi
-    sed -e "$range{" -e "$script" -e "}" "$wf" > "$copy"
-    if cmp -s "$wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
-    out=$(cache_checks "$copy"; aggregate_checks "$copy"; image_step_checks "$copy"; image_checks "$copy"
-          macos_test_checks "$copy"; compiler_job_checks "$copy"; analysis_job_checks "$copy") || true
+    sed -e "$range{" -e "$script" -e "}" "$plant_wf" > "$copy"
+    if cmp -s "$plant_wf" "$copy"; then fail "planted ($want): the copy is unchanged"; return; fi
+    out=$("$plant_checks" "$copy") || true
     check "planted copy of $job fails: $want" grep -qxF "FAIL  $want" <<< "$out"
 }
 plant "unit-tests: one image step, and it runs docker" unit-tests \
@@ -1963,47 +2003,35 @@ continued='  new-job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "ech
 plant "$layout: x\"" fuzz-corpus "/^  fuzz-corpus:$/i\\$continued"
 plant "$layout:   hidden-job:  # x" fuzz-corpus "/^  fuzz-corpus:$/i\\$continued"
 
-plant "$mt_job: needs exactly build-macos-arm64" "$mt_job" "/^    needs: /d"
-plant "$mt_job: needs exactly build-macos-arm64" "$mt_job" "s/^    needs: build-macos-arm64$/    needs: build-macos/"
-plant "$mt_job: runs on $mt_label" "$mt_job" "s/^    runs-on: $mt_label$/    runs-on: macos-latest/"
-plant "$mt_job: runs on $mt_label" "$mt_job" "s/^    runs-on: $mt_label$/    runs-on: macos-15/"
-plant "$mt_job: has no if:" "$mt_job" "/^    timeout-minutes: /a\    if: \${{ github.event_name == 'push' }}"
-plant "$mt_job: permissions are exactly contents: read" "$mt_job" "/^      contents: read$/a\      actions: write"
-plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
-    "s/^          name: yacoin-cli-macos-arm64$/          name: yacoind-macos/"
-plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
-    "s|^          path: $mt_bindir$|&\n          run-id: 1|"
-plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
-    "s/^          name: test_bitcoin-macos-arm64$/          pattern: test_bitcoin-macos-arm64/"
-plant "$mt_job: downloads exactly the three arm64 programs of this run (name and path only)" "$mt_job" \
-    "s/^          name: yacoind-macos-arm64$/          name: yacoind-macos-arm64\n          github-token: x/"
+plant "$runners" warnings "s/^    runs-on: ubuntu-latest$/    runs-on: macos-26/"
+plant "$runners" warnings "s/^    runs-on: ubuntu-latest$/    runs-on:\n      - macos-26/"
 plant "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" build-macos-arm64 \
     "s|/release-root/bin/test_bitcoin$|/release-root/bin/yacoind|"
 plant "build-macos-arm64: uploads the three programs $mt_job downloads, test_bitcoin too" build-macos-arm64 \
     "s/^          name: test_bitcoin-macos-arm64$/          name: test_bitcoin/"
-plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" "s/^        if: failure()$/        if: always()/"
-plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" "/^        if: failure()$/d"
-plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
-    "s|^          path: $mt_logdir$|          path: build/macos-arm64/logs|"
-plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
-    "s| $mt_logdir \"| build/macos-arm64/logs \"|"
-plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
-    "s/^          if-no-files-found: error$/          if-no-files-found: warn/"
-plant "$mt_job: one upload, on failure only, of the LOGDIR of the test step" "$mt_job" \
-    "s/-\${{ github\.run_attempt }}$//"
-plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" "s/hw\.ncpu)\"$/hw.ncpu)\" || true/"
-plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" "s|^        run: /bin/bash ci/|        run: bash ci/|"
-plant "$mt_job: one step runs '$mt_run', without if:" "$mt_job" \
-    "s|^        run: /bin/bash ci/|        if: \${{ github.event_name == 'push' }}\n&|"
-plant "$mt_job: makes the three programs executable" "$mt_job" "s| $mt_bindir/test_bitcoin$||"
-plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
-    "s|^        run: chmod +x |        run: docker run --rm x \&\& chmod +x |"
-plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
-    "/^    steps:$/a\      - uses: ./.github/actions/yacoin-build-image"
-plant "$mt_job: runs no docker, no image step, no cache, no publish" "$mt_job" \
-    "/^    steps:$/a\      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0"
-plant "all-jobs-passed.sh: its NO_RUNNER_JOB is $mt_job, a job on $mt_label" "$mt_job" "s/^  $mt_job:$/  $mt_job-x:/"
-plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - $mt_job$/d"
+
+# The workflow macos-arm64-tests.yml.
+plant_wf="$mwf" plant_checks=macos_test_checks
+plant "the lines before jobs: are written as expected" head "/^  workflow_dispatch:$/i\  push:"
+plant "the lines before jobs: are written as expected" head "s/^  actions: read$/  actions: write/"
+plant "$mt_jobs" "$mt_job" "/^  $mt_job:$/i\\$new_job"
+plant "$layout:   new-job:  # x" "$mt_job" "/^  $mt_job:$/i\\${new_job/new-job:/new-job:  # x}"
+plant "the workflow holds no continue-on-error" "$mt_job" "/^    timeout-minutes: 20$/a\    continue-on-error: true"
+plant "choose-run is written as expected" choose-run "/^          persist-credentials: false$/d"
+mt_plant() { plant "$mt_job is written as expected" "$mt_job" "$1"; }
+mt_plant "/^      - name: run the programs and the unit tests$/i\      - run: echo \"X=1\" >> \"\$GITHUB_ENV\""
+mt_plant "/^        timeout-minutes: 10$/a\        env:\n          X: 1"
+mt_plant "s/^    runs-on: macos-26$/    runs-on: macos-latest/"
+mt_plant "s/^          name: yacoin-cli-macos-arm64$/          name: yacoind-macos/"
+mt_plant "/^          name: yacoind-macos-arm64$/,/run-id:/{/run-id:/d}"
+mt_plant "/^          name: yacoind-macos-arm64$/,/run-id:/s/run-id: .*/run-id: \${{ github.run_id }}/"
+mt_plant "/^          name: yacoind-macos-arm64$/,/github-token:/s/github-token: .*/github-token: x/"
+mt_plant "s/hw\.ncpu)\"$/hw.ncpu)\" || true/"
+mt_plant "s| build/macos-arm64/bin/test_bitcoin$||"
+mt_plant "s/^        if: failure()$/        if: always()/"
+mt_plant "/^    timeout-minutes: 20$/a\    permissions:\n      contents: read"
+mt_plant "/^    steps:$/a\      - uses: ./.github/actions/yacoin-build-image"
+plant_wf="$wf" plant_checks=main_checks
 
 # The compiler jobs.
 plant "unit-tests-gcc15: runs the ubuntu.26.04 image" unit-tests-gcc15 "s/^      IMAGE: ubuntu\.26\.04$/      IMAGE: debian.13/"
@@ -2048,7 +2076,7 @@ plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "
 
 # A job added or removed is a deliberate change of this number.
 jobs=$(awk '/^jobs:$/ { on = 1; next } on && /^  [A-Za-z0-9_-]+:$/ { n++ } END { print n + 0 }' "$wf")
-check "${wf#"$ROOT"/}: 23 jobs ($jobs)" test "$jobs" = 23
+check "${wf#"$ROOT"/}: 22 jobs ($jobs)" test "$jobs" = 22
 action="$ROOT/.github/actions/yacoin-build-image/action.yml"
 check "the image action computes the tag with image-tag.sh" grep -q 'ci/containers/image-tag.sh' "$action"
 for wf in "$ROOT"/.github/workflows/*.yml; do image_step_checks "$wf"; done

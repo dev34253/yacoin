@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs the cross-built arm64 macOS programs: yacoind -version, yacoin-cli
 # -version and all unit test suites of test_bitcoin
-# (contrib/devtools/run-unit-suites.sh). The CI job unit-tests-macos-arm64
-# runs it on an arm64 macOS runner with macOS's /bin/bash (3.2).
+# (contrib/devtools/run-unit-suites.sh). The job unit-tests-macos-arm64 of
+# the workflow macos-arm64-tests.yml runs it on an arm64 macOS runner with
+# macOS's /bin/bash (3.2).
 #
 # Usage: ci/containers/macos-arm64-tests.sh BINDIR LOGDIR JOBS
 #
