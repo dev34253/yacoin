@@ -260,7 +260,8 @@
 #           counts of the values file, fails naming the class and location
 #           when a class is above its value, fails when the build fails, made
 #           no yacoind, yacoin-cli or test_bitcoin or printed no warning, and
-#           stops before the build on a malformed values file; depends gets
+#           stops before the build on a malformed values file or when the
+#           compile line of src/init.cpp lacks -Wall or -Wextra; depends gets
 #           exactly its arguments (make's -j and every command-line
 #           variable) in unit-tests, compdb and static-analysis (Debian 13
 #           image; with
@@ -3651,6 +3652,13 @@ smoke_warnings() {
         docker run --rm -v "$stub:/src" "$tag" warnings
     grep -q 'error: .*no warnings in the log' "$work/out.txt" ||
         fail "smoke: $image: warnings without a warning gave no 'error: ' message"
+    for flags in no-wall no-wextra; do
+        make_warnings_stub "$stub" "$tag" '{"-Wunused-variable": 1}' 0 "$flags"
+        expect_status 1 "smoke: $image: warnings stops when the compiles lack a warning flag ($flags)" \
+            docker run --rm -v "$stub:/src" "$tag" warnings
+        grep -qxF 'error: src/libyacoin_server_a-init.o is compiled without -Wall or -Wextra' "$work/out.txt" && [[ ! -f "$stub/make-flags" ]] ||
+            fail "smoke: $image: warnings without a warning flag ($flags) gave no 'error: ' message or built"
+    done
     make_warnings_stub "$stub" "$tag" '{'
     expect_status 1 "smoke: $image: warnings stops on a malformed values file" \
         docker run --rm -v "$stub:/src" "$tag" warnings
@@ -4250,13 +4258,16 @@ make_compiler_stub() {
 # Makefile whose build records make's flags in /src/make-flags, prints one
 # warning line (with "no-warning" none), leaves src/yacoind, src/yacoin-cli
 # and src/test/test_bitcoin (with "no-binary" no test_bitcoin) and exits
-# with <make status> (default 0).
-# make_warnings_stub <dir> <tag> <values> [make status] [no-warning|no-binary]
+# with <make status> (default 0); its src/Makefile compiles
+# libyacoin_server_a-init.o with -Wall and -Wextra (with "no-wall" or
+# "no-wextra" without that one).
+# make_warnings_stub <dir> <tag> <values> [make status] [no-warning|no-binary|no-wall|no-wextra]
 make_warnings_stub() {
-    local d="$1" tag="$2" bins="src/yacoind src/yacoin-cli src/test/test_bitcoin" line
+    local d="$1" tag="$2" bins="src/yacoind src/yacoin-cli src/test/test_bitcoin" line flags="-Wall -Wextra"
     line=$'\t@echo "../../../../src/example.cpp:10:5: warning: unused variable \'x\' [-Wunused-variable]"'
     [[ "${5:-}" != no-warning ]] || line=$'\t@echo "nothing to report"'
     [[ "${5:-}" != no-binary ]] || bins="src/yacoind src/yacoin-cli"
+    case "${5:-}" in no-wall) flags="-Walloca -Wextra" ;; no-wextra) flags="-Wall -Wextra-semi" ;; esac
     make_configure_stub "$d" "$tag"
     cp "$ROOT/contrib/devtools/warning-count.py" "$d/contrib/devtools/"
     printf '%s\n' "$3" > "$d/contrib/devtools/warning-counts.json"
@@ -4264,7 +4275,9 @@ make_warnings_stub() {
     printf '%s\n' 'all:' $'\t@echo "$(MAKEFLAGS)" > /src/make-flags' "$line" $'\t@mkdir -p src/test' \
         $'\t@for f in '"$bins"$'; do : > $$f; chmod +x $$f; done' $'\t@exit '"${4:-0}" > "$d/stub.mk"
     # shellcheck disable=SC2016 # expanded by the stub
-    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'cp /src/stub.mk Makefile' > "$d/configure"
+    printf '%s\n' '#!/bin/sh' 'echo "$@" > /src/configure-args' 'cp /src/stub.mk Makefile' \
+        'mkdir -p src; cp /src/stub-src.mk src/Makefile' > "$d/configure"
+    printf 'libyacoin_server_a-init.o:\n\t@g++ %s -c -o $@ init.cpp\n' "$flags" > "$d/stub-src.mk"
     chmod +x "$d/configure"
 }
 

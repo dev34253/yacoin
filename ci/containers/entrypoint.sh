@@ -114,7 +114,9 @@
 #                     on it with contrib/devtools/warning-counts.json: fails
 #                     when a class of warnings has more unique locations than
 #                     recorded, or none recorded (Markdown tables in
-#                     <builddir>/warning-count.md). Ubuntu 22.04 image only
+#                     <builddir>/warning-count.md). It stops before the build
+#                     when make's compile line of src/init.cpp lacks -Wall or
+#                     -Wextra. Ubuntu 22.04 image only
 #   unit-tests-gcc15  depends with Qt, built with the image's gcc 15 into
 #                     /src/build/docker-<image>/depends-unit-tests-gcc15,
 #                     configure with the release build's configure options
@@ -896,6 +898,13 @@ else
             # replays, reach the log as one block, never split by the lines
             # of a compile running in parallel.
             log="$builddir/build.log"
+            # A log without warnings says something only when the compiles get
+            # configure's warning flags, which one compile line shows. The
+            # line itself is not printed.
+            object=libyacoin_server_a-init.o
+            line=$(make -C "$builddir/src" -n V=1 "$object" 2>&1) && line=$(grep -m1 -- ' -c ' <<< "$line") ||
+                die "make names no compile line for src/$object"
+            [[ " $line " == *" -Wall "* && " $line " == *" -Wextra "* ]] || die "src/$object is compiled without -Wall or -Wextra"
             echo "== Building the default targets; the output goes to $log =="
             status=0
             make -C "$builddir" -j"$JOBS" --output-sync=target > "$log" 2>&1 || status=$?
