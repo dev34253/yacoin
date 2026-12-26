@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests of image-tag.sh and of the CI workflow's use of its tags. Quick, no
-# Docker needed.
+# Tests of image-tag.sh, of the CI workflows and of the scripts of their
+# jobs. Needs curl, jq and python3, no Docker.
 #
 # Usage: ci/containers/test-image-tag.sh
 #
@@ -100,6 +100,14 @@
 #     directory; exits 1 when a -version run or a suite fails, after running
 #     every part; names a missing or not executable program and runs nothing;
 #     exits 2 for a wrong number of arguments;
+#   - macos-arm64-choose-run.sh, against a local server in place of the
+#     GitHub API: without a run id it takes the newest master run whose
+#     all-jobs-passed succeeded; it takes a given run of any event, branch
+#     and result; it exits 1 with one ::error:: line and gives no run id when
+#     the id is not a number, the run is unknown, of another workflow or not
+#     of this repository, a program is missing or expired, no master run
+#     fits, or the API gives an error or an answer that does not fit; it
+#     tries a read that ends with HTTP 503 again, 4 tries in all;
 #   - the workflow's jobs are plain keys at two spaces under jobs:, the last
 #     top-level key; the workflow holds no continue-on-error; all-jobs-passed
 #     needs every other job, runs always and is written as expected; exactly
@@ -127,7 +135,8 @@ fail() { echo "FAIL  $*"; failures+=("$*"); }
 check() { local what="$1"; shift; if "$@"; then pass "$what"; else fail "$what"; fi; }
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/yacoin-tag-test.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
+api_pid=""
+trap '[[ -z "$api_pid" ]] || kill "$api_pid" || true; rm -rf "$work"' EXIT
 
 mapfile -t images < <(cd "$HERE" && ls Dockerfile.* | sed 's/^Dockerfile\.//')
 (( ${#images[@]} > 0 )) || { echo "no Dockerfiles in $HERE" >&2; exit 1; }
@@ -899,6 +908,180 @@ mat_run "$d/elsewhere" -- ../bin ../logs-elsewhere 1
 check "macos-arm64-tests.sh: from another working directory: exit 0" test "$st" = 0
 check "macos-arm64-tests.sh: from another working directory: both suites pass" \
     has_line "2 passed, 0 failed (logs: ../logs-elsewhere/suites)"
+
+echo "== macos-arm64-choose-run.sh =="
+choose="$HERE/macos-arm64-choose-run.sh"
+# A server on 127.0.0.1 in place of the GitHub API. It answers a request
+# whose path and query, with _ for /, are the name of a file in $api with
+# that file, any other with 404, and one without the token x with 401. While
+# <file>.503 holds a number above 0, it answers 503 and counts it down. It
+# writes every request to calls.
+api="$work/api"
+mkdir -p "$api"
+cat > "$work/api-server.py" <<'END'
+import http.server
+import os
+import sys
+
+root = sys.argv[1]
+
+
+class Api(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(root + "/calls", "a") as calls:
+            calls.write(self.path + "\n")
+        name = root + "/" + self.path.replace("/", "_")
+        code, body, left = 404, b"{}", 0
+        if os.path.exists(name + ".503"):
+            with open(name + ".503") as f:
+                left = int(f.read())
+        if self.headers["Authorization"] != "Bearer x":
+            code = 401
+        elif left > 0:
+            code = 503
+            with open(name + ".503", "w") as f:
+                f.write(str(left - 1))
+        elif os.path.exists(name):
+            code = 200
+            with open(name, "rb") as f:
+                body = f.read()
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Api)
+with open(root + "/../api-port.new", "w") as f:
+    f.write(str(server.server_address[1]))
+os.rename(root + "/../api-port.new", root + "/../api-port")
+server.serve_forever()
+END
+python3 -I -B "$work/api-server.py" "$api" &
+api_pid=$!
+for _ in {1..100}; do [[ ! -f "$work/api-port" ]] || break; sleep 0.1; done
+check "macos-arm64-choose-run.sh: the local server runs" test -f "$work/api-port"
+api_url="http://127.0.0.1:$(cat "$work/api-port" || echo 1)"
+# The files of the runs list, of run <id>, of its jobs and of its artifacts.
+cr_runs="_repos_o_r_actions_workflows_yacoinbuildmultiplatform.yml_runs?branch=master&event=push&per_page=20"
+cr_run() { echo "_repos_o_r_actions_runs_$1"; }
+cr_jobs() { echo "_repos_o_r_actions_runs_$1_jobs?per_page=100"; }
+cr_artifacts() { echo "_repos_o_r_actions_runs_$1_artifacts?per_page=100"; }
+# cr_files: the answers of an API with the master runs 9 and 8: both failed,
+# but all-jobs-passed succeeded in them, and they hold the programs.
+cr_files() {
+    local id
+    rm -f "${api:?}"/*
+    echo '{"workflow_runs": [{"id": 9}, {"id": 8}]}' > "$api/$cr_runs"
+    for id in 9 8; do
+        echo '{"jobs": [{"name": "job-a", "conclusion": "success"}, {"name": "all-jobs-passed", "conclusion": "success"}]}' \
+            > "$api/$(cr_jobs "$id")"
+        printf '{"id": %s, "path": ".github/workflows/yacoinbuildmultiplatform.yml", "head_sha": "abc%s", "event": "push",
+            "head_repository": {"full_name": "o/r"}, "head_branch": "master", "status": "completed", "conclusion": "failure"}\n' \
+            "$id" "$id" > "$api/$(cr_run "$id")"
+        echo '{"artifacts": [{"name": "yacoind-macos-arm64", "expired": false}, {"name": "yacoin-cli-macos-arm64", "expired": false},
+            {"name": "test_bitcoin-macos-arm64", "expired": false}, {"name": "yacoind-macos", "expired": true}]}' \
+            > "$api/$(cr_artifacts "$id")"
+    done
+}
+# cr_case <case> <run id> <exit> <line> [<file> <jq filter>]...: runs the
+# script for this run id on the answers of cr_files, each <file> changed by
+# its filter first. It exits with <exit> and prints exactly <line>; after
+# exit 0 GITHUB_OUTPUT holds run_id=<id of the line>, otherwise nothing.
+# cr_503 ("<file> <n>") makes the server answer 503 <n> times; the variables
+# in cr_vars replace the ones set here.
+cr_503=""
+cr_vars=()
+cr_case() {
+    local name="macos-arm64-choose-run.sh: $1" id="$2" code="$3" line="$4" output="" st=0 out
+    shift 4
+    cr_files
+    while (( $# )); do
+        jq "$2" "$api/$1" > "$work/api-edit"
+        mv "$work/api-edit" "$api/$1"
+        shift 2
+    done
+    [[ -z "$cr_503" ]] || echo "${cr_503#* }" > "$api/${cr_503% *}.503"
+    : > "$work/api-output"
+    out=$(env -i PATH="$PATH" RUN_ID="$id" GH_TOKEN=x GITHUB_API_URL="$api_url" GITHUB_REPOSITORY=o/r \
+        GITHUB_OUTPUT="$work/api-output" ${cr_vars[@]+"${cr_vars[@]}"} "$choose" 2> "$work/api-stderr") || st=$?
+    [[ "$code" != 0 ]] || { output=${line#run }; output="run_id=${output%%:*}"; }
+    check "$name: exit $code" test "$st" = "$code"
+    check "$name: prints only '$line'" test "$out" = "$line"
+    check "$name: GITHUB_OUTPUT holds '$output'" test "$(cat "$work/api-output")" = "$output"
+}
+# cr_calls <case> <n> <file>: the last case made exactly <n> requests for <file>.
+cr_calls() {
+    check "macos-arm64-choose-run.sh: $1: requests: $2" \
+        test "$(cat "$api/calls" 2> /dev/null | tr / _ | grep -cxF -- "$3")" = "$2"
+}
+run9="run 9: head commit abc9, event push, repository o/r, branch or tag master, conclusion failure"
+run8=${run9//9/8}
+all_jobs='(.jobs[] | select(.name == "all-jobs-passed"))'
+cr_case "no run id: the newest run" "" 0 "$run9"
+cr_case "no run id: all-jobs-passed failed in the newest run" "" 0 "$run8" "$(cr_jobs 9)" "$all_jobs.conclusion = \"failure\""
+cr_case "no run id: the newest run has no all-jobs-passed" "" 0 "$run8" "$(cr_jobs 9)" "del$all_jobs"
+cr_case "no run id: all-jobs-passed still runs in the newest run" "" 0 "$run8" "$(cr_jobs 9)" "$all_jobs.conclusion = null"
+none="::error::all-jobs-passed succeeded in none of the newest 20 master runs; give a run id"
+cr_case "no run id: all-jobs-passed succeeded in no run" "" 1 "$none" \
+    "$(cr_jobs 9)" "$all_jobs.conclusion = \"failure\"" "$(cr_jobs 8)" "$all_jobs.conclusion = \"failure\""
+cr_case "no run id: no run" "" 1 "$none" "$cr_runs" '.workflow_runs = []'
+cr_case "a run id" 8 0 "$run8"
+cr_case "a run id: all-jobs-passed failed" 8 0 "$run8" "$(cr_jobs 8)" "$all_jobs.conclusion = \"failure\""
+cr_case "a pull request's run" 8 0 "${run8/event push/event pull_request}" "$(cr_run 8)" '.event = "pull_request"'
+cr_case "a tag's run" 8 0 "${run8/tag master/tag v1.0}" "$(cr_run 8)" '.head_branch = "v1.0"'
+cr_case "a run that has not ended" 8 0 "${run8/conclusion failure/conclusion in_progress}" \
+    "$(cr_run 8)" '.conclusion = null | .status = "in_progress"'
+for id in abc 0 -8 08 "8 9" '8/jobs?per_page=100' $'8\n9'; do
+    cr_case "run id '${id//$'\n'/\\n}'" "$id" 1 "::error::the run id is not a positive number"
+    check "macos-arm64-choose-run.sh: run id '${id//$'\n'/\\n}': no request" test ! -e "$api/calls"
+done
+cr_case "an unknown run" 7 1 "::error::there is no run 7"
+cr_calls "an unknown run" 1 "$(cr_run 7)"
+cr_case "a run of another workflow" 8 1 \
+    "::error::run 8 is a run of .github/workflows/depends-sources.yml, not of yacoinbuildmultiplatform.yml" \
+    "$(cr_run 8)" '.path = ".github/workflows/depends-sources.yml"'
+cr_case "a run of another repository" 8 1 "::error::run 8: the run must belong to this repository" \
+    "$(cr_run 8)" '.head_repository.full_name = "o2/r"'
+cr_case "a run of a deleted repository" 8 1 "::error::run 8: the run must belong to this repository" \
+    "$(cr_run 8)" '.head_repository = null'
+for p in yacoind yacoin-cli test_bitcoin; do
+    cr_case "$p missing" 8 1 "::error::run 8: $p-macos-arm64 is missing" \
+        "$(cr_artifacts 8)" "del(.artifacts[] | select(.name == \"$p-macos-arm64\"))"
+    cr_case "$p expired" 8 1 "::error::run 8: $p-macos-arm64 is expired" \
+        "$(cr_artifacts 8)" "(.artifacts[] | select(.name == \"$p-macos-arm64\")).expired = true"
+done
+cr_case "an expired and a current yacoind" 8 0 "$run8" \
+    "$(cr_artifacts 8)" '.artifacts += [{"name": "yacoind-macos-arm64", "expired": true}]'
+cr_case "no run id: a program of the newest run missing" "" 1 "::error::run 9: yacoind-macos-arm64 is missing" \
+    "$(cr_artifacts 9)" 'del(.artifacts[0])'
+# An answer without a field the script reads, or with another type in it.
+unfit="(not the API's JSON)"
+cr_case "the runs list does not fit" "" 1 "::error::cannot read the runs of yacoinbuildmultiplatform.yml $unfit" \
+    "$cr_runs" '.workflow_runs[0].id = "x"'
+cr_case "the jobs do not fit" "" 1 "::error::cannot read the jobs of run 9 $unfit" "$(cr_jobs 9)" 'del(.jobs)'
+cr_case "the run does not fit" 8 1 "::error::cannot read run 8 $unfit" "$(cr_run 8)" 'del(.path)'
+cr_case "the artifacts do not fit" 8 1 "::error::cannot read the artifacts of run 8 $unfit" "$(cr_artifacts 8)" 'del(.artifacts)'
+# HTTP 503 once, then for every request.
+cr_503="$(cr_run 8) 1"
+cr_case "503 once" 8 0 "$run8"
+cr_calls "503 once" 2 "$(cr_run 8)"
+cr_503="$(cr_run 8) 9"
+cr_case "503 throughout" 8 1 "::error::cannot read run 8 (HTTP 503)"
+cr_calls "503 throughout" 4 "$(cr_run 8)"
+cr_503=""
+cr_vars=(GH_TOKEN=y)
+cr_case "HTTP 401" 8 1 "::error::cannot read run 8 (HTTP 401)"
+cr_vars=(GITHUB_API_URL=http://127.0.0.1:1)
+cr_case "no server" 8 1 "::error::cannot read run 8 (curl exit status 7)"
+for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_OUTPUT; do
+    cr_vars=("$v=")
+    cr_case "$v empty" 8 1 "::error::$v is empty or unset"
+done
+cr_vars=()
 
 echo "== the workflow's caches =="
 # The cache steps of a workflow, read without a YAML parser from the layout
