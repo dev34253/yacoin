@@ -52,6 +52,8 @@ These rules apply to every contributor, human or coding agent.
   several lines or of a `#define`; the step prints the expected formatting of the other lines clang-format would change with them as a note,
   and, when the step passes, the expected order of `#include` lines and of `using` declarations, and a change need not take it. Lines a
   change only deletes are not checked, a block of lines it moves unchanged counts as existing code, and existing code is not reformatted.
+- The C++ lines a change adds or edits follow the [C++ coding guide](doc/cpp-coding-guide.md), with the exceptions it names. Existing code
+  is not restyled to match it.
 
 ## Rules
 
