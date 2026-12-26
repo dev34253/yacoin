@@ -737,19 +737,10 @@ bool HasPre101BlockIndex(const fs::path& datadir)
 
 bool CBlockTreeDB::BuildBlockHashIndex()
 {
-    int newStoredBlock = 0;
-    int failedStoredBlock = 0;
     if (fBlockHashIndex)
     {
         for (const auto& blockPos : blockHashPos) {
-            if (!pblocktree->WriteBlockHash(blockPos, blockPos.hash))
-            {
-                failedStoredBlock++;
-            }
-            else
-            {
-                newStoredBlock++;
-            }
+            pblocktree->WriteBlockHash(blockPos, blockPos.hash);
         }
         blockHashPos.clear();
         blockHashPos.shrink_to_fit();  // Reduces the capacity

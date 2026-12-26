@@ -51,7 +51,7 @@ std::map<std::string, uint256> mapReissuedTokens;
 
 // excluding owner tag ('!')
 static const auto MAX_NAME_LENGTH = 31;
-static const auto MAX_CHANNEL_NAME_LENGTH = 12;
+
 
 // min lengths are expressed by quantifiers
 static const std::regex YATOKEN_NAME_CHARACTERS("^[A-Z0-9._]{3,}$");

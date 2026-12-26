@@ -13,7 +13,7 @@
 
 class CBlock;
 class CBlockIndex;
-struct CBlockLocator;
+class CBlockLocator;
 class CBlockIndex;
 class CConnman;
 class CReserveScript;

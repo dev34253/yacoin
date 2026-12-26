@@ -2192,7 +2192,7 @@ bool static FlushStateToDisk(const CChainParams& chainparams, CValidationState &
             }
         }
 
-        int64_t nMempoolSizeMax = gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000;
+        [[maybe_unused]] int64_t nMempoolSizeMax = gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000;
         int64_t cacheSize = pcoinsTip->DynamicMemoryUsage() + tokenDynamicSize + tokenDirtyCacheSize;
 //        int64_t nTotalSpace = nCoinCacheUsage + std::max<int64_t>(nMempoolSizeMax - nMempoolUsage, 0);
         int64_t nTotalSpace = nCoinCacheUsage;
@@ -3765,7 +3765,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     for (it = mapBlockIndex.begin(); it != mapBlockIndex.end(); it++)
     {
         CBlockIndex* pindexCurrent = (*it).second;
-        mapHash.insert(std::make_pair(pindexCurrent->GetSHA256Hash(), (*it).first)).first;
+        mapHash.insert(std::make_pair(pindexCurrent->GetSHA256Hash(), (*it).first));
     }
 
     // Calculate bnChainTrust and initialize block index: START
