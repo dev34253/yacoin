@@ -239,7 +239,8 @@ fi
 
 dnl The warning flags of the C++ compiles. src/Makefile.am adds them to
 dnl AM_CXXFLAGS, so they apply whether or not CXXFLAGS is set, and flags in
-dnl CXXFLAGS come after them.
+dnl CXXFLAGS come after them. src/Makefile.leveldb.include leaves them out of
+dnl LevelDB's compiles.
 WARN_CXXFLAGS=
 NOWARN_CXXFLAGS=
 AX_CHECK_COMPILE_FLAG([-Wall],[WARN_CXXFLAGS="$WARN_CXXFLAGS -Wall"],,[[$CXXFLAG_WERROR]])

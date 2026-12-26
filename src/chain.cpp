@@ -236,7 +236,6 @@ const CBlockIndex* LastCommonAncestor(const CBlockIndex* pa, const CBlockIndex* 
 
 CBlockIndex* FindBlockByHeight(int nHeight)
 {
-    CBlockIndex *pblockindex;
     // Check input parameter
     if (nHeight <= 0)
         return chainActive.Genesis();

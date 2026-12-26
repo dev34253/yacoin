@@ -402,8 +402,6 @@ bool CheckStakeKernelHash(uint32_t nBits, CBlockIndex* pindexPrev,
     bnTargetPerCoinDay.SetCompact(nBits);
     ::int64_t nValueIn = txPrev.vout[prevout.COutPointGet_n()].nValue;
 
-    ::int64_t
-        nTimeWeight = min((::int64_t)nTimeTx - txPrev.nTime, (::int64_t)params.nStakeMaxAge) - params.nStakeMinAge;
     CBigNum 
         bnCoinDayWeight = CBigNum(nValueIn) * GetWeight(
                                                         (int64_t)txPrev.nTime, 

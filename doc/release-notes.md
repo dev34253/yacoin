@@ -119,11 +119,12 @@ Unreleased
 - The macOS SDK file is made with `contrib/macdeploy/gen-sdk` from Xcode 15.0 (see `depends/README.md`).
 - On macOS, `configure` adds `-Wl,-fixup_chains` when the linker accepts it and removes the `bind_at_load` lines from the
   generated `libtool`, as Bitcoin Core v28.0's `configure` does.
-- `configure` adds its compiler warning flags to the C++ compiles of the node's sources and LevelDB also when
-  `CXXFLAGS` is set, as in builds with depends' `config.site`; the configure summary lists them in its
-  `warning flags` line. The UniValue and libsecp256k1 sub-builds keep their own flags; C files and the macOS
-  Objective-C++ files get none of these flags. Flags given in `CXXFLAGS` come after the warning flags on the
-  compile line, so `CXXFLAGS=-w` turns the warnings off and a `-Wno-` flag there turns off its warning.
+- `configure` adds its compiler warning flags to the C++ compiles of the node's sources also when `CXXFLAGS` is
+  set, as in builds with depends' `config.site`; the configure summary lists them in its `warning flags` line.
+  LevelDB is compiled without them and keeps configure's other C++ flags. The UniValue and libsecp256k1
+  sub-builds keep their own flags; C files and the macOS Objective-C++ files get none of these flags. Flags given
+  in `CXXFLAGS` come after the warning flags on the compile line, so `CXXFLAGS=-w` turns the warnings off and a
+  `-Wno-` flag there turns off its warning.
 - Windows builds configured without `CXXFLAGS` no longer get `-w`.
 - `configure` no longer has the `--with-comparison-tool` and `--enable-comparison-tool-reorg-tests` options and ignores
   them when they are given (it warns about them only with `--enable-option-checking`); no test used them.
@@ -143,8 +144,9 @@ Unreleased
   as it does without the option; before, it accepted that version with a warning, as `--with-incompatible-bdb` does.
 - `make dist`, in the source tree or out of tree, makes a source tarball that configures and builds; it includes
   `README.md`, the Markdown documents of `doc/` and the licence files of the project and of the vendored code.
-- New `configure` option `--enable-werror` (default no): treats compiler warnings in those C++ compiles as
-  errors. `configure` stops if the compiler cannot use `-Werror`. The summary's `werror` line shows the setting.
+- New `configure` option `--enable-werror` (default no): treats compiler warnings in the C++ compiles of the
+  node's sources and LevelDB as errors. `configure` stops if the compiler cannot use `-Werror`. The summary's
+  `werror` line shows the setting.
 - `configure` no longer adds `-Wno-implicit-fallthrough` to the warning flags (the last release added it when
   `CXXFLAGS` was unset); gcc warns about `switch` cases that fall through without a marker.
 - `--enable-lcov` also adds `-fprofile-update=atomic` to `CFLAGS` and `CXXFLAGS`; `configure` stops if the C++

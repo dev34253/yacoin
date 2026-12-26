@@ -39,7 +39,6 @@ unsigned int CalculateNextWorkRequired(const CBlockIndex* pindexLast, ::int64_t 
     // Recalculate nMinEase corresponding to highest difficulty
     CBlockIndex* tmpBlockIndex = chainActive.Tip();
     ::uint32_t nMinEase = params.powLimit.GetCompact();
-    uint256 powTarget = params.powLimit.getuint256();
 
     while (tmpBlockIndex != nullptr && tmpBlockIndex->nHeight >= nMainnetNewLogicBlockNumber)
     {
@@ -135,7 +134,6 @@ static unsigned int GetNextTargetRequired044(const CBlockIndex* pindexLast, bool
     ::uint32_t nEase = pindexLast->nBits;
     CBigNum bnNew;
     uint256 nTarget = CBigNum().SetCompact(nEase).getuint256();
-    uint256 nRelativeTargetDelta = (nTarget >> 3);  // i.e. 1/8 of the current target
 
     // Since Heliospolis hardfork block 1890000, the target is only recalculated every 21000 blocks
     if ((pindexLast->nHeight + 1) >= nMainnetNewLogicBlockNumber)
@@ -164,9 +162,8 @@ static unsigned int GetNextTargetRequired044(const CBlockIndex* pindexLast, bool
             // Go back by what we want to be 14 days worth of blocks
             const CBlockIndex* pindexFirst = pindexLast;
 
-            if (pindexLast->nHeight > nDifficultyInterval + 1)
-            {
-                for (int i = 0; pindexFirst && i < nDifficultyInterval; ++i)
+            if (static_cast<::uint32_t>(pindexLast->nHeight) > nDifficultyInterval + 1) {
+                for (int i = 0; pindexFirst && static_cast<::uint32_t>(i) < nDifficultyInterval; ++i)
                     pindexFirst = pindexFirst->pprev;
             }
             else // get block #0
@@ -230,7 +227,7 @@ bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params&
 // miner's coin stake reward based on nBits and coin age spent (coin-days)
 ::int64_t GetProofOfStakeReward(::int64_t nCoinAge, unsigned int nBits, ::int64_t nTime)
 {
-    ::int64_t nRewardCoinYear, nSubsidy, nSubsidyLimit = 10 * COIN;
+    ::int64_t nRewardCoinYear, nSubsidy;
 
     // Old creation amount per coin-year, 5% fixed stake mint rate
     nRewardCoinYear = 5 * CENT;

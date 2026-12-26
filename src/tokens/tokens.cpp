@@ -236,8 +236,7 @@ std::string capitalizeTokenName(const std::string& rawTokenName)
         boost::split(parts, rawTokenName, boost::is_any_of(UNIQUE_TAG_DELIMITER));
         boost::to_upper(parts.front());
         capitalizeTokenName = "";
-        for (int i = 0; i < parts.size(); i++)
-        {
+        for (int i = 0; static_cast<size_t>(i) < parts.size(); i++) {
             if (i > 0)
             {
                 capitalizeTokenName += UNIQUE_TAG_DELIMITER;

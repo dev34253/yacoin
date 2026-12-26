@@ -532,7 +532,7 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
             view.SetBackend(viewMemPool);
 
             // do all inputs exist?
-            for (const CTxIn txin : tx.vin) {
+            for (const CTxIn& txin : tx.vin) {
                 if (!pcoinsTip->HaveCoinInCache(txin.prevout)) {
                     coins_to_uncache.push_back(txin.prevout);
                 }
@@ -627,7 +627,7 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         // itself can contain sigops MAX_STANDARD_TX_SIGOPS is less than
         // MAX_BLOCK_SIGOPS; we still consider this an invalid rather than
         // merely non-standard transaction.
-        if (nSigOpsCost > GetMaxSize(MAX_BLOCK_SIGOPS)/5) // corresponding to MAX_STANDARD_TX_SIGOPS_COST in bitcoin
+        if (static_cast<uint64_t>(nSigOpsCost) > GetMaxSize(MAX_BLOCK_SIGOPS) / 5) // corresponding to MAX_STANDARD_TX_SIGOPS_COST in bitcoin
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-txns-too-many-sigops", false,
                 strprintf("%d", nSigOpsCost));
 
@@ -922,8 +922,7 @@ bool IsInitialBlockDownload()
     ::int64_t blockReward;
     // NEW LOGIC SINCE HARDFORK
     // Get reward of a specific block height
-    if (nHeight != 0 && nHeight >= nMainnetNewLogicBlockNumber)
-    {
+    if (nHeight != 0 && nHeight >= static_cast<unsigned int>(nMainnetNewLogicBlockNumber)) {
         // Default: nEpochInterval = 21000 blocks, recalculated with each epoch
         // PoW reward is 2%
         ::int32_t startEpochBlockHeight = (nHeight / nEpochInterval) * nEpochInterval;
@@ -1116,7 +1115,6 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                 // failures through additional data in, eg, the coins being
                 // spent being checked as a part of CScriptCheck.
                 const CScript& scriptPubKey = coin.out.scriptPubKey;
-                const CAmount amount = coin.out.nValue;
 
                 // Verify signature
                 CScriptCheck check(scriptPubKey, tx, i, flags, cacheSigStore);
@@ -1937,7 +1935,7 @@ static bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockInd
         // * p2sh (when P2SH enabled in flags and excludes coinbase)
         // * witness (when witness enabled in flags and excludes coinbase)
         nSigOpsCost += GetTransactionSigOpCost(tx, view, flags);
-        if (nSigOpsCost > GetMaxSize(MAX_BLOCK_SIGOPS, pindex->nHeight))
+        if (static_cast<uint64_t>(nSigOpsCost) > GetMaxSize(MAX_BLOCK_SIGOPS, pindex->nHeight))
             return state.DoS(100, error("ConnectBlock(): too many sigops"), REJECT_INVALID, "bad-blk-sigops");
 
         if (!tx.IsCoinBase())
@@ -2393,7 +2391,6 @@ bool static DisconnectTip(CValidationState& state, const CChainParams& chainpara
         return AbortNode(state, "DisconnectTip(): Failed to read block");
 
     // Apply the block atomically to the chain state.
-    int64_t nStart = GetTimeMicros();
     {
         CCoinsViewCache view(pcoinsTip);
         CTokensCache tokenCache;
@@ -2442,8 +2439,6 @@ bool static DisconnectTip(CValidationState& state, const CChainParams& chainpara
 static int64_t nTimeReadFromDisk = 0;
 static int64_t nTimeConnectTotal = 0;
 static int64_t nTimeFlush = 0;
-static int64_t nTimeTokenFlush = 0;
-static int64_t nTimeTokenTasks = 0;
 static int64_t nTimeChainState = 0;
 static int64_t nTimePostConnect = 0;
 
@@ -3776,8 +3771,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Calculate bnChainTrust and initialize block index: START
     std::vector<std::pair<int, CBlockIndex*> > vSortedByHeight;
     vSortedByHeight.reserve(mapBlockIndex.size());
-    for (const std::pair<uint256, CBlockIndex*>& item : mapBlockIndex)
-    {
+    for (const std::pair<const uint256, CBlockIndex*>& item : mapBlockIndex) {
         CBlockIndex* pindex = item.second;
         vSortedByHeight.push_back(std::make_pair(pindex->nHeight, pindex));
     }
@@ -3843,8 +3837,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check presence of blk files
     LogPrintf("Checking all blk files are present...\n");
     std::set<int> setBlkDataFiles;
-    for (const std::pair<uint256, CBlockIndex*>& item : mapBlockIndex)
-    {
+    for (const std::pair<const uint256, CBlockIndex*>& item : mapBlockIndex) {
         CBlockIndex* pindex = item.second;
         if (pindex->nStatus & BLOCK_HAVE_DATA) {
             setBlkDataFiles.insert(pindex->nFile);
@@ -4767,7 +4760,7 @@ double GuessVerificationProgress(const ChainTxData& data, CBlockIndex *pindex) {
 
     double fTxTotal;
 
-    if (pindex->nChainTx <= data.nTxCount) {
+    if (pindex->nChainTx <= static_cast<uint64_t>(data.nTxCount)) {
         fTxTotal = data.nTxCount + (nNow - data.nTime) * data.dTxRate;
     } else {
         fTxTotal = pindex->nChainTx + (nNow - pindex->GetBlockTime()) * data.dTxRate;
