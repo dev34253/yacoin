@@ -114,7 +114,9 @@
 #                     on it with contrib/devtools/warning-counts.json: fails
 #                     when a class of warnings has more unique locations than
 #                     recorded, or none recorded (Markdown tables in
-#                     <builddir>/warning-count.md). Ubuntu 22.04 image only
+#                     <builddir>/warning-count.md). It stops before the build
+#                     when make's compile line of src/init.cpp lacks -Wall or
+#                     -Wextra. Ubuntu 22.04 image only
 #   unit-tests-gcc15  depends with Qt, built with the image's gcc 15 into
 #                     /src/build/docker-<image>/depends-unit-tests-gcc15,
 #                     configure with the release build's configure options
@@ -130,9 +132,9 @@
 #                     with NO_QT=1, configure with --without-gui, no
 #                     yacoin-qt); stops unless each compiler is clang 19.
 #                     Debian 13 image only
-#   compdb            configure as unit-tests does, then build the default
-#                     targets under bear, which records each compile command
-#                     of that make (not those of depends or configure) in
+#   compdb            configure as unit-tests does (no --enable-werror), then
+#                     build the default targets under bear, which records each
+#                     compile command of that make (not of depends, configure) in
 #                     <builddir>/compile_commands.json; after make succeeded
 #                     that file replaces /src/compile_commands.json, and the
 #                     number of its entries is printed. A failed make fails
@@ -156,6 +158,10 @@
 #                     time left to start, counts as failed. The mode exits 0
 #                     whatever the tools find or do; a failed build fails it.
 #                     Debian 13 image only
+#
+# Every mode but compdb and warnings configures with --enable-werror (compiler
+# warnings are errors), and every mode but compdb passes depends' include
+# directories as system headers.
 #
 # The host is the machine's: an x86_64 machine builds for
 # x86_64-pc-linux-gnu, an aarch64 machine for aarch64-linux-gnu, and any other
@@ -564,9 +570,17 @@ echo "== Generating the build system =="
 # Exported so that configure re-runs started by make also find the depends.
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
 
+# depends' include directories, Qt's module directories too, are passed with
+# -isystem: the compiler treats the headers there as system headers and
+# leaves out most warnings located in them.
+system_headers=$(shopt -s nullglob; printf -- '-isystem%s ' "$DEPENDS_PREFIX"/share/../include "$DEPENDS_PREFIX"/include/Qt*)
+
 if (( release )); then
     echo "== Building yacoin =="
-    flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --prefix=/)
+    # -fno-canonical-system-headers: gcc keeps the paths of these headers as
+    # given, as it does without -isystem (__FILE__).
+    flags=(--enable-reduce-exports --enable-werror "CPPFLAGS=$system_headers" CXXFLAGS=-fno-canonical-system-headers
+           LDFLAGS=-static-libstdc++ --prefix=/)
     [[ "$MODE" != build-low-difficulty ]] || flags+=(--enable-low-difficulty-for-development)
     (( ! arm64_release )) || flags+=(--without-gui)
     ./configure "${flags[@]}"
@@ -647,7 +661,11 @@ else
                 # binaries, the two runtimes share one report file.
                 ldflags+=" -static-libasan -static-libubsan"
             fi
-            flags+=(--with-asm=no "CXXFLAGS=-O1 -g1 $san" "CFLAGS=-O1 -g1 $san" "LDFLAGS=$ldflags") ;;
+            # Under AddressSanitizer -Wmaybe-uninitialized stays a warning:
+            # libstdc++'s <regex>, included by src/tokens/tokens.cpp.
+            nowerror=""
+            [[ "$san" != *address* ]] || nowerror=" -Wno-error=maybe-uninitialized"
+            flags+=(--with-asm=no "CXXFLAGS=-O1 -g1 $san$nowerror" "CFLAGS=-O1 -g1 $san" "LDFLAGS=$ldflags") ;;
         unit-tests-tsan)
             san="-fsanitize=thread -fno-omit-frame-pointer"
             flags+=("CXXFLAGS=-O1 -g $san" "CFLAGS=-O1 -g $san" "LDFLAGS=-fsanitize=thread") ;;
@@ -669,6 +687,10 @@ else
         unit-tests-gcc15) flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache --with-gui=qt5) ;;
         unit-tests-clang19) flags=(--enable-reduce-exports LDFLAGS=-static-libstdc++ --enable-ccache --without-gui) ;;
     esac
+    # The warnings mode counts the warnings: with -Werror, a file with a
+    # warning fails the build and no count is printed.
+    [[ "$MODE" == warnings || "$MODE" == compdb ]] || flags+=(--enable-werror)
+    [[ "$MODE" == compdb ]] || flags+=("CPPFLAGS=$system_headers")
     # ${aslr_off[@]+...}: an empty array is "unbound" under set -u in
     # bash < 4.4.
     (cd "$builddir" && ${aslr_off[@]+"${aslr_off[@]}"} "$SRC/configure" "${flags[@]}")
@@ -876,6 +898,13 @@ else
             # replays, reach the log as one block, never split by the lines
             # of a compile running in parallel.
             log="$builddir/build.log"
+            # A log without warnings says something only when the compiles get
+            # configure's warning flags, which one compile line shows. The
+            # line itself is not printed.
+            object=libyacoin_server_a-init.o
+            line=$(make -C "$builddir/src" -n V=1 "$object" 2>&1) && line=$(grep -m1 -- ' -c ' <<< "$line") ||
+                die "make names no compile line for src/$object"
+            [[ " $line " == *" -Wall "* && " $line " == *" -Wextra "* ]] || die "src/$object is compiled without -Wall or -Wextra"
             echo "== Building the default targets; the output goes to $log =="
             status=0
             make -C "$builddir" -j"$JOBS" --output-sync=target > "$log" 2>&1 || status=$?

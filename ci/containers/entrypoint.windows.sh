@@ -91,7 +91,11 @@ echo "== Building yacoin =="
 ./autogen.sh
 # Exported so that configure re-runs started by make also find the depends.
 export CONFIG_SITE="$DEPENDS_PREFIX/share/config.site"
-./configure LDFLAGS=-static-libstdc++ --prefix=/
+# depends' include directories as system headers, with their paths kept as
+# given, as in entrypoint.sh.
+system_headers=$(shopt -s nullglob; printf -- '-isystem%s ' "$DEPENDS_PREFIX"/share/../include "$DEPENDS_PREFIX"/share/../include/Qt*)
+./configure --enable-werror "CPPFLAGS=$system_headers" CXXFLAGS=-fno-canonical-system-headers \
+    LDFLAGS=-static-libstdc++ --prefix=/
 make -j"$JOBS"
 echo "== Testing the security check (PE) =="
 SECURITY_CHECK_TESTS_REQUIRE=PE python3 -I -B contrib/devtools/test/test_security_check.py -v PeTests
