@@ -110,6 +110,7 @@ Without a suitable host compiler, `./dev.sh container unit-tests` and `./dev.sh 
 - [`ci/containers/README.md`](ci/containers/README.md): the CI build images and how CI uses them.
 - [`depends/README.md`](depends/README.md): the depends system.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): how to contribute.
+- [`doc/cpp-coding-guide.md`](doc/cpp-coding-guide.md): how new and changed C++ code is written.
 - [`SECURITY.md`](SECURITY.md): how to report a vulnerability.
 
 ## License
