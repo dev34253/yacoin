@@ -206,6 +206,7 @@ extern void noui_connect();
 extern ::int64_t nUpTimeStart;
 int main(int argc, char* argv[])
 {
+    int planted_unused_variable = 0;
 #ifdef WIN32
     WinCmdLineArgs winArgs;
     std::tie(argc, argv) = winArgs.get();
