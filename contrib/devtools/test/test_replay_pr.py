@@ -15,6 +15,7 @@ Run: python3 -I -m unittest discover -s contrib/devtools/test
 
 import collections
 import errno
+import fcntl
 import hashlib
 import http.client
 import io
@@ -242,7 +243,7 @@ LAYOUT_FILES = {
     "blocks/blk00000.dat": b"block file",
     "digest/report.json": json.dumps({"format": 1, "kind": "digest", "status": "complete"}).encode(),
     "digest/heights.tsv.gz": b"heights",
-    "master/report.json": json.dumps({"format": 1, "kind": "run", "status": "complete",
+    "master/report.json": json.dumps({"format": 1, "kind": "run", "status": "complete", "failures": 0,
                                       "binary": {"path": "/yacoind", "sha256": "e6" * 32},
                                       "start_time": "2026-01-01T00:00:00Z",
                                       "end_time": "2026-01-01T01:00:00Z"}).encode(),
@@ -363,6 +364,32 @@ class LayoutTest(TempDirTest):
                           ("master/report.json", json.dumps(dict(master, status="incomplete")).encode()),
                           ("master/report.json", json.dumps({k: v for k, v in master.items() if k != "status"}).encode())):
             self.refused(dict(LAYOUT_FILES, **{rel: data}), rel)
+
+    def test_stored_failures(self):
+        """The rows of failures.tsv against the report's number of failures;
+        a missing file has none."""
+        header = b"height\tblock\tcheck\ttx\tinput\tmain\terror\n"
+        row = ("1\t%s\tscript\t%s\t0\t1\ttest-error\n" % ("c3" * 32, "d4" * 32)).encode()
+        master = json.loads(LAYOUT_FILES["master/report.json"])
+
+        def files(failures, **tsv):
+            rep = {k: v for k, v in dict(master, failures=failures).items() if v is not None}
+            return dict(LAYOUT_FILES, **{"master/report.json": json.dumps(rep).encode()},
+                        **{"%s/failures.tsv" % name: data for name, data in tsv.items()})
+
+        for good in (files(0), files(0, digest=header, master=header), files(1, master=header + row)):
+            prconfig.check_reference(self.path("ref"), self.make(good))
+        for bad, want in (
+                (files(0, digest=header + row), "digest/failures.tsv has 1 rows, a digest has no failures"),
+                (files(2, master=header + row), "master/failures.tsv has 1 rows, the report 2 failures"),
+                (files(0, master=header + row), "master/failures.tsv has 1 rows, the report 0 failures"),
+                (files(2), "master/failures.tsv is missing, the report has 2 failures"),
+                (files(None), "master/report.json: the report of a run has no number of failures"),
+                (files(0, master=b"x\n"), "master/failures.tsv: unknown header")):
+            with self.subTest(want=want):
+                with self.assertRaises(prconfig.Refused) as cm:
+                    prconfig.check_reference(self.path("ref"), self.make(bad))
+                self.assertEqual(str(cm.exception), "reference: " + want)
 
     def test_expected_failures(self):
         for data in (b"%s script\n" % (b"c3" * 32), b"not-a-hash script - -\n", b"\xff\xfe\n"):
@@ -1254,16 +1281,143 @@ class ReplayReportTest(TempDirTest):
         self.assertEqual(self.report(), {})
 
 
+def start_signals(ignored=()):
+    """A preexec_fn: the stop signals ignored or at their default action."""
+    def setup():
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL)
+    return setup
+
+
 class SignalTest(unittest.TestCase):
+    CODE = ("import os, signal, sys, time\nsys.path.insert(0, sys.argv[1])\nfrom replaylib import pr\n"
+            "pr.handle_signals()\ntry:\n    for name in sys.argv[2:]:\n"
+            "        os.kill(os.getpid(), getattr(signal, name))\n"
+            "        print('after ' + name, flush=True)\n    time.sleep(5)\n"
+            "finally:\n    os.kill(os.getpid(), signal.SIGTERM)\n    os.kill(os.getpid(), signal.SIGHUP)\n"
+            "    print('cleanup ran', flush=True)\n")
+
+    def signals(self, ignored, *names):
+        """(exit status, output) of the command's handlers when it is started
+        with ignored and gets the signals names."""
+        p = subprocess.run([sys.executable, "-I", "-c", self.CODE, replay_testutil.REPLAY_DIR] + list(names),
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30,
+                           preexec_fn=start_signals(ignored))
+        return p.returncode, p.stdout
+
     def test_term_and_hup(self):
-        code = ("import os, signal, sys, time\nsys.path.insert(0, sys.argv[1])\nfrom replaylib import pr\n"
-                "pr.handle_signals()\ntry:\n    os.kill(os.getpid(), getattr(signal, sys.argv[2]))\n    time.sleep(5)\n"
-                "finally:\n    os.kill(os.getpid(), signal.SIGTERM)\n    os.kill(os.getpid(), signal.SIGHUP)\n"
-                "    print('cleanup ran', flush=True)\n")
-        for name, status in (("SIGTERM", 143), ("SIGHUP", 129)):
-            p = subprocess.run([sys.executable, "-I", "-c", code, replay_testutil.REPLAY_DIR, name],
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30)
-            self.assertEqual((p.returncode, p.stdout), (status, "cleanup ran\n"), name)
+        self.assertEqual(self.signals((), "SIGTERM"), (143, "cleanup ran\n"))
+        self.assertEqual(self.signals((), "SIGHUP"), (129, "cleanup ran\n"))
+
+    def test_ignored_signal_stays_ignored(self):
+        self.assertEqual(self.signals([signal.SIGHUP], "SIGHUP", "SIGTERM"), (143, "after SIGHUP\ncleanup ran\n"))
+        self.assertEqual(self.signals([signal.SIGTERM], "SIGTERM", "SIGHUP"), (129, "after SIGTERM\ncleanup ran\n"))
+
+
+# In place of git, the container command and replay.py: appends its session
+# ID to the file %(sids)r and exits 0.
+SID_PROGRAM = """#!%(python)s -I
+import os
+with open(%(sids)r, "a") as f:
+    f.write("%%d\\n" %% os.getsid(0))
+"""
+
+# Runs Build.step (argv[1]: contrib/replay, argv[2]: the log directory) with
+# a program that catches SIGHUP and exits 2 on it, creates argv[2]/started
+# and exits 0 once argv[2]/go exists.
+STEP_CHILD = """import collections, sys
+sys.path.insert(0, sys.argv[1])
+from replaylib import build
+b = build.Build(collections.namedtuple("R", "run_dir record")(sys.argv[2], {"steps": []}))
+b.logs = sys.argv[2]
+print(b.step("make", [sys.executable, "-I", "-c", '''import os, signal, sys, time
+signal.signal(signal.SIGHUP, lambda *a: sys.exit(2))
+open(os.path.join(sys.argv[1], "started"), "w").close()
+end = time.time() + 30
+while not os.path.exists(os.path.join(sys.argv[1], "go")) and time.time() < end:
+    time.sleep(0.05)
+''', sys.argv[2]]))
+"""
+
+# Starts a program that locks the file argv[1], writes its process ID into
+# the file argv[2] and sleeps, and waits for it.
+CHILD_OF_STEP = """import subprocess, sys
+subprocess.call([sys.executable, "-I", "-c", '''import fcntl, os, sys, time
+lock = open(sys.argv[1], "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+with open(sys.argv[2] + ".tmp", "w") as f:
+    f.write(str(os.getpid()))
+os.rename(sys.argv[2] + ".tmp", sys.argv[2])
+time.sleep(60)
+'''] + sys.argv[1:])
+"""
+
+
+class SessionTest(ReferenceDirTest):
+    """The programs the command starts run in sessions of their own."""
+
+    def test_every_program_in_another_session(self):
+        sids = self.path("sids")
+        text = SID_PROGRAM % {"python": sys.executable, "sids": sids}
+        program = self.write("bin/git", text, 0o700)
+        self.write("harness/replay.py", text)
+        config = collections.namedtuple("C", "container_command reference_dir free_space_floor_gb state_dir")(
+            [program], self.path("ref"), 0, self.tmp)
+        b = build.Build(collections.namedtuple("R", "run_dir config record")(self.tmp, config, {"steps": []}))
+        b.logs = self.tmp
+        with unittest.mock.patch.dict(os.environ, PATH=self.path("bin")), \
+                unittest.mock.patch.object(build, "HARNESS", self.path("harness")):
+            for name, start in (("step", lambda: b.step("make", [program])),
+                                ("replay", lambda: b.step("replay", [program], watch=True)),
+                                ("comparison", lambda: b.compare("digest", self.tmp)),
+                                ("removal", lambda: b.remove_container("name")),
+                                ("git of the checkout", lambda: b.git("init")),
+                                ("git of the mirror", lambda: pr.git(self.tmp, "init")),
+                                ("git of the command", pr.command_identity)):
+                with self.subTest(name=name):
+                    start()
+                    with open(sids) as f:
+                        got = f.read().split()
+                    os.remove(sids)
+                    self.assertEqual(len(got), 2 if start is pr.command_identity else 1)
+                    self.assertNotIn(str(os.getsid(0)), got)
+
+    def test_hang_up_of_the_process_group_does_not_reach_a_step(self):
+        p = subprocess.Popen([sys.executable, "-I", "-c", STEP_CHILD, replay_testutil.REPLAY_DIR, self.tmp],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                             start_new_session=True, preexec_fn=start_signals([signal.SIGHUP]))
+        try:
+            deadline = time.monotonic() + 30
+            while not os.path.exists(self.path("started")) and p.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.killpg(p.pid, signal.SIGHUP)
+        finally:
+            self.write("go", "")
+            out, err = p.communicate(timeout=60)
+        self.assertEqual((p.returncode, out), (0, "(0, None)\n"), err)
+
+    def test_stop_ends_the_processes_of_a_step(self):
+        lock, started = self.path("lock"), self.path("started")
+        config = collections.namedtuple("C", "free_space_floor_gb state_dir")(1, self.tmp)
+        b = build.Build(collections.namedtuple("R", "run_dir config record")(self.tmp, config, {"steps": []}),
+                        interval=0.05, free_space=lambda path: 0 if os.path.exists(started) else 2 ** 62)
+        b.logs = self.tmp
+        code, stopped = b.step("make", [sys.executable, "-I", "-c", CHILD_OF_STEP, lock, started],
+                               check=False, watch=True)
+        self.assertEqual((code, stopped["bytes"]), (-signal.SIGKILL, 0))
+        # The child held the lock until it ended.
+        deadline = time.monotonic() + 10
+        with open(lock) as f:
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        with open(started) as pid:
+                            os.kill(int(pid.read()), signal.SIGKILL)
+                        self.fail("the step's child is still running")
+                    time.sleep(0.05)
 
 
 class RemoveTreeTest(TempDirTest):

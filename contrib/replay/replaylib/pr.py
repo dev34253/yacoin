@@ -64,14 +64,16 @@ def say(text):
 
 def handle_signals():
     """SIGTERM and SIGHUP end the command as SystemExit(128 + the signal),
-    so its clean-up runs; a second one during it is ignored."""
+    so its clean-up runs; a second one during it is ignored. A signal the
+    command was started with ignored (SIGHUP under nohup) stays ignored."""
     def handler(signum, frame):
         for s in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(s, signal.SIG_IGN)
         raise SystemExit(128 + signum)
 
     for s in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, handler)
+        if signal.getsignal(s) is not signal.SIG_IGN:
+            signal.signal(s, handler)
 
 
 def remove_tree(path):
@@ -152,6 +154,7 @@ def command_identity():
     def git(*args):
         try:
             p = subprocess.run(["git", "-C", here] + list(args), env=env, stdout=subprocess.PIPE,
+                               start_new_session=True,
                                stderr=subprocess.DEVNULL, universal_newlines=True, timeout=60)
         except (OSError, subprocess.SubprocessError):
             return None
@@ -174,6 +177,7 @@ def git(git_dir, *args, ok=(0,), input=None):
     """git on the mirror, without the user's or the system's configuration."""
     p = subprocess.run(["git", "--git-dir", git_dir, "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + list(args),
                        env=git_env(git_dir), input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                       start_new_session=True,
                        timeout=GIT_TIMEOUT)
     if p.returncode not in ok:
         raise Refused("git %s: exit status %d: %s" % (args[0], p.returncode, (p.stderr.strip().splitlines() or [""])[-1]))

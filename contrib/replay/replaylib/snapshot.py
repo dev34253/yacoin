@@ -152,6 +152,9 @@ def make(run_out, snap, log=print):
         if d.overall != rep["digest"]:
             raise SnapshotFailed("digest of the copy %s differs from the report's %s" % (d.overall, rep["digest"]))
         result = blockfiles.check(blockfiles.block_files(os.path.join(snap, "blocks")), stored, d.tip_height)
+        if result.fields and stored.heights:  # the blocks the check did not find in the files
+            result.reasons.append("%d blocks the block index holds with their data are not in the block files"
+                                  % len(stored.heights))
         if result.reasons:
             raise SnapshotFailed("; ".join(result.reasons))
         size, sha256 = copy_file(failures_path, os.path.join(snap, FAILURES))

@@ -4,13 +4,16 @@ compares it with the replayed programs; without an equal one, replays it
 with this directory's replay.py on the host, the node in a container of
 the same image, while it reads the free space of the state folder, checks
 the reference folder again and compares the replay with the reference
-folder's digest and master's report."""
+folder's digest and master's report. Every program it starts runs in a
+session of its own: a signal to the command's process group does not reach
+it."""
 
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -250,6 +253,7 @@ class Build:
         argv = [sys.executable, "-I", os.path.join(HARNESS, "replay.py"), "compare", "--expected-failures",
                 os.path.join(c.reference_dir, "expected-failures"), os.path.join(c.reference_dir, ref), out]
         p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           start_new_session=True,
                            universal_newlines=True)
         return {"with": ref, "argv": argv, "exit_status": p.returncode, "output": p.stdout}
 
@@ -275,6 +279,7 @@ class Build:
 
     def git(self, *args):
         p = subprocess.run(["git", "-C", self.src] + list(args), env=pr.git_env(self.src), stdout=subprocess.PIPE,
+                           start_new_session=True,
                            stderr=subprocess.PIPE, universal_newlines=True, timeout=pr.GIT_TIMEOUT)
         if p.returncode:
             raise StepFailed("the checkout failed: git %s: exit status %d" % (args[0], p.returncode))
@@ -300,7 +305,8 @@ class Build:
         start, p = time.time(), None
         try:
             with open(entry["log"], "wb") as log:
-                p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
             while not (watch and self.below_floor(entry["free_space"], start)) and p.poll() is None:
                 try:
                     p.wait(self.interval if watch else None)
@@ -338,11 +344,12 @@ class Build:
         return watch["stopped"] is not None
 
     def stop(self, p, container, record):
-        """Kills and reaps p, then removes the container until no process
+        """Kills p's process group and reaps p, then removes the container until no process
         names it (for at most STOP_SECONDS) and once more a second later;
         records the exit statuses of rm -f and the processes still naming it."""
         if p is not None:
-            p.kill()
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)  # step() starts p as its leader
             p.wait()
         record.update(rm_exit_statuses=[], processes_left=[])
         deadline = time.monotonic() + STOP_SECONDS
@@ -361,6 +368,7 @@ class Build:
         exit status of rm -f, None when it did not run or did not end."""
         try:
             return subprocess.run(rm_argv(self.r.config, name), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  start_new_session=True,
                                   stderr=subprocess.DEVNULL, timeout=RM_TIMEOUT).returncode
         except (OSError, subprocess.SubprocessError):
             return None

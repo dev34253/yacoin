@@ -13,6 +13,7 @@ import stat
 import urllib.parse
 
 from .compare import ExpectedFailuresError, load_expected
+from .report import ReportError, load_failures
 from .runner import file_sha256
 
 DEFAULT_API_URL = "https://api.github.com"
@@ -186,7 +187,11 @@ def check_reference(reference_dir, sums_sha256):
         if file_sha256(full) != digest:
             raise Refused("reference: %s does not match SHA256SUMS" % rel)
     for rel, kind in (("digest/report.json", "digest"), ("master/report.json", "run")):
-        stored_report(reference_dir, rel, kind)
+        rep = stored_report(reference_dir, rel, kind)
+        try:
+            load_failures(os.path.dirname(os.path.join(reference_dir, rel)), rep)
+        except ReportError as e:
+            raise Refused("reference: %s" % str(e).replace(os.path.join(reference_dir, ""), ""))
     try:
         load_expected(os.path.join(reference_dir, "expected-failures"))
     except (ExpectedFailuresError, ValueError) as e:

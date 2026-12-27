@@ -57,6 +57,10 @@ Modes that leave entries in the data directory, after recording as below
   after-unlistable    as normal; after SIGTERM, chainstate/CURRENT a FIFO
                       and chainstate mode 0111
 
+With FAKE_NO_MODE set, a mode that logs leaves out the line
+"replayvalidation: mode report"; the lines of FAKE_LINES are logged after
+the failure lines.
+
 Without SIGTERM it exits with status 3 after 20 s. It records its
 arguments in <datadir>/args.json, its process id in
 <datadir>/pid and its blocked-signal mask (SigBlk of /proc/self/status,
@@ -150,11 +154,14 @@ if mode.startswith("plant-"):
     sys.exit(0)
 if mode == "error":
     sys.exit(1)
-log("replayvalidation: mode report")
+if "FAKE_NO_MODE" not in os.environ:
+    log("replayvalidation: mode report")
 log("replayvalidation: failure height=2 block=%%s check=script tx=%%s input=0 error=test-error"
     %% (tu.fake_hash(2)[::-1].hex(), "d4" * 32))
 log("replayvalidation: failure height=1 block=%%s check=script tx=- input=- error=test-error"
     %% tu.fake_hash(1, 5)[::-1].hex())
+for line in os.environ.get("FAKE_LINES", "").splitlines():
+    log(line)
 if mode == "signal":
     os.kill(os.getpid(), int(os.environ.get("FAKE_SIGNAL", int(signal.SIGKILL))))
 if mode.startswith("import"):
@@ -272,10 +279,11 @@ RUN_REPORT_KEYS = [
     "binary", "block_file_check", "block_files", "blocks_above_snapshot", "chain", "command", "cpu_seconds",
     "datadir", "digest", "digest_error", "done_loading", "end_time", "exit_signal", "exit_status", "failure_blocks",
     "failures", "failures_off_main_chain", "format", "incomplete_reasons", "kind", "mode", "peak_rss_kib", "phases",
-    "reindex_finished", "sections", "snapshot", "source", "start_time", "status", "stop_at_height", "system_seconds",
-    "tip", "up_to_height", "user_seconds", "wall_seconds"]
+    "reindex_finished", "replay_validation", "sections", "snapshot", "source", "start_time", "status", "stop_at_height",
+    "system_seconds", "tip", "unread_failure_lines", "up_to_height", "user_seconds", "wall_seconds"]
 # The block the fake node of mode reject logs first as invalid.
 REJECTED = tu.fake_hash(3, 9)[::-1].hex()
+NO_MODE_REASON = "no \"replayvalidation: mode report\" in debug.log"
 KILLED_REASON = "the node marked block %s at height 3 invalid; killed (--kill-at-first-invalid-block)" % REJECTED
 
 
@@ -358,6 +366,7 @@ class RunTest(FakeNodeCase):
         self.assertEqual(rep["tip"]["height"], 3)
         self.assertIsNone(rep["digest_error"])
         self.assertTrue(rep["reindex_finished"] and rep["done_loading"])
+        self.assertEqual((rep["replay_validation"], rep["unread_failure_lines"]), (True, 0))
         for key in ("copy_seconds", "reindex_finished_seconds", "done_loading_seconds", "node_seconds",
                     "digest_seconds"):
             self.assertIsNotNone(rep["phases"][key], key)
@@ -443,12 +452,43 @@ class RunTest(FakeNodeCase):
         self.assertEqual(self.report()["incomplete_reasons"], ["no \"Reindexing finished\" in debug.log"])
         self.assertIsNotNone(self.report()["digest"])
 
+    def assert_no_mode_line(self, code, stdout, rep):
+        """The run whose node logs no mode line is incomplete for that
+        reason alone."""
+        self.assertEqual(code, 1, stdout)
+        self.assertIn("incomplete: %s\n" % NO_MODE_REASON, stdout)
+        self.assertEqual((rep["status"], rep["incomplete_reasons"]), ("incomplete", [NO_MODE_REASON]))
+        self.assertEqual((rep["replay_validation"], rep["unread_failure_lines"]), (False, 0))
+
+    def test_no_mode_line_is_incomplete(self):
+        for n, (mode, args) in enumerate((("normal", []), ("stop", ["--stop-at-height", "3"]),
+                                          ("normal", ["--kill-at-first-invalid-block"]))):
+            with self.subTest(args=args):
+                code, stdout, _ = self.run_cli(mode, *args, out="out%d" % n, env={"FAKE_NO_MODE": "1"})
+                self.assert_no_mode_line(code, stdout, self.report("out%d" % n))
+
+    def test_failure_line_of_another_form_is_incomplete(self):
+        good = "replayvalidation: failure height=3 block=%s check=script tx=%s input=0 error=test-error" % (
+            tu.fake_hash(3)[::-1].hex(), "d4" * 32)
+        bad = good.replace(" input=0", "")
+        for n, lines in ((1, [bad, good]), (2, [bad, good, bad])):
+            with self.subTest(n=n):
+                out = "out%d" % n
+                code, stdout, _ = self.run_cli("normal", out=out, env={"FAKE_LINES": "\n".join(lines)})
+                self.assertEqual(code, 1, stdout)
+                rep = self.report(out)
+                self.assertEqual(rep["incomplete_reasons"], [
+                    "%d \"replayvalidation: failure\" lines of debug.log do not have the expected form" % n])
+                self.assertEqual((rep["replay_validation"], rep["unread_failure_lines"], rep["failures"]), (True, n, 3))
+                # The lines of the expected form are in failures.tsv.
+                self.assertEqual([f.height for f in report.load(os.path.join(self.tmp, out)).failures], [2, 1, 3])
+
     def test_init_error_is_incomplete_without_digest(self):
         code, stdout, _ = self.run_cli("error", "--stop-at-height", "3")
         self.assertEqual(code, 1)
         rep = self.report()
         self.assertEqual(rep["incomplete_reasons"], [
-            "node exit status 1", "no \"Reindexing finished\" in debug.log", "no digest"])
+            "node exit status 1", NO_MODE_REASON, "no \"Reindexing finished\" in debug.log", "no digest"])
         self.assertIsNone(rep["digest"])
         self.assertIsNotNone(rep["digest_error"])
         self.assertEqual(rep["failures"], 0)
@@ -1109,6 +1149,18 @@ class RunTest(FakeNodeCase):
             with self.subTest(arg=arg):
                 self.assertIsNone(runner.own_option(arg))
 
+    def assert_reindex_fast_refused(self, *args):
+        """run_cli with args and -reindex-fast in each form is refused."""
+        for arg in ("-reindex-fast", "--reindex-fast", "-reindex-fast=0", "-reindex-fast=1", "-noreindex-fast"):
+            with self.subTest(arg=arg):
+                code, stdout, err = self.run_cli(*args, extra=[arg])
+                self.assertEqual((code, stdout, err), (
+                    2, "", "replay: node argument %s: only the script gives the node a reindex option\n" % arg))
+                self.assertFalse(os.path.exists(os.path.join(self.tmp, "out")))
+
+    def test_reindex_fast_is_refused(self):
+        self.assert_reindex_fast_refused("normal")
+
     def test_node_that_cannot_be_started(self):
         bad = os.path.join(self.tmp, "not-a-program")
         with open(bad, "wb") as f:
@@ -1325,6 +1377,11 @@ class NodeContainerTest(FakeNodeCase):
                 self.assertGreaterEqual(rep["wall_seconds"], 0)
                 self.assertEqual(sorted(rep), sorted(RUN_REPORT_KEYS + (["regtest"] if options else [])))
 
+    def test_no_mode_line_is_incomplete(self):
+        code, stdout, _ = self.run_cli("normal", "--node-container", json.dumps(self.prefix()),
+                                       env={"FAKE_NO_MODE": "1"})
+        RunTest.assert_no_mode_line(self, code, stdout, self.report())
+
     def test_ports_of_the_host_are_not_checked(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", self.ports[0]))
@@ -1480,6 +1537,11 @@ class UpToHeightTest(unittest.TestCase):
         self.assertEqual(dict(reads.counts), {os.path.join(self.chain, "blocks", "index"): 1,
                                               os.path.join(out, "datadir", "blocks", "index"): 1})
 
+    def test_no_mode_line_is_incomplete(self):
+        code, stdout, _ = self.run_cli("normal", "--up-to-height", "3", "--chain", self.chain,
+                                       env={"FAKE_NO_MODE": "1"})
+        RunTest.assert_no_mode_line(self, code, stdout, self.report())
+
     def test_other_tip_is_incomplete(self):
         code, stdout, _ = self.run_cli("normal", "--up-to-height", "4", "--chain", self.chain)
         self.assertEqual(code, 1)
@@ -1606,6 +1668,7 @@ class SnapshotRunTest(unittest.TestCase):
         self.assertEqual(rep["blocks_above_snapshot"], 2)
         self.assertFalse(rep["reindex_finished"])
         self.assertTrue(rep["done_loading"])
+        self.assertEqual((rep["replay_validation"], rep["unread_failure_lines"]), (True, 0))
         self.assertEqual(rep["block_files"], {"count": 1, "bytes": len(self.records[4] + self.records[5])})
         self.assertEqual(rep["block_file_check"], {"blocks": 2, "not_in_index": 0, "stored_above_tip": None})
         self.assertEqual(rep["source"], self.source)
@@ -1671,6 +1734,22 @@ class SnapshotRunTest(unittest.TestCase):
         self.assertIn("the snapshot %s was made from a run on main; run without --regtest" % self.snap, err)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "out")))
 
+    def test_no_mode_line_is_incomplete(self):
+        for n, (mode, args) in enumerate((("import", []), ("import-stop", ["--stop-at-height", "5"]))):
+            with self.subTest(args=args):
+                code, stdout, _ = self.run_cli(mode, *args, out="out%d" % n, env={"FAKE_NO_MODE": "1"})
+                RunTest.assert_no_mode_line(self, code, stdout, self.report("out%d" % n))
+
+    def test_reindex_fast_is_refused(self):
+        RunTest.assert_reindex_fast_refused(self, "import")
+
+    def test_reindex_line_is_incomplete(self):
+        code, stdout, _ = self.run_cli("import", env={"FAKE_LINES": "Reindexing finished"})
+        self.assertEqual(code, 1, stdout)
+        rep = self.report()
+        self.assertEqual(rep["incomplete_reasons"], ["\"Reindexing finished\" in debug.log of a snapshot run"])
+        self.assertTrue(rep["reindex_finished"])
+
     def test_missing_import_line_is_incomplete(self):
         code, stdout, _ = self.run_cli("import-missing")
         self.assertEqual(code, 1)
@@ -1693,7 +1772,7 @@ class SnapshotRunTest(unittest.TestCase):
         rep = self.report()
         path = os.path.join(self.tmp, "out", "import", "blk00000.dat")
         self.assertEqual(rep["incomplete_reasons"], [
-            "node exit status 1", "no \"Done loading\" in debug.log",
+            "node exit status 1", NO_MODE_REASON, "no \"Done loading\" in debug.log",
             "\"Importing blocks file\" logged 0 of 2 times for %s" % path,
             "2 blocks of the block files are not in the block index"])
         self.assertEqual((rep["tip"]["height"], rep["digest"]), (3, self.meta["digest"]))
