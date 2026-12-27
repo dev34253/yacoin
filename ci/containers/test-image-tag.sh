@@ -90,12 +90,21 @@
 #     exits 2 for a wrong number of arguments;
 #   - macos-arm64-choose-run.sh, against a local server in place of the
 #     GitHub API: without a run id it takes the newest master run whose
-#     all-jobs-passed succeeded; it takes a given run of any event, branch
-#     and result; it exits 1 with one ::error:: line and gives no run id when
-#     the id is not a number, the run is unknown, of another workflow or not
-#     of this repository, a program is missing or expired, no master run
-#     fits, or the API gives an error or an answer that does not fit; it
-#     tries a read that ends with HTTP 503 again, 4 tries in all;
+#     all-jobs-passed succeeded; it takes a given run of any event and
+#     result; it exits 1 with one ::error:: line and gives no run id when
+#     the id is not a number, the run is unknown, of another workflow, not of
+#     this repository or not of the branch or tag the workflow is started on,
+#     a program is missing or expired, no master run fits, or the API gives an
+#     error or an answer that does not fit; on a timer start it gives no run
+#     id and exits 0 when a run of this repository's master uploaded the
+#     artifact of passed tests for the run it would take; it tries a read that
+#     ends with HTTP 503 again, 4 tries in all;
+#   - macos-arm64-watch-runner.sh, against the same server: it exits 0
+#     without a cancel when the job unit-tests-macos-arm64 runs or has ended;
+#     it cancels its own run, and no other, once an answer shows that job
+#     queued for 720 seconds, sends a cancel that is not accepted again, and
+#     exits 1 when the run goes on after an accepted one; on any other answer
+#     it reads again, and at its limit it exits 1 without a cancel;
 #   - the workflow's jobs are plain keys at two spaces under jobs:, the last
 #     top-level key; the workflow holds no continue-on-error; all-jobs-passed
 #     needs every other job, runs always and is written as expected; exactly
@@ -103,12 +112,13 @@
 #     job. Planted copies of the workflow, each with one change, must fail
 #     their named check;
 #   - every job of the workflow runs on an ubuntu- runner, and it has 22 jobs;
-#   - the workflow macos-arm64-tests.yml has the jobs choose-run and
-#     unit-tests-macos-arm64, and its lines before jobs: and both jobs are
-#     written as expected; build-macos-arm64 of the main workflow uploads the
-#     three programs it downloads, and macos-arm64-choose-run.sh names them
-#     and the main workflow. Planted copies, each with one change, must fail
-#     their named check.
+#   - the workflow macos-arm64-tests.yml has the jobs choose-run, watch-runner
+#     and unit-tests-macos-arm64, and its lines before jobs: and the three
+#     jobs are written as expected; build-macos-arm64 of the main workflow
+#     uploads the three programs it downloads, macos-arm64-choose-run.sh
+#     names them, the main workflow and the artifact of passed tests, and
+#     macos-arm64-watch-runner.sh names the job. Planted copies, each with
+#     one change, must fail their named check.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -555,9 +565,11 @@ echo "== macos-arm64-choose-run.sh =="
 choose="$HERE/macos-arm64-choose-run.sh"
 # A server on 127.0.0.1 in place of the GitHub API. It answers a request
 # whose path and query, with _ for /, are the name of a file in $api with
-# that file, any other with 404, and one without the token x with 401. While
-# <file>.503 holds a number above 0, it answers 503 and counts it down. It
-# writes every request to calls.
+# that file, any other with 404, and one without the token x with 401. A
+# POST's file name starts with POST, and its answer is 202 instead of 200.
+# While <file>.503 holds a number above 0, it answers 503 and counts it down.
+# After an answer with <file>, <file>.next replaces it. It writes every
+# request to calls, a POST as "POST <path>".
 api="$work/api"
 mkdir -p "$api"
 cat > "$work/api-server.py" <<'END'
@@ -570,9 +582,10 @@ root = sys.argv[1]
 
 class Api(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        post = self.command == "POST"
         with open(root + "/calls", "a") as calls:
-            calls.write(self.path + "\n")
-        name = root + "/" + self.path.replace("/", "_")
+            calls.write(("POST " if post else "") + self.path + "\n")
+        name = root + "/" + ("POST" if post else "") + self.path.replace("/", "_")
         code, body, left = 404, b"{}", 0
         if os.path.exists(name + ".503"):
             with open(name + ".503") as f:
@@ -584,13 +597,17 @@ class Api(http.server.BaseHTTPRequestHandler):
             with open(name + ".503", "w") as f:
                 f.write(str(left - 1))
         elif os.path.exists(name):
-            code = 200
+            code = 202 if post else 200
             with open(name, "rb") as f:
                 body = f.read()
+            if os.path.exists(name + ".next"):
+                os.replace(name + ".next", name)
         self.send_response(code)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    do_POST = do_GET
 
     def log_message(self, *args):
         pass
@@ -612,8 +629,10 @@ cr_runs="_repos_o_r_actions_workflows_yacoinbuildmultiplatform.yml_runs?branch=m
 cr_run() { echo "_repos_o_r_actions_runs_$1"; }
 cr_jobs() { echo "_repos_o_r_actions_runs_$1_jobs?per_page=100"; }
 cr_artifacts() { echo "_repos_o_r_actions_runs_$1_artifacts?per_page=100"; }
+cr_passed() { echo "_repos_o_r_actions_artifacts?name=macos-arm64-tests-passed-$1&per_page=100"; }
 # cr_files: the answers of an API with the master runs 9 and 8: both failed,
-# but all-jobs-passed succeeded in them, and they hold the programs.
+# but all-jobs-passed succeeded in them, they hold the programs, and there is
+# no artifact of passed tests for them.
 cr_files() {
     local id
     rm -f "${api:?}"/*
@@ -627,14 +646,16 @@ cr_files() {
         echo '{"artifacts": [{"name": "yacoind-macos-arm64", "expired": false}, {"name": "yacoin-cli-macos-arm64", "expired": false},
             {"name": "test_bitcoin-macos-arm64", "expired": false}, {"name": "yacoind-macos", "expired": true}]}' \
             > "$api/$(cr_artifacts "$id")"
+        echo '{"artifacts": []}' > "$api/$(cr_passed "$id")"
     done
 }
 # cr_case <case> <run id> <exit> <line> [<file> <jq filter>]...: runs the
 # script for this run id on the answers of cr_files, each <file> changed by
 # its filter first. It exits with <exit> and prints exactly <line>; after
-# exit 0 GITHUB_OUTPUT holds run_id=<id of the line>, otherwise nothing.
+# exit 0 GITHUB_OUTPUT holds run_id=<id of the line>, otherwise, and after a
+# ::notice:: line, nothing.
 # cr_503 ("<file> <n>") makes the server answer 503 <n> times; the variables
-# in cr_vars replace the ones set here.
+# in cr_vars replace the ones set here, of a start by hand on master.
 cr_503=""
 cr_vars=()
 cr_case() {
@@ -649,8 +670,9 @@ cr_case() {
     [[ -z "$cr_503" ]] || echo "${cr_503#* }" > "$api/${cr_503% *}.503"
     : > "$work/api-output"
     out=$(env -i PATH="$PATH" RUN_ID="$id" GH_TOKEN=x GITHUB_API_URL="$api_url" GITHUB_REPOSITORY=o/r \
-        GITHUB_OUTPUT="$work/api-output" ${cr_vars[@]+"${cr_vars[@]}"} "$choose" 2> "$work/api-stderr") || st=$?
-    [[ "$code" != 0 ]] || { output=${line#run }; output="run_id=${output%%:*}"; }
+        GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF_NAME=master GITHUB_OUTPUT="$work/api-output" \
+        ${cr_vars[@]+"${cr_vars[@]}"} "$choose" 2> "$work/api-stderr") || st=$?
+    [[ "$code" != 0 || "$line" == ::notice::* ]] || { output=${line#run }; output="run_id=${output%%:*}"; }
     check "$name: exit $code" test "$st" = "$code"
     check "$name: prints only '$line'" test "$out" = "$line"
     check "$name: GITHUB_OUTPUT holds '$output'" test "$(cat "$work/api-output")" = "$output"
@@ -674,7 +696,15 @@ cr_case "no run id: no run" "" 1 "$none" "$cr_runs" '.workflow_runs = []'
 cr_case "a run id" 8 0 "$run8"
 cr_case "a run id: all-jobs-passed failed" 8 0 "$run8" "$(cr_jobs 8)" "$all_jobs.conclusion = \"failure\""
 cr_case "a pull request's run" 8 0 "${run8/event push/event pull_request}" "$(cr_run 8)" '.event = "pull_request"'
-cr_case "a tag's run" 8 0 "${run8/tag master/tag v1.0}" "$(cr_run 8)" '.head_branch = "v1.0"'
+other_ref="::error::run 8: the run must be of the branch or tag this workflow is started on"
+cr_case "a tag's run, started on master" 8 1 "$other_ref (master)" "$(cr_run 8)" '.head_branch = "v1.0"'
+cr_case "another branch's run, started on master" 8 1 "$other_ref (master)" "$(cr_run 8)" '.head_branch = "task/x"'
+cr_case "a run without a branch" 8 1 "$other_ref (master)" "$(cr_run 8)" '.head_branch = null'
+cr_vars=(GITHUB_REF_NAME=v1.0)
+cr_case "a tag's run, started on the tag" 8 0 "${run8/tag master/tag v1.0}" "$(cr_run 8)" '.head_branch = "v1.0"'
+cr_case "master's run, started on a tag" 8 1 "$other_ref (v1.0)"
+cr_case "no run id, started on a tag" "" 0 "$run9"
+cr_vars=()
 cr_case "a run that has not ended" 8 0 "${run8/conclusion failure/conclusion in_progress}" \
     "$(cr_run 8)" '.conclusion = null | .status = "in_progress"'
 for id in abc 0 -8 08 "8 9" '8/jobs?per_page=100' $'8\n9'; do
@@ -700,6 +730,39 @@ cr_case "an expired and a current yacoind" 8 0 "$run8" \
     "$(cr_artifacts 8)" '.artifacts += [{"name": "yacoind-macos-arm64", "expired": true}]'
 cr_case "no run id: a program of the newest run missing" "" 1 "::error::run 9: yacoind-macos-arm64 is missing" \
     "$(cr_artifacts 9)" 'del(.artifacts[0])'
+# The artifact of passed tests, uploaded by run 77 of this repository's
+# master for the run 9; only a timer start looks for it.
+passed='.artifacts = [{"name": "macos-arm64-tests-passed-9", "expired": false,
+    "workflow_run": {"id": 77, "repository_id": 1, "head_repository_id": 1, "head_branch": "master"}}]'
+passed9="::notice::run 9: the tests passed already, in run 77; no Mac is asked for"
+cr_case "a start by hand, no run id, tests passed" "" 0 "$run9" "$(cr_passed 9)" "$passed"
+cr_calls "a start by hand, no run id, tests passed" 0 "$(cr_passed 9)"
+cr_case "a start by hand, a run id, tests passed" 9 0 "$run9" "$(cr_passed 9)" "$passed"
+cr_calls "a start by hand, a run id, tests passed" 0 "$(cr_passed 9)"
+cr_vars=(GITHUB_EVENT_NAME=schedule)
+cr_case "a timer start, tests not passed" "" 0 "$run9"
+cr_calls "a timer start, tests not passed" 1 "$(cr_passed 9)"
+cr_case "a timer start, tests passed" "" 0 "$passed9" "$(cr_passed 9)" "$passed"
+cr_case "a timer start, tests passed, the artifact expired" "" 0 "$passed9" "$(cr_passed 9)" "$passed | .artifacts[0].expired = true"
+cr_case "a timer start, tests passed, the artifact and the programs expired" "" 0 "$passed9" \
+    "$(cr_passed 9)" "$passed | .artifacts[0].expired = true" "$(cr_artifacts 9)" '.artifacts[].expired = true'
+cr_case "a timer start, tests passed in the second artifact's run" "" 0 "$passed9" \
+    "$(cr_passed 9)" "$passed | .artifacts |= [(.[0] | .workflow_run.id = 76 | .workflow_run.head_branch = \"task/x\")] + ."
+cr_case "a timer start, tests passed on another run" "" 0 "$run8" \
+    "$(cr_jobs 9)" "$all_jobs.conclusion = \"failure\"" "$(cr_passed 9)" "$passed"
+cr_case "a timer start, the artifact of another branch" "" 0 "$run9" \
+    "$(cr_passed 9)" "$passed | .artifacts[0].workflow_run.head_branch = \"task/x\""
+cr_case "a timer start, the artifact of another repository's master" "" 0 "$run9" \
+    "$(cr_passed 9)" "$passed | .artifacts[0].workflow_run.head_repository_id = 2"
+cr_case "a timer start, the artifact of no run" "" 0 "$run9" "$(cr_passed 9)" "$passed | .artifacts[0].workflow_run = null"
+unpassed="::error::cannot read the artifacts of passed tests"
+for f in 'del(.artifacts)' '.artifacts = [{"workflow_run": 77}]' '.artifacts = [1]'; do
+    cr_case "a timer start, the artifacts do not fit: $f" "" 1 "$unpassed (not the API's JSON)" "$(cr_passed 9)" "$f"
+done
+cr_503="$(cr_passed 9) 9"
+cr_case "a timer start, 503 for the artifact" "" 1 "$unpassed (HTTP 503)"
+cr_503=""
+cr_vars=()
 # An answer without a field the script reads, or with another type in it.
 unfit="(not the API's JSON)"
 cr_case "the runs list does not fit" "" 1 "::error::cannot read the runs of yacoinbuildmultiplatform.yml $unfit" \
@@ -719,11 +782,106 @@ cr_vars=(GH_TOKEN=y)
 cr_case "HTTP 401" 8 1 "::error::cannot read run 8 (HTTP 401)"
 cr_vars=(GITHUB_API_URL=http://127.0.0.1:1)
 cr_case "no server" 8 1 "::error::cannot read run 8 (curl exit status 7)"
-for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_OUTPUT; do
+for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_REF_NAME GITHUB_OUTPUT; do
     cr_vars=("$v=")
     cr_case "$v empty" 8 1 "::error::$v is empty or unset"
 done
 cr_vars=()
+
+echo "== macos-arm64-watch-runner.sh =="
+watch="$HERE/macos-arm64-watch-runner.sh"
+wr_jobs="_repos_o_r_actions_runs_5_attempts_2_jobs?per_page=100"
+wr_cancel="POST_repos_o_r_actions_runs_5_cancel"
+# wr_answer <status> <age> [<job>]: the jobs of run 5, attempt 2: choose-run,
+# watch-runner, then <job> (default: the job to watch), created <age> seconds
+# ago.
+wr_answer() {
+    wr_created=$(( $(date +%s) - $2 ))
+    printf '{"jobs": [{"name": "choose-run", "status": "completed", "created_at": "2026-01-02T03:04:05Z"},
+        {"name": "watch-runner", "status": "in_progress", "created_at": "2026-01-02T03:05:05Z"},
+        {"name": "%s", "status": "%s", "created_at": "%s"}]}\n' "${3:-unit-tests-macos-arm64}" "$1" "$(date -u -d "@$wr_created" +%FT%TZ)"
+}
+# wr_files <status> <age>: the server's files: that answer, and one for the
+# cancel.
+wr_files() {
+    cr_files
+    wr_answer "$@" > "$api/$wr_jobs"
+    echo '{}' > "$api/$wr_cancel"
+}
+# wr_case <case> <exit> <reads> <cancels> <output> [<variable>=<value>]...:
+# runs the script for run 5, attempt 2. It exits with <exit>, prints exactly
+# <output>, reads the jobs <reads> times (+: twice or more) and sends
+# <cancels> cancels (+: twice or more), for run 5, and no other request.
+wr_case() {
+    local name="macos-arm64-watch-runner.sh: $1" code="$2" reads="$3" cancels="$4" text="$5" st=0 out sent r c
+    shift 5
+    out=$(env -i PATH="$PATH" GH_TOKEN=x GITHUB_API_URL="$api_url" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=5 \
+        GITHUB_RUN_ATTEMPT=2 WATCH_POLL=0.2 WATCH_LIMIT=20 WATCH_CANCEL=0 "$@" timeout 60 "$watch" 2> "$work/api-stderr") || st=$?
+    sent=$(cat "$api/calls" 2> /dev/null) || sent=""
+    r=$(grep -cxF "/repos/o/r/actions/runs/5/attempts/2/jobs?per_page=100" <<< "$sent") || true
+    c=$(grep -cxF "POST /repos/o/r/actions/runs/5/cancel" <<< "$sent") || true
+    check "$name: exit $code" test "$st" = "$code"
+    check "$name: prints only '${text//$'\n'/ | }'" test "$out" = "$text"
+    check "$name: no other request" test "$(grep -c . <<< "$sent")" = $(( r + c ))
+    [[ "$reads" != + || "$r" -lt 2 ]] || r=+
+    [[ "$cancels" != + || "$c" -lt 2 ]] || c=+
+    check "$name: jobs read, cancels: $reads, $cancels" test "$r, $c" = "$reads, $cancels"
+}
+wr_runs="unit-tests-macos-arm64 is in_progress: nothing to cancel"
+wr_kept="::error::run 5 is not cancelled:"
+wr_done="::notice::no runner took unit-tests-macos-arm64 within 720 s: this run is cancelled
+::error::run 5 still runs after its cancel"
+wr_files in_progress 900
+wr_case "the job runs" 0 1 0 "$wr_runs"
+wr_files completed 900
+wr_case "the job has ended" 0 1 0 "unit-tests-macos-arm64 is completed: nothing to cancel"
+wr_files queued 100
+wr_answer in_progress 100 > "$api/$wr_jobs.next"
+wr_case "the job is queued, then runs" 0 2 0 "$wr_runs"
+wr_files queued 900
+wr_case "the job is queued for 900 s" 1 1 1 "$wr_done"
+wr_files queued 714
+wr_case "the job is queued for 714 s" 1 + 1 "$wr_done"
+check "macos-arm64-watch-runner.sh: the job is queued for 714 s: no cancel before 720 s" test $(( $(date +%s) - wr_created )) -ge 720
+wr_files queued 100
+jq '.jobs = [{"name": "job-a", "status": "queued", "created_at": "2026-01-02T03:04:05Z"}] + .jobs' "$api/$wr_jobs" > "$work/api-edit"
+mv "$work/api-edit" "$api/$wr_jobs"
+wr_case "another job is queued for longer" 1 + 0 "$wr_kept unit-tests-macos-arm64 is queued" WATCH_LIMIT=2
+wr_files queued 900 job-a
+wr_case "the job is not listed" 1 + 0 "$wr_kept unit-tests-macos-arm64 is unlisted" WATCH_LIMIT=2
+wr_files queued 900 job-a
+wr_answer in_progress 1 > "$api/$wr_jobs.next"
+wr_case "the job is not listed, then runs" 0 2 0 "$wr_runs"
+for s in waiting pending requested unknown; do
+    wr_files "$s" 900
+    wr_case "the job is $s" 1 + 0 "$wr_kept unit-tests-macos-arm64 is $s" WATCH_LIMIT=2
+done
+wr_files in_progress 900
+echo 2 > "$api/$wr_jobs.503"
+wr_case "503 twice" 0 3 0 "$wr_runs"
+wr_files queued 900
+echo 99 > "$api/$wr_jobs.503"
+wr_case "503 throughout" 1 + 0 "$wr_kept cannot read its jobs (HTTP 503)" WATCH_LIMIT=2
+wr_files queued 900
+for s in '' 'x' '{}' "$(jq -c '.jobs[2].created_at = null' "$api/$wr_jobs")"; do
+    wr_files queued 900
+    printf '%s' "$s" > "$api/$wr_jobs"
+    wr_case "the answer '${s:0:11}'" 1 + 0 "$wr_kept cannot read its jobs (not the API's JSON)" WATCH_LIMIT=2
+done
+wr_files queued 900
+echo 2 > "$api/$wr_cancel.503"
+wr_case "503 twice for the cancel" 1 3 3 "$wr_done"
+wr_files queued 900
+echo 99 > "$api/$wr_cancel.503"
+wr_case "503 for every cancel" 1 + + "$wr_kept the cancel was not accepted (HTTP 503)" WATCH_LIMIT=2
+wr_files queued 900
+wr_case "no server" 1 0 0 "$wr_kept cannot read its jobs (curl exit status 7)" WATCH_LIMIT=2 GITHUB_API_URL=http://127.0.0.1:1
+for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT; do
+    wr_files queued 900
+    wr_case "$v empty" 1 0 0 "::error::$v is empty or unset" "$v="
+done
+check "macos-arm64-watch-runner.sh: reads every 15 s for 1020 s, and waits 300 s after a cancel" \
+    test "$(grep -oE 'WATCH_[A-Z]+:-[0-9]+' "$watch" | LC_ALL=C sort | xargs)" = "WATCH_CANCEL:-300 WATCH_LIMIT:-1020 WATCH_POLL:-15"
 
 echo "== the workflow's caches =="
 # The cache steps of a workflow, read without a YAML parser from the layout
@@ -1296,17 +1454,19 @@ echo "== the workflow's jobs and all-jobs-passed =="
 aggregate_checks "$wf"
 
 # The workflow that runs the arm64 macOS programs on an arm64 macOS runner:
-# its lines before jobs: and its two jobs as written, without comments and
+# its lines before jobs: and its three jobs as written, without comments and
 # blank lines.
 mwf="$ROOT/.github/workflows/macos-arm64-tests.yml"
 mt_job=unit-tests-macos-arm64
 mt_artifacts="test_bitcoin-macos-arm64 yacoin-cli-macos-arm64 yacoind-macos-arm64"
 mt_head="name: macOS arm64 tests
 on:
+  schedule:
+    - cron: \"23 1,7,13 * * *\"
   workflow_dispatch:
     inputs:
       run_id:
-        description: \"Run id of the main workflow; empty: the newest master run whose all-jobs-passed succeeded\"
+        description: \"Run id of the main workflow, of the branch or tag chosen above; empty: the newest master run whose all-jobs-passed succeeded\"
         type: string
         required: false
 permissions:
@@ -1327,6 +1487,22 @@ mt_choose="  choose-run:
           RUN_ID: \${{ inputs.run_id }}
           GH_TOKEN: \${{ github.token }}
         run: ci/containers/macos-arm64-choose-run.sh"
+mt_watch="  watch-runner:
+    needs: choose-run
+    if: needs.choose-run.outputs.run_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: watch for the runner
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: ci/containers/macos-arm64-watch-runner.sh"
 # mt_download <artifact>: the step that downloads it.
 mt_download() {
     echo "      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
@@ -1338,6 +1514,7 @@ mt_download() {
 }
 mt_tests="  $mt_job:
     needs: choose-run
+    if: needs.choose-run.outputs.run_id != ''
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -1358,7 +1535,13 @@ $(mt_download test_bitcoin-macos-arm64)
           name: unit-test-logs-macos-arm64-\${{ github.run_attempt }}
           path: build/macos-arm64/unit-test-logs
           if-no-files-found: error
-          retention-days: 14"
+          retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: macos-arm64-tests-passed-\${{ needs.choose-run.outputs.run_id }}
+          path: build/macos-arm64/unit-test-logs/version.txt
+          if-no-files-found: error
+          retention-days: 90"
 # written: the lines of its input but the comments and blank lines.
 written() { grep -vE '^[[:space:]]*(#|$)'; }
 # step_records <workflow> <job>: one tab-separated line per key of each step
@@ -1382,12 +1565,13 @@ step_records() {
 }
 # macos_test_checks <workflow>: the checks of the workflow that runs the
 # arm64 macOS programs.
-mt_jobs="the workflow has the jobs choose-run and $mt_job"
+mt_jobs="the workflow has the jobs choose-run, watch-runner and $mt_job"
 macos_test_checks() {
     layout_checks "$1"
-    check "$mt_jobs" test "$(cache_records "$1" | awk -F'\t' '$1 == "J" && $3 == "name" { print $2 }' | xargs)" = "choose-run $mt_job"
+    check "$mt_jobs" test "$(cache_records "$1" | awk -F'\t' '$1 == "J" && $3 == "name" { print $2 }' | xargs)" = "choose-run watch-runner $mt_job"
     check "the lines before jobs: are written as expected" test "$(sed '/^jobs:/,$d' "$1" | written)" = "$mt_head"
     check "choose-run is written as expected" test "$(job_text_of "$1" choose-run | written)" = "$mt_choose"
+    check "watch-runner is written as expected" test "$(job_text_of "$1" watch-runner | written)" = "$mt_watch"
     check "$mt_job is written as expected" test "$(job_text_of "$1" "$mt_job" | written)" = "$mt_tests"
 }
 # macos_upload_checks <workflow>: build-macos-arm64 uploads the programs that
@@ -1409,6 +1593,11 @@ macos_upload_checks "$wf"
 check "macos-arm64-choose-run.sh: its WORKFLOW is ${wf##*/}" test "$(sed -n 's/^WORKFLOW=//p' "$choose")" = "${wf##*/}"
 check "macos-arm64-choose-run.sh: its PROGRAMS are the three programs $mt_job downloads" \
     test "$(sed -n 's/^PROGRAMS=(\(.*\))$/\1/p' "$choose" | tr ' ' '\n' | LC_ALL=C sort | xargs)" = "$mt_artifacts"
+passed_name=$(sed -n 's/.*"artifacts?name=\(.*\)\$id&.*/\1/p' "$choose")
+check "macos-arm64-choose-run.sh: it asks for the artifact that $mt_job uploads" test -n "$passed_name" -a "$passed_name" = \
+    "$(step_records "$mwf" "$mt_job" | sed -n $'s/^[0-9]*\twith.name\t\\(.*\\)\\${{ needs.choose-run.outputs.run_id }}$/\\1/p')"
+check "macos-arm64-watch-runner.sh: its JOB is $mt_job" \
+    test "$(sed -n 's/^JOB=//p' "$watch")" = "$mt_job"
 
 # image_step_checks <workflow>: each job that runs docker, or has an image
 # step, has exactly one image step and runs docker.
@@ -1655,10 +1844,16 @@ plant "build-macos-arm64: uploads the three programs $mt_job downloads, test_bit
 plant_wf="$mwf" plant_checks=macos_test_checks
 plant "the lines before jobs: are written as expected" head "/^  workflow_dispatch:$/i\  push:"
 plant "the lines before jobs: are written as expected" head "s/^  actions: read$/  actions: write/"
+plant "the lines before jobs: are written as expected" head 's/cron: .*/cron: "0 1 * * *"/'
 plant "$mt_jobs" "$mt_job" "/^  $mt_job:$/i\\$new_job"
 plant "$layout:   new-job:  # x" "$mt_job" "/^  $mt_job:$/i\\${new_job/new-job:/new-job:  # x}"
 plant "the workflow holds no continue-on-error" "$mt_job" "/^    timeout-minutes: 20$/a\    continue-on-error: true"
 plant "choose-run is written as expected" choose-run "/^          persist-credentials: false$/d"
+plant "watch-runner is written as expected" watch-runner "s/^    timeout-minutes: 25$/    timeout-minutes: 20/"
+plant "watch-runner is written as expected" watch-runner "/^      actions: write$/d"
+plant "watch-runner is written as expected" watch-runner "/^    if: /d"
+plant "watch-runner is written as expected" watch-runner \
+    "/^          persist-credentials: false$/a\      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0"
 mt_plant() { plant "$mt_job is written as expected" "$mt_job" "$1"; }
 mt_plant "/^      - name: run the programs and the unit tests$/i\      - run: echo \"X=1\" >> \"\$GITHUB_ENV\""
 mt_plant "/^        timeout-minutes: 10$/a\        env:\n          X: 1"
@@ -1670,7 +1865,10 @@ mt_plant "/^          name: yacoind-macos-arm64$/,/github-token:/s/github-token:
 mt_plant "s/hw\.ncpu)\"$/hw.ncpu)\" || true/"
 mt_plant "s| build/macos-arm64/bin/test_bitcoin$||"
 mt_plant "s/^        if: failure()$/        if: always()/"
-mt_plant "/^    timeout-minutes: 20$/a\    permissions:\n      contents: read"
+mt_plant "/^    if: /d"
+mt_plant "s/^          name: macos-arm64-tests-passed-/          name: macos-arm64-tests-/"
+mt_plant '$s/$/\n        if: always()/'
+mt_plant "/^    timeout-minutes: 20$/a\    permissions:\n      contents: read\n      actions: write"
 mt_plant "/^    steps:$/a\      - uses: ./.github/actions/yacoin-build-image"
 plant_wf="$wf" plant_checks=main_checks
 

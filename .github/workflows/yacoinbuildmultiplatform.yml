@@ -605,8 +605,8 @@ jobs:
       - name: image tag tests
         # How every job's image tag is computed, the checks of this
         # workflow's jobs and caches and of macos-arm64-tests.yml, and the
-        # tests of all-jobs-passed.sh, macos-arm64-choose-run.sh and
-        # macos-arm64-tests.sh (no Docker).
+        # tests of all-jobs-passed.sh, macos-arm64-choose-run.sh,
+        # macos-arm64-watch-runner.sh and macos-arm64-tests.sh (no Docker).
         run: ci/containers/test-image-tag.sh
       - name: image
         id: image

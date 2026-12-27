@@ -40,7 +40,8 @@
 #           with its expected result
 #   tag     test-image-tag.sh: the image tags (image-tag.sh), the CI
 #           workflow's use of them, its jobs and caches, all-jobs-passed.sh,
-#           macos-arm64-choose-run.sh (against a local server) and
+#           macos-arm64-choose-run.sh and macos-arm64-watch-runner.sh
+#           (against a local server) and
 #           macos-arm64-tests.sh (on fake programs); needs curl, jq and
 #           python3
 #   static  every Dockerfile pins its base image by digest and sets
@@ -437,7 +438,7 @@ LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci
               ci/containers/run.sh ci/containers/clangd.sh ci/containers/parity.sh ci/containers/check.sh
               ci/containers/image-tag.sh ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh
               ci/containers/macos-arm64-tests.sh ci/containers/macos-arm64-choose-run.sh
-              ci/containers/dist-check.sh dev.sh contrib/devtools/run-unit-suites.sh
+              ci/containers/macos-arm64-watch-runner.sh ci/containers/dist-check.sh dev.sh contrib/devtools/run-unit-suites.sh
               .github/actions/yacoin-build-image/registry-state.sh ci/depends-sources.sh
               contrib/devtools/coverage-capture.sh)
 # The commands of the lint step; actionlint runs shellcheck over the run:

@@ -11,9 +11,10 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `ubuntu.22.04.cross-arm64`, `windows`, `macos` |
 | `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, the Windows release build, and the macOS release builds for x86_64 and arm64 |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
-| `test-image-tag.sh` | Tests of `image-tag.sh`, of the main workflow's use of the tags, its jobs and its caches, of the workflow `macos-arm64-tests.yml`, and of `all-jobs-passed.sh`, `macos-arm64-choose-run.sh` and `macos-arm64-tests.sh` (needs curl, jq and python3) |
+| `test-image-tag.sh` | Tests of `image-tag.sh`, of the main workflow's use of the tags, its jobs and its caches, of the workflow `macos-arm64-tests.yml`, and of `all-jobs-passed.sh`, `macos-arm64-choose-run.sh`, `macos-arm64-watch-runner.sh` and `macos-arm64-tests.sh` (needs curl, jq and python3) |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
 | `macos-arm64-choose-run.sh` | Chooses and checks the CI run whose arm64 macOS programs the workflow `macos-arm64-tests.yml` tests |
+| `macos-arm64-watch-runner.sh` | Cancels a run of that workflow when no arm64 macOS runner takes its test job |
 | `macos-arm64-tests.sh` | Runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`) of the arm64 macOS programs on an arm64 Mac |
 | `dist-check.sh` | Checks configure's lcov and Berkeley DB option forms, then makes the source tarball with `make dist`, checks its contents and builds and tests it, on the tree a test mode of a Linux image left (the `warnings` job runs it) |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
@@ -450,7 +451,7 @@ Every job of `.github/workflows/yacoinbuildmultiplatform.yml` that runs docker r
 `.github/actions/yacoin-build-image` provides it. The workflow runs on every pull request commit, and on pushes only to `master`,
 to `scratch/` branches and to tags; `.github/workflows/depends-sources.yml` runs the same way, without tags, when the depends recipes
 change, and on demand. A branch without a pull request therefore gets CI only as a `scratch/` branch.
-`.github/workflows/macos-arm64-tests.yml` runs only when it is started by hand (below).
+`.github/workflows/macos-arm64-tests.yml` runs by a timer and when it is started by hand (below).
 
 How a job gets its image:
 
@@ -502,16 +503,25 @@ retries its package downloads for up to 30), its build step one of 50, the job o
 build step runs out of time. `test-image-tag.sh` checks that it runs that mode on `ubuntu-24.04-arm`, that no job that runs another
 image runs on an arm64 runner, and that the job uploads its unit test logs once, only when it fails, named per attempt.
 
-`macos-arm64-tests.yml` is started by hand by a maintainer: on the Actions page ("macOS arm64 tests", "Run workflow") or with
-`gh workflow run macos-arm64-tests.yml -R dev34253/yacoin`, with `-f run_id=<run id>` for a given run. Its job `choose-run`
-(`macos-arm64-choose-run.sh`) takes that run, which must be a run of `yacoinbuildmultiplatform.yml` and belong to this repository, or
+`macos-arm64-tests.yml` starts by itself on `master`, by a timer set to 01:23, 07:23 and 13:23 UTC; GitHub can start it later or leave a
+start out. A maintainer can start it by hand on a branch or tag that holds the workflow file: on the Actions page
+("macOS arm64 tests", "Run workflow") or with
+`gh workflow run macos-arm64-tests.yml -R dev34253/yacoin`, with `--ref <branch or tag> -f run_id=<run id>` for a given run. Its job
+`choose-run` (`macos-arm64-choose-run.sh`) takes that run, which must be a run of `yacoinbuildmultiplatform.yml`, belong to this
+repository and be of the branch or tag the workflow is started on, or
 without an id the newest run of a push to `master` whose job `all-jobs-passed` succeeded, among the newest 20. It checks that the run
 still holds the three arm64 macOS programs and prints which run it is. Then `unit-tests-macos-arm64` runs `macos-arm64-tests.sh` on them
 on a GitHub-hosted arm64 macOS runner (`macos-26`), with macOS's `/bin/bash` (3.2): `yacoind -version`, `yacoin-cli -version` and all
 unit test suites of `test_bitcoin`. It fails when one of them fails and uploads its logs only then
-(`unit-test-logs-macos-arm64-<run attempt>`, kept 14 days). If no runner has taken the job after 10 minutes, cancel the run and start it
-again later. `test-image-tag.sh` checks that the workflow is written as the check expects and that `build-macos-arm64` uploads the three
-programs; it tests both scripts, `macos-arm64-choose-run.sh` against a local server and `macos-arm64-tests.sh` on fake programs.
+(`unit-test-logs-macos-arm64-<run attempt>`, kept 14 days). When all passed, it uploads the artifact
+`macos-arm64-tests-passed-<run id of the tested run>` (the output of both `-version` runs, kept 90 days, as long as the programs). A
+timer start that finds this artifact, uploaded by a run of `master`, for the run it would take says so and ends green without a Mac.
+GitHub turns the timer off after 60 days without activity in the repository; it is turned on again on the Actions page.
+The job `watch-runner` (`macos-arm64-watch-runner.sh`) cancels the run, which then shows as cancelled, when no runner has taken the test
+job after 12 minutes. GitHub itself ends a macOS job that got no runner for 15 minutes, and the run then fails. A re-run of only the
+test job has no `watch-runner`.
+`test-image-tag.sh` checks that the workflow is written as the check expects and that `build-macos-arm64` uploads the three
+programs; it tests the three scripts, `macos-arm64-tests.sh` on fake programs and the others against a local server.
 
 The functional tests run in two jobs of the Debian 13 image on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
 same name) under AddressSanitizer, LeakSanitizer and UBSan. The scripts listed in `test/functional/regtest-excluded-scripts` run in

@@ -1,12 +1,16 @@
 name: macOS arm64 tests
 
 # Runs the arm64 macOS programs of a run of yacoinbuildmultiplatform.yml on a
-# GitHub-hosted arm64 macOS runner. Started by hand only.
+# GitHub-hosted arm64 macOS runner: three times a day (UTC) those of the newest
+# suitable master run, unless the tests passed on it already, or those of the
+# run chosen when it is started by hand.
 on:
+  schedule:
+    - cron: "23 1,7,13 * * *"
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Run id of the main workflow; empty: the newest master run whose all-jobs-passed succeeded"
+        description: "Run id of the main workflow, of the branch or tag chosen above; empty: the newest master run whose all-jobs-passed succeeded"
         type: string
         required: false
 
@@ -18,6 +22,7 @@ jobs:
   choose-run:
     # Checks the run given, or finds the newest suitable one
     # (ci/containers/macos-arm64-choose-run.sh), and prints which run it is.
+    # Gives no run id when a timer start finds that the tests passed already.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -32,12 +37,33 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
           GH_TOKEN: ${{ github.token }}
         run: ci/containers/macos-arm64-choose-run.sh
+  watch-runner:
+    # Cancels this run when no runner takes unit-tests-macos-arm64 within 12
+    # minutes (ci/containers/macos-arm64-watch-runner.sh). The one job with
+    # actions: write.
+    needs: choose-run
+    if: needs.choose-run.outputs.run_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: watch for the runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/containers/macos-arm64-watch-runner.sh
   unit-tests-macos-arm64:
     # Downloads the run's three programs and runs yacoind -version, yacoin-cli
     # -version and all unit test suites of test_bitcoin
     # (ci/containers/macos-arm64-tests.sh, with macOS's /bin/bash); uploads the
-    # logs when that fails. Builds nothing and runs no image.
+    # logs when that fails, and macos-arm64-tests-passed-<run id> when all
+    # passed. Builds nothing and runs no image.
     needs: choose-run
+    if: needs.choose-run.outputs.run_id != ''
     runs-on: macos-26
     timeout-minutes: 20
     steps:
@@ -77,3 +103,9 @@ jobs:
           path: build/macos-arm64/unit-test-logs
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
+        with:
+          name: macos-arm64-tests-passed-${{ needs.choose-run.outputs.run_id }}
+          path: build/macos-arm64/unit-test-logs/version.txt
+          if-no-files-found: error
+          retention-days: 90
