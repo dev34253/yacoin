@@ -12,7 +12,10 @@
 # none of them expired. Prints the run's id, head commit, event, repository,
 # branch or tag and conclusion, and writes run_id=<id> to GITHUB_OUTPUT.
 #
-# A RUN_ID given must be a run of the branch or tag GITHUB_REF_NAME.
+# A RUN_ID given must be a run of the branch or tag GITHUB_REF_NAME. When
+# GITHUB_EVENT_NAME is schedule and a run of master has uploaded the artifact
+# macos-arm64-tests-passed-<id>, expired or not, the script prints one
+# ::notice:: line, writes nothing and exits 0.
 #
 # Otherwise prints one ::error:: line, writes nothing and exits 1.
 #
@@ -27,7 +30,7 @@ RUNS=20
 
 error() { echo "::error::$*"; exit 1; }
 
-for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_REF_NAME GITHUB_OUTPUT; do
+for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_REF_NAME GITHUB_OUTPUT; do
     [[ -n "${!v:-}" ]] || error "$v is empty or unset"
 done
 body=$(mktemp)
@@ -59,6 +62,17 @@ if [[ -z "$id" ]]; then
     [[ -n "$id" ]] || error "all-jobs-passed succeeded in none of the newest $RUNS master runs; give a run id"
 fi
 [[ "$id" =~ ^[1-9][0-9]*$ ]] || error "the run id is not a positive number"
+
+if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+    get "artifacts?name=macos-arm64-tests-passed-$id&per_page=100" \
+        '.artifacts | type == "array" and all(.[]; .workflow_run | type == "object" or type == "null")' ||
+        error "cannot read the artifacts of passed tests ($why)"
+    passed=$(jq '[.artifacts[].workflow_run | select(.head_branch == "master" and .head_repository_id == .repository_id) | .id][0]' "$body")
+    if [[ "$passed" != null ]]; then
+        echo "::notice::run $id: the tests passed already, in run $passed; no Mac is asked for"
+        exit 0
+    fi
+fi
 
 if ! get "runs/$id" 'all(.path, .head_sha, .event; type == "string")'; then
     [[ "$why" != "HTTP 404" ]] || error "there is no run $id"

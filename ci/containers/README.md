@@ -451,7 +451,7 @@ Every job of `.github/workflows/yacoinbuildmultiplatform.yml` that runs docker r
 `.github/actions/yacoin-build-image` provides it. The workflow runs on every pull request commit, and on pushes only to `master`,
 to `scratch/` branches and to tags; `.github/workflows/depends-sources.yml` runs the same way, without tags, when the depends recipes
 change, and on demand. A branch without a pull request therefore gets CI only as a `scratch/` branch.
-`.github/workflows/macos-arm64-tests.yml` runs only when it is started by hand (below).
+`.github/workflows/macos-arm64-tests.yml` runs by a timer and when it is started by hand (below).
 
 How a job gets its image:
 
@@ -503,8 +503,9 @@ retries its package downloads for up to 30), its build step one of 50, the job o
 build step runs out of time. `test-image-tag.sh` checks that it runs that mode on `ubuntu-24.04-arm`, that no job that runs another
 image runs on an arm64 runner, and that the job uploads its unit test logs once, only when it fails, named per attempt.
 
-`macos-arm64-tests.yml` is started by hand by a maintainer, on a branch or tag that holds the workflow file: on the Actions page ("macOS
-arm64 tests", "Run workflow") or with
+`macos-arm64-tests.yml` starts by itself on `master`, by a timer set to 01:23, 07:23 and 13:23 UTC; GitHub can start it later or leave a
+start out. A maintainer can start it by hand on a branch or tag that holds the workflow file: on the Actions page
+("macOS arm64 tests", "Run workflow") or with
 `gh workflow run macos-arm64-tests.yml -R dev34253/yacoin`, with `--ref <branch or tag> -f run_id=<run id>` for a given run. Its job
 `choose-run` (`macos-arm64-choose-run.sh`) takes that run, which must be a run of `yacoinbuildmultiplatform.yml`, belong to this
 repository and be of the branch or tag the workflow is started on, or
@@ -512,7 +513,10 @@ without an id the newest run of a push to `master` whose job `all-jobs-passed` s
 still holds the three arm64 macOS programs and prints which run it is. Then `unit-tests-macos-arm64` runs `macos-arm64-tests.sh` on them
 on a GitHub-hosted arm64 macOS runner (`macos-26`), with macOS's `/bin/bash` (3.2): `yacoind -version`, `yacoin-cli -version` and all
 unit test suites of `test_bitcoin`. It fails when one of them fails and uploads its logs only then
-(`unit-test-logs-macos-arm64-<run attempt>`, kept 14 days).
+(`unit-test-logs-macos-arm64-<run attempt>`, kept 14 days). When all passed, it uploads the artifact
+`macos-arm64-tests-passed-<run id of the tested run>` (the output of both `-version` runs, kept 90 days, as long as the programs). A
+timer start that finds this artifact, uploaded by a run of `master`, for the run it would take says so and ends green without a Mac.
+GitHub turns the timer off after 60 days without activity in the repository; it is turned on again on the Actions page.
 The job `watch-runner` (`macos-arm64-watch-runner.sh`) cancels the run, which then shows as cancelled, when no runner has taken the test
 job after 12 minutes. GitHub itself ends a macOS job that got no runner for 15 minutes, and the run then fails. A re-run of only the
 test job has no `watch-runner`.
