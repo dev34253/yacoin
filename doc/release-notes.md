@@ -106,9 +106,8 @@ Unreleased
 - When cross-built, the arm64 macOS programs (`yacoind`, `yacoin-cli`, `test_bitcoin`) are linked with an ad-hoc code
   signature, which macOS on Apple silicon needs to run arm64 code; the macOS image's `build-arm64` mode checks each
   program's signature after the install with the new `contrib/devtools/adhoc-signature-check.py`.
-- CI runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` of the cross-built arm64
-  macOS programs on a GitHub-hosted arm64 macOS runner (`macos-26`), from the programs built in the same run. When no
-  runner takes that job, `all-jobs-passed` passes with a warning; the tests did not run in that attempt.
+- The workflow `macos-arm64-tests.yml`, started by hand, runs `yacoind -version`, `yacoin-cli -version` and all unit test
+  suites of `test_bitcoin` of the arm64 macOS programs of a CI run on a GitHub-hosted arm64 macOS runner (`macos-26`).
 - CI builds `yacoind` and `yacoin-cli` for ARM64 Linux (`aarch64-linux-gnu`, glibc 2.35 or newer) on a GitHub-hosted arm64
   runner and runs the unit tests there; the ARM64 build has no GUI.
 - `./dev.sh container build-arm64-cross` builds `yacoind`, `yacoin-cli` and `test_bitcoin` for ARM64 Linux on an x86_64

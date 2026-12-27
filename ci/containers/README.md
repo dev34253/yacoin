@@ -11,8 +11,9 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `Dockerfile.<image>` | One image each: `debian.13`, `ubuntu.22.04`, `ubuntu.26.04`, `ubuntu.22.04.arm64`, `ubuntu.22.04.cross-arm64`, `windows`, `macos` |
 | `entrypoint.sh`, `entrypoint.windows.sh`, `entrypoint.macos.sh` | What the images run: the Linux modes, the Windows release build, and the macOS release builds for x86_64 and arm64 |
 | `image-tag.sh` | Prints an image's tag, or with `--inputs` the files its hash covers |
-| `test-image-tag.sh` | Tests of `image-tag.sh`, of the workflow's use of the tags, of the workflow's jobs and caches, of `all-jobs-passed.sh` and of `macos-arm64-tests.sh` |
+| `test-image-tag.sh` | Tests of `image-tag.sh`, of the main workflow's use of the tags, its jobs and its caches, of the workflow `macos-arm64-tests.yml`, and of `all-jobs-passed.sh`, `macos-arm64-choose-run.sh` and `macos-arm64-tests.sh` (needs curl, jq and python3) |
 | `all-jobs-passed.sh` | The result of the CI job `all-jobs-passed`: passes only when every job it needs passed |
+| `macos-arm64-choose-run.sh` | Chooses and checks the CI run whose arm64 macOS programs the workflow `macos-arm64-tests.yml` tests |
 | `macos-arm64-tests.sh` | Runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`) of the arm64 macOS programs on an arm64 Mac |
 | `dist-check.sh` | Checks configure's lcov and Berkeley DB option forms, then makes the source tarball with `make dist`, checks its contents and builds and tests it, on the tree a test mode of a Linux image left (the `warnings` job runs it) |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
@@ -301,7 +302,7 @@ against the SDK. CI's `build-macos` job uploads `yacoind-macos`, `yacoin-qt-maco
 mode makes `yacoind`, `yacoin-cli` and `test_bitcoin` for arm64 (`aarch64-apple-darwin`), against depends built with
 `NO_QT=1` and configured with `--without-gui`, linked with an ad-hoc code signature, which macOS on Apple silicon needs
 to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `yacoin-cli-macos-arm64` and
-`test_bitcoin-macos-arm64`, and its `unit-tests-macos-arm64` job runs them on a GitHub-hosted arm64 macOS runner
+`test_bitcoin-macos-arm64`, and the workflow `macos-arm64-tests.yml` runs them on a GitHub-hosted arm64 macOS runner
 (see [GitHub Actions](#github-actions)).
 
 ## Lint
@@ -449,6 +450,7 @@ Every job of `.github/workflows/yacoinbuildmultiplatform.yml` that runs docker r
 `.github/actions/yacoin-build-image` provides it. The workflow runs on every pull request commit, and on pushes only to `master`,
 to `scratch/` branches and to tags; `.github/workflows/depends-sources.yml` runs the same way, without tags, when the depends recipes
 change, and on demand. A branch without a pull request therefore gets CI only as a `scratch/` branch.
+`.github/workflows/macos-arm64-tests.yml` runs only when it is started by hand (below).
 
 How a job gets its image:
 
@@ -479,19 +481,18 @@ Nothing outside this repository changes what CI builds with: a tag names the fil
 reviewed change here. `check.sh` (step `tag`, also `test-image-tag.sh` on its own, which `build-ubuntu-2204` runs first) checks the tags
 and that every `docker run` in the workflow runs a tagged image of this directory.
 
-The unit tests run in eight jobs. Six run the image mode of the same name: `unit-tests`, `unit-tests-asan`, `unit-tests-tsan` and
-`unit-tests-clang19` in the Debian 13 image, `build-low-difficulty` in the Ubuntu 22.04 image, `unit-tests-gcc15` in the Ubuntu
-26.04 image; `build-ubuntu-2204-arm64` runs the `build-arm64` mode of the Ubuntu 22.04 arm64 image (below);
-`unit-tests-macos-arm64` runs no image (below). `unit-tests` runs them on the mainnet build,
-`build-low-difficulty` on the low-difficulty build, so a test that only passes with the mainnet parameters fails in CI, and
+The unit tests run in several jobs of `yacoinbuildmultiplatform.yml`. Six run the image mode of the same name: `unit-tests`,
+`unit-tests-asan`, `unit-tests-tsan` and `unit-tests-clang19` in the Debian 13 image, `build-low-difficulty` in the Ubuntu 22.04
+image, `unit-tests-gcc15` in the Ubuntu 26.04 image; `build-ubuntu-2204-arm64` runs the `build-arm64` mode of the Ubuntu 22.04
+arm64 image (below). `unit-tests` runs them on the mainnet build, `build-low-difficulty` on the low-difficulty build, so a test
+that only passes with the mainnet parameters fails in CI, and
 `unit-tests-asan` and `unit-tests-tsan` on the mainnet build, under AddressSanitizer, LeakSanitizer and UBSan and under
 ThreadSanitizer, `unit-tests-gcc15` and `unit-tests-clang19` on builds with gcc 15 (with `yacoin-qt`) and clang 19 (see the modes
 above; each job log shows the first `--version` line of the compilers). `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
 AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `test_bitcoin` with its sanitizer only and runs every
 suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step. Each job uploads its unit test logs when it fails (`unit-test-logs`, with the logs of the `no-wallet` step's functional test scripts,
-`unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`,
-`unit-test-logs-macos-arm64-<run attempt>`, `unit-test-logs-gcc15`, `unit-test-logs-clang19`,
-`unit-test-logs-ubuntu-22.04-arm64-<run attempt>`, kept 14 days).
+`unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, `unit-test-logs-gcc15`,
+`unit-test-logs-clang19`, `unit-test-logs-ubuntu-22.04-arm64-<run attempt>`, kept 14 days).
 
 `build-ubuntu-2204-arm64` runs on a GitHub-hosted arm64 Linux runner (`ubuntu-24.04-arm`), in the Ubuntu 22.04 arm64 image, which it
 builds there and publishes on `master`: the release build of `yacoind` and `yacoin-cli` for ARM64 Linux without the GUI, the symbol
@@ -501,18 +502,16 @@ retries its package downloads for up to 30), its build step one of 50, the job o
 build step runs out of time. `test-image-tag.sh` checks that it runs that mode on `ubuntu-24.04-arm`, that no job that runs another
 image runs on an arm64 runner, and that the job uploads its unit test logs once, only when it fails, named per attempt.
 
-`unit-tests-macos-arm64` runs on a GitHub-hosted arm64 macOS runner (`macos-26`) after `build-macos-arm64`, from the
-programs that job uploads in the same run: `macos-arm64-tests.sh` here, with macOS's `/bin/bash` (3.2), runs `yacoind
--version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`, one
-suite per CPU at a time) and fails when any of them fails; its logs (`build/macos-arm64/unit-test-logs`) are uploaded
-only then. Sometimes no arm64 macOS runner takes the job: GitHub cancels it after 15 minutes or more with the annotation
-"The job was not acquired by Runner of type hosted even after multiple attempts", and the run ends as failed.
-`all-jobs-passed` then passes with a warning naming the job; the tests did not run in that attempt. "Re-run failed jobs"
-runs them (it needs write access to the repository; a contributor from a fork asks a maintainer). `test-image-tag.sh`
-checks that the job needs `build-macos-arm64` only, runs on `macos-26` without an `if:`, with `contents: read` only,
-downloads exactly the three programs of this run, which `build-macos-arm64` uploads, runs the script on them in one step
-as the check writes it and uploads that step's log directory only on failure, and that it runs no docker, image or
-cache; it tests the script on fake programs.
+`macos-arm64-tests.yml` is started by hand by a maintainer: on the Actions page ("macOS arm64 tests", "Run workflow") or with
+`gh workflow run macos-arm64-tests.yml -R dev34253/yacoin`, with `-f run_id=<run id>` for a given run. Its job `choose-run`
+(`macos-arm64-choose-run.sh`) takes that run, which must be a run of `yacoinbuildmultiplatform.yml` and belong to this repository, or
+without an id the newest run of a push to `master` whose job `all-jobs-passed` succeeded, among the newest 20. It checks that the run
+still holds the three arm64 macOS programs and prints which run it is. Then `unit-tests-macos-arm64` runs `macos-arm64-tests.sh` on them
+on a GitHub-hosted arm64 macOS runner (`macos-26`), with macOS's `/bin/bash` (3.2): `yacoind -version`, `yacoin-cli -version` and all
+unit test suites of `test_bitcoin`. It fails when one of them fails and uploads its logs only then
+(`unit-test-logs-macos-arm64-<run attempt>`, kept 14 days). If no runner has taken the job after 10 minutes, cancel the run and start it
+again later. `test-image-tag.sh` checks that the workflow is written as the check expects and that `build-macos-arm64` uploads the three
+programs; it tests both scripts, `macos-arm64-choose-run.sh` against a local server and `macos-arm64-tests.sh` on fake programs.
 
 The functional tests run in two jobs of the Debian 13 image on the mainnet build, on regtest: `functional-tests`, and `functional-tests-asan` (the mode of the
 same name) under AddressSanitizer, LeakSanitizer and UBSan. The scripts listed in `test/functional/regtest-excluded-scripts` run in
@@ -593,21 +592,15 @@ run shard 1/2 and 2/2 of the functional tests (`FTEST_SHARD`), each with its own
 `coverage-report` downloads the artifact of the attempt each coverage job last ran in, merges the unit tracefile with both shards'
 tracefiles, and runs `contrib/devtools/coverage-check.py` with every function extents file.
 
-The last job, `all-jobs-passed`, needs every other job of the workflow and runs whatever their results are (`if: ${{ always() }}`).
-It passes only when every needed job's result is `success`; `prune-caches` may also be `skipped` when the run is not a push to `master`,
-`static-analysis` when it is not a push to `master` or to a `scratch/` branch (`ANALYSIS_PUSH`, the expression of the job's `if:`,
-which `test-image-tag.sh` compares), and `unit-tests-macos-arm64` may be `abandoned` (GitHub's result in `needs` for a job no runner acquired) or `cancelled` when GitHub
-acquired no runner for it (in the jobs API the job is cancelled, has no runner and no steps, and its
-check run has GitHub's "not acquired" annotation; a job carried over from an earlier attempt is judged by its original), with a
-warning. Any other result (`failure`, `cancelled`, `abandoned`, `skipped` or any other value) fails it, so it is the one check that says whether
-the needed jobs passed. `all-jobs-passed.sh` here gets the needed jobs' results (`toJSON(needs)`), whether the run is a push to `master`
-and whether it is a push to `master` or to a `scratch/` branch through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input too. Only for an abandoned or
-cancelled `unit-tests-macos-arm64` does it read the jobs of the run attempt and the job's annotations with `gh` (the job has `actions: read` and
-`checks: read`); a read that fails with a server error (HTTP 5xx), an i/o or TLS handshake timeout or a reset connection is tried
-again after 5, 15 and 30 seconds (4 tries in all), and any error that remains fails it; the error names the HTTP status or the kind
-of error, and the number of tries when the read was tried again. `test-image-tag.sh` tests the script with planted results and a
-fake `gh` (so running it locally needs jq), with planted copies of the script that must fail, and
-checks that the workflow's jobs are plain keys at two spaces with `jobs:` as the last top-level key, that the workflow uses no
-`continue-on-error`, and that `all-jobs-passed` needs every other job, runs always and is written as the check expects; planted copies
-of the workflow (a job left out of `needs`, a job added without an entry, a misspelt entry, another `if:`, a commented or quoted job
+The last job, `all-jobs-passed`, needs every other job of the workflow and runs whatever their results are
+(`if: ${{ always() }}`). It passes only when every needed job's result is `success`; `prune-caches` may also be `skipped` when the run is not a
+push to `master`, and `static-analysis` when it is not a push to `master` or to a `scratch/` branch (`ANALYSIS_PUSH`, the
+expression of the job's `if:`, which `test-image-tag.sh` compares). Any other result (`failure`, `cancelled`, `abandoned`,
+`skipped` or any other value) fails it, so it is the one check that says whether the needed jobs passed. `all-jobs-passed.sh`
+here gets the needed jobs' results (`toJSON(needs)`), whether the run is a push to `master` and whether it is a push to `master`
+or to a `scratch/` branch through `env:`, prints each job's result and decides, using jq; it fails on empty or malformed input
+too. `test-image-tag.sh` tests the script with planted results and checks that the workflow's jobs are plain keys at two spaces
+with `jobs:` as the last top-level key, that the workflow uses no `continue-on-error`, that every job runs on an `ubuntu-`
+runner, and that `all-jobs-passed` needs every other job, runs always and is written as the check expects; planted copies of the
+workflow (a job left out of `needs`, a job added without an entry, a misspelt entry, another `if:`, a commented or quoted job
 key, among others) must fail.
