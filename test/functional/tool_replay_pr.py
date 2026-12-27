@@ -39,7 +39,10 @@ refuses. With no equal program (a byte outside the regions, no candidate)
 the command replays the program with its own replay.py on the host and
 the node in a container of the image: the fake container command fails
 to run the node, so no report is written, no status is set and the
-container is removed; a signal during the replay removes it too.
+container is removed; a signal during the replay removes it too. SIGHUP or
+SIGINT to the command's process group during the make step ends the step
+and removes its container; with the command started with SIGHUP ignored,
+SIGHUP to the process group ends neither the command nor the step.
 replay-pr.py itself replays on the main chain. A reference entry missing, a stored report of an
 incomplete run or a malformed expected-failures file refuses before the
 build.
@@ -92,7 +95,10 @@ TOOLS = ["gcc (Debian 14.2.0-19) 14.2.0", "g++ (Debian 14.2.0-19) 14.2.0", "GNU 
 # it sends its parent SIGTERM and exits 143 on the SIGTERM passed on; with
 # "replay_marker" it creates the marker and waits; otherwise it exits 125
 # without running anything. With "change_reference": PATH it first changes
-# the last byte of the file PATH.
+# the last byte of the file PATH. With "marker": PATH the make step creates
+# PATH and waits until PATH.go exists, at most 60 seconds; it then handles
+# SIGHUP and SIGINT, also when started with them ignored, as "docker run"
+# does: it records "caught" and exits 2.
 FAKE_RUNTIME = """#!%(python)s -I
 import json, os, shutil, signal, subprocess, sys, time
 CALLS, CONTROL = %(calls)r, %(control)r
@@ -240,8 +246,16 @@ elif step == "depends":
     os.chmod(d, 0o555)
 elif step == "make":
     if control.get("marker"):
+        def caught(signum, frame):
+            record(step="caught", signal=signum)
+            sys.exit(2)
+
+        for s in (signal.SIGHUP, signal.SIGINT):
+            signal.signal(s, caught)
         open(control["marker"], "w").close()
-        time.sleep(60)
+        end = time.time() + 60
+        while not os.path.exists(control["marker"] + ".go") and time.time() < end:
+            time.sleep(0.05)
     if control.get("touch"):
         os.chmod(control["touch"], 0o600)
         with open(control["touch"], "ab") as f:
@@ -540,7 +554,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         return path
 
     def run(self, expect, entry=False, env=None, first_line_only=False, term_at=None,
-            term_signal=signal.SIGTERM, umask=None):
+            term_signal=signal.SIGTERM, umask=None, group=False, ignore=()):
         calls = os.path.join(self.case, "calls.json")
         with open(self.control_path, "w") as f:
             json.dump(self.control, f)
@@ -555,13 +569,24 @@ class ToolReplayPrTest(BitcoinTestFramework):
         run_env = dict(os.environ if env is None else env)
         run_env["XDG_CONFIG_HOME"] = os.path.join(self.case, "xdg")
         if term_at:
-            # term_signal once the file term_at exists.
+            # term_signal once the file term_at exists, with group to the
+            # process group of the command, which it leads; then the file
+            # term_at.go. The command starts with the signals of ignore
+            # ignored and the other stop signals at their default action.
+            def start_signals():
+                for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    signal.signal(s, signal.SIG_IGN if s in ignore else signal.SIG_DFL)
+
             with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
-                                  env=run_env) as proc:
+                                  env=run_env, start_new_session=True, preexec_fn=start_signals) as proc:
                 deadline = time.time() + 60
                 while not os.path.exists(term_at) and proc.poll() is None and time.time() < deadline:
                     time.sleep(0.05)
-                proc.send_signal(term_signal)
+                if group:
+                    os.killpg(proc.pid, term_signal)
+                else:
+                    proc.send_signal(term_signal)
+                open(term_at + ".go", "w").close()
                 out, err = proc.communicate(timeout=60)
             p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
         elif first_line_only:
@@ -593,7 +618,8 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.assert_no_token(p.stdout + p.stderr)
         assert_equal(p.returncode, expect)
         if report is not None:
-            assert_equal(report["exit_status"], expect)
+            # Ctrl-C ends the command by the signal; its report has no exit status.
+            assert_equal(report["exit_status"], None if expect < 0 else expect)
             os.rename(os.path.dirname(reports[0]), os.path.dirname(reports[0]) + ".done%d" % self.n)
         sleeps = None
         if os.path.exists(calls + ".sleeps"):
@@ -1531,20 +1557,36 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert not os.path.lexists(os.path.join(self.the_run_dir(), "src"))
         assert_equal(self.replay_refs(), "")
 
-        self.build_case("SIGTERM during the make step: the container removed")
+        # SIGINT is Ctrl-C, which the terminal sends to the process group.
+        for name, status, group in (("SIGTERM", 143, False), ("SIGHUP", 129, True), ("SIGINT", -signal.SIGINT, True)):
+            self.build_case("%s%s during the make step: the step ended, the container removed"
+                            % (name, " to the process group" if group else ""))
+            self.add_program(self.base, candidate)
+            marker = os.path.join(self.case, "make-started")
+            self.control["marker"] = marker
+            r = self.run(status, term_at=marker, term_signal=getattr(signal, name), group=group)
+            assert_equal(r.posts(), [])
+            assert_equal(r.report["outcome"], "interrupted")
+            assert_equal(r.report["reason"], "signal %d" % getattr(signal, name) if status > 0 else None)
+            calls = self.runtime_calls_made()
+            # The signal does not reach the container command.
+            assert_equal([c["step"] for c in calls], steps + ["rm"] * (len(calls) - len(steps)))
+            assert_greater_than(len(calls), len(steps))
+            run_id = os.path.basename(self.the_run_dir()).rsplit(".done", 1)[0]
+            assert_equal(calls[-1]["argv"], ["rm", "-f", "yacoin-replay-%s-make" % run_id])
+            assert_equal(r.report["pins"], "removed")
+            assert_equal(self.replay_refs(), "")
+            assert not os.path.lexists(os.path.join(self.the_run_dir(), "src"))
+
+        self.build_case("SIGHUP to the process group during the make step, the command started with SIGHUP ignored: "
+                        "the run goes on")
         self.add_program(self.base, candidate)
         marker = os.path.join(self.case, "make-started")
         self.control["marker"] = marker
-        r = self.run(143, term_at=marker)
-        assert_equal(r.posts(), [])
-        assert_equal(r.report["outcome"], "interrupted")
-        calls = self.runtime_calls_made()
-        assert_equal(calls[-1]["step"], "rm")
-        run_id = os.path.basename(self.the_run_dir()).rsplit(".done", 1)[0]
-        assert_equal(calls[-1]["argv"], ["rm", "-f", "yacoin-replay-%s-make" % run_id])
-        assert_equal(r.report["pins"], "removed")
-        assert_equal(self.replay_refs(), "")
-        assert not os.path.lexists(os.path.join(self.the_run_dir(), "src"))
+        r = self.run(0, term_at=marker, term_signal=signal.SIGHUP, group=True, ignore=[signal.SIGHUP])
+        self.status_posted(r, "success", "full replay replaced by a program comparison with %s: identical"
+                           % self.base[:8])
+        assert_equal([c["step"] for c in self.runtime_calls_made()], steps)
 
     def test_replay_interrupted(self):
         self.build_case("SIGTERM during the replay step: the container removed, the replay's directory kept")

@@ -572,8 +572,10 @@ Exit status: 0 identical and `success` set; 1 another result; 2 refused; 3 the s
 set on the head during the run; 4 an error (the report has the exception's class and frames, no status is set).
 Ctrl-C ends the command as Python does. SIGTERM and SIGHUP end it with exit status 143 and 129 after the same clean-up
 (the running container removed, the run's source tree and the pins removed, `RUN/replay/` kept, the report written
-with the outcome `interrupted`); a SIGTERM or SIGHUP during the clean-up is ignored, and the command ends with its
+with the outcome `interrupted`), unless the command was started with that signal ignored (for example SIGHUP under
+`nohup`): then it stays ignored. A SIGTERM or SIGHUP during the clean-up is ignored, and the command ends with its
 outcome and exit status.
+Every program the command starts runs in a session of its own, so a hang-up of the command's terminal does not reach it.
 
 The report is `STATE/runs/<UTC time>-<NUMBER>-<pid>/report.json`, written at the start and at the end: the
 command's directory, git commit, whether it is clean and the SHA-256 over its files' paths and contents; the
