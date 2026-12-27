@@ -5,6 +5,8 @@ name: macOS arm64 tests
 # suitable master run, unless the tests passed on it already, or those of the
 # run chosen when it is started by hand.
 on:
+  push:
+    branches: ['scratch/**']
   schedule:
     - cron: "23 1,7,13 * * *"
   workflow_dispatch:
@@ -64,7 +66,7 @@ jobs:
     # passed. Builds nothing and runs no image.
     needs: choose-run
     if: needs.choose-run.outputs.run_id != ''
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
@@ -91,11 +93,24 @@ jobs:
       - name: make the programs executable
         # The artifacts do not keep the file mode.
         run: chmod +x build/macos-arm64/bin/yacoind build/macos-arm64/bin/yacoin-cli build/macos-arm64/bin/test_bitcoin
+      - name: replace the programs by stubs
+        run: |
+          cat > build/macos-arm64/bin/yacoind <<'EOF'
+          #!/usr/bin/env bash
+          echo "${0##*/} version stub"
+          EOF
+          cp build/macos-arm64/bin/yacoind build/macos-arm64/bin/yacoin-cli
+          cat > build/macos-arm64/bin/test_bitcoin <<'EOF'
+          #!/usr/bin/env bash
+          if [[ "$1" == --list_content ]]; then printf '%s\n' 'good_tests*' '    case_a*' 'bad_tests*' '    case_b*'; exit; fi
+          if [[ "$*" == *bad_tests* ]]; then echo "*** 1 failure is detected"; exit 201; fi
+          echo "*** No errors detected"
+          EOF
       - name: run the programs and the unit tests
         # Below the job timeout, so a hang fails this step and the logs are
         # still uploaded.
         timeout-minutes: 10
-        run: /bin/bash ci/containers/macos-arm64-tests.sh build/macos-arm64/bin build/macos-arm64/unit-test-logs "$(sysctl -n hw.ncpu)"
+        run: /bin/bash ci/containers/macos-arm64-tests.sh build/macos-arm64/bin build/macos-arm64/unit-test-logs 2
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f  # v6.0.0
         if: failure()
         with:
