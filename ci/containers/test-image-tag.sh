@@ -821,7 +821,7 @@ wr_case() {
     r=$(grep -cxF "/repos/o/r/actions/runs/5/attempts/2/jobs?per_page=100" <<< "$sent") || true
     c=$(grep -cxF "POST /repos/o/r/actions/runs/5/cancel" <<< "$sent") || true
     check "$name: exit $code" test "$st" = "$code"
-    check "$name: prints only '$text'" test "$out" = "$text"
+    check "$name: prints only '${text//$'\n'/ | }'" test "$out" = "$text"
     check "$name: no other request" test "$(grep -c . <<< "$sent")" = $(( r + c ))
     [[ "$reads" != + || "$r" -lt 2 ]] || r=+
     [[ "$cancels" != + || "$c" -lt 2 ]] || c=+
