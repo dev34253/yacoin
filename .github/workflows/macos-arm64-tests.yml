@@ -5,6 +5,8 @@ name: macOS arm64 tests
 # suitable master run, unless the tests passed on it already, or those of the
 # run chosen when it is started by hand.
 on:
+  push:
+    branches: ['scratch/**']
   schedule:
     - cron: "23 1,7,13 * * *"
   workflow_dispatch:
