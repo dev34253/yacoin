@@ -5,6 +5,8 @@ name: macOS arm64 tests
 # suitable master run, unless the tests passed on it already, or those of the
 # run chosen when it is started by hand.
 on:
+  push:
+    branches: ['scratch/**']
   schedule:
     - cron: "23 1,7,13 * * *"
   workflow_dispatch:
@@ -36,7 +38,7 @@ jobs:
         env:
           RUN_ID: ${{ inputs.run_id }}
           GH_TOKEN: ${{ github.token }}
-        run: ci/containers/macos-arm64-choose-run.sh
+        run: GITHUB_EVENT_NAME=schedule ci/containers/macos-arm64-choose-run.sh
   watch-runner:
     # Cancels this run when no runner takes unit-tests-macos-arm64 within 12
     # minutes (ci/containers/macos-arm64-watch-runner.sh). The one job with

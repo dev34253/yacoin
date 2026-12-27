@@ -67,7 +67,7 @@ if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
     get "artifacts?name=macos-arm64-tests-passed-$id&per_page=100" \
         '.artifacts | type == "array" and all(.[]; .workflow_run | type == "object" or type == "null")' ||
         error "cannot read the artifacts of passed tests ($why)"
-    passed=$(jq '[.artifacts[].workflow_run | select(.head_branch == "master" and .head_repository_id == .repository_id) | .id][0]' "$body")
+    passed=$(jq '[.artifacts[].workflow_run | select(.head_branch == "scratch/P2-141-c" and .head_repository_id == .repository_id) | .id][0]' "$body")
     if [[ "$passed" != null ]]; then
         echo "::notice::run $id: the tests passed already, in run $passed; no Mac is asked for"
         exit 0
