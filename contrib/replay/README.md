@@ -596,6 +596,33 @@ set; whether the pins were removed; the outcome (a result, `refused`, `error` or
 exit status. Pins left by a killed run are
 deleted by hand (`git --git-dir STATE/git update-ref -d <ref>`). The `runs/` directories are removed by hand.
 
+### Setting up and starting it
+
+The **state folder** is a folder of its own below the home of the command's account, for example made with
+`mkdir -m 700 ~/replay-state`. It is not the root of a mounted file system: `lost+found` there belongs to root, and the
+command refuses a state folder with an entry of another account. The reference folder lies outside it.
+
+The **reference folder** is best owned by another account, so that the command's account can read but not change it.
+Block files and report files on the same file system can be put into it as hard links (`ln`) instead of copies. A hard
+link is the same file, with the same owner, permissions and content, so only files that nothing writes any more are
+linked, never those of a running node's data directory. When the folder is complete, its owner writes `SHA256SUMS`; the
+last command prints the value for `reference_sums_sha256`:
+
+```
+cd /data/replay-reference
+find . -type f ! -path ./SHA256SUMS -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum >SHA256SUMS
+sha256sum SHA256SUMS
+```
+
+So that the end of its shell does not stop a run, it is started under `nohup`, in the background and with its output in
+a file:
+
+```
+nohup python3 -I contrib/replay/replay-pr.py NUMBER >~/replay-NUMBER.log 2>&1 </dev/null &
+```
+
+The line `replay-pr: report: ...` in that file names the run's report.
+
 ## Block files
 
 The source is the `blocks/` directory of a synced node, or a copy of it. Copy it while that node is stopped, or in two
