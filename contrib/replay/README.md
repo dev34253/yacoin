@@ -203,7 +203,8 @@ Makes the snapshot `SNAPSHOT` of the data directory of the full run in `RUN_OUT`
 2. Copies the databases of `RUN_OUT/datadir` into `SNAPSHOT`: `blocks/` (the `blk` and `rev` files and `blocks/index`),
    `chainstate/` and `tokens/`, nothing else, and records the size and SHA-256 of every file in a manifest.
 3. Computes the digest of the copy, which must have the tip and digest of the run's report, and makes the block-file
-   check on the copy's `blk` files, which must pass. Otherwise the command exits with status 1 and writes no
+   check on the copy's `blk` files, which must pass. The block files must hold every block that the block index holds
+   with its data. Otherwise the command exits with status 1 and writes no
    `snapshot.json`; a directory without `snapshot.json` is not a snapshot.
 4. Writes `SNAPSHOT/snapshot.json`: `format` (1), `height`, `hash`, `digest` and `sections` of the state, the run's
    `command`, `binary` (path and SHA-256), `source`, `up_to_height` and `chain`, its `failures`, `failure_blocks` and
@@ -351,8 +352,9 @@ of the main chain, and its run up to H gives a new snapshot. For a change to blo
 coins or undo data, and before a release, run a full replay without `--up-to-height`: it gives the node the block files
 as they are. `snapshot` also takes a full run without `--up-to-height`, at its tip.
 
-The `snapshot` command checks the copy against the run's report (tip and digest) and its block files against its
-block index; every snapshot run checks the snapshot's `failures.tsv` against the manifest when the manifest lists it,
+The `snapshot` command checks the copy against the run's report (tip and digest) and its block files and its
+block index against each other; every snapshot run checks the snapshot's `failures.tsv` against the manifest when the
+manifest lists it,
 before it creates anything, and each database file while copying it. A snapshot is stored read-only and never written
 to: each run works on its own copy. Deleting a snapshot needs write permission first:
 `chmod -R u+w /data/snapshot && rm -rf /data/snapshot`.

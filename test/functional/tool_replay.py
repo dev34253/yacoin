@@ -24,11 +24,11 @@ reaches the node's tip and digest and compares identical with the node and
 with a full run, also when the tip is stored before its parent in the
 block files; stopped at a height above H it ends there. The snapshot's
 manifest lists its database files and failures.tsv, and its files are
-unchanged by the runs. A snapshot run refuses -reindex-fast. A full run
-on block files with an added block that is not valid is incomplete with
-that block not in the block index; the same run with
---kill-at-first-invalid-block reports the same apart from the option's
-fields. A full run with
+unchanged by the runs. snapshot fails for a run whose last block file is
+cut, and a snapshot run refuses -reindex-fast. A full run on block files
+with an added block that is not valid is incomplete with that block not in
+the block index; the same run with --kill-at-first-invalid-block reports
+the same apart from the option's fields. A full run with
 --kill-at-first-invalid-block on block files with an added block the node
 marks invalid kills the node, reports that block's height and hash
 without a digest, deletes its data directory, and compare refuses its
@@ -362,6 +362,16 @@ class ToolReplayTest(BitcoinTestFramework):
         snap_state = tree_state(snap)
         for path, entry in snap_state.items():
             assert_equal((path, entry[0] & 0o222), (path, 0))
+
+        self.log.info("snapshot of a run whose last block file is cut")
+        run_cut = self.out("run-cut")
+        shutil.copytree(run_h, run_cut)
+        cut_blocks = os.path.join(run_cut, "datadir", "regtest", "blocks")
+        last = os.path.join(cut_blocks, sorted(n for n in os.listdir(cut_blocks) if n.startswith("blk"))[-1])
+        os.truncate(last, os.path.getsize(last) - 1)
+        _, err = self.replay("snapshot", run_cut, self.out("snap-cut"), expect=1)
+        assert "1 blocks the block index holds with their data are not in the block files" in err, err
+        assert not os.path.exists(os.path.join(self.out("snap-cut"), "snapshot.json"))
 
         self.log.info("A snapshot run refuses -reindex-fast")
         _, err = self.replay("run", "--snapshot", snap, "--chain", node.chain_path(), "--port", str(port),

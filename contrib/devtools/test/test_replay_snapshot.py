@@ -19,7 +19,7 @@ import unittest
 from unittest import mock
 
 import replay_testutil as tu
-from replaylib import logscan, runner, snapshot
+from replaylib import blockfiles, logscan, runner, snapshot
 
 DATABASE_FILES = ("blocks/blk00000.dat", "blocks/rev00000.dat")
 
@@ -328,6 +328,37 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn("1 blocks of the block files are not in the block index", err)
         self.assertFalse(os.path.exists(os.path.join(self.snap, "snapshot.json")))
+
+    def test_block_of_the_index_not_in_the_files(self):
+        def cut(path, records):
+            os.truncate(path, records[-1][1] + records[-1][2] - 1)
+
+        def zero(path, records):
+            with open(path, "r+b") as f:
+                f.seek(records[2][1])
+                f.write(b"\0" * records[2][2])
+
+        # With a side block, its record is the last one.
+        for name, side_blocks, change in (("cut", 0, cut), ("zeroed", 0, zero), ("side", 1, cut)):
+            with self.subTest(name=name):
+                run_out, snap = os.path.join(self.tmp, "run-" + name), os.path.join(self.tmp, "snap-" + name)
+                tu.make_run(run_out, heights=6, side_blocks=side_blocks)
+                blocks = os.path.join(run_out, "datadir", "blocks")
+                first, last = os.path.join(blocks, "blk00000.dat"), os.path.join(blocks, "blk00001.dat")
+                # Two block files, the last three records in the second one.
+                start = list(blockfiles.records([first]))[-3][1]
+                with open(first, "rb") as f, open(last, "wb") as g:
+                    f.seek(start)
+                    g.write(f.read())
+                os.truncate(first, start)
+                records = list(blockfiles.records([first, last]))
+                self.assertEqual(len(records), 7 + side_blocks)
+                change(first if name == "zeroed" else last, records)
+                code, out, err = self.cli(run_out, snap)
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertIn("replay: snapshot: 1 blocks the block index holds with their data are not in the block "
+                              "files\n", err)
+                self.assertFalse(os.path.exists(os.path.join(snap, "snapshot.json")))
 
     def test_unreadable_copy_is_a_failure(self):
         tu.make_run(self.run_out)
