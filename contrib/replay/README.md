@@ -623,6 +623,22 @@ nohup python3 -I contrib/replay/replay-pr.py NUMBER >~/replay-NUMBER.log 2>&1 </
 
 The line `replay-pr: report: ...` in that file names the run's report.
 
+With `podman` the containers run with `--userns keep-id`. Root inside a container is then not the account itself but the
+first of its subordinate user ids: the second field of the account's line in `/etc/subuid`. With runc, every directory
+above Podman's image storage (`podman info --format '{{.Store.GraphRoot}}'` prints its path) must let that id pass;
+otherwise each container ends with exit status 126 and "permission denied". An execute-only ACL entry for that id on
+each directory that does not let it pass is enough, for example for a storage in `~/.local/share/containers/storage`:
+
+```
+setfacl -m u:<id>:--x ~ ~/.local ~/.local/share ~/.local/share/containers
+```
+
+A later `chmod` of such a directory can leave the entry without effect; `getfacl` then shows `#effective:---` beside it.
+
+With Podman's systemd cgroup manager, `nohup` alone does not keep a run going after the account's last logout: the
+containers run below the account's `user@<uid>.service`, which systemd then stops unless the account lingers
+(`loginctl enable-linger <account>`).
+
 ## Block files
 
 The source is the `blocks/` directory of a synced node, or a copy of it. Copy it while that node is stopped, or in two
