@@ -31,11 +31,8 @@ def utc_now():
 
 
 def write(out, rep, rows, marked_failures):
-    """Writes report.json, heights.tsv.gz and failures.tsv into out;
+    """Writes heights.tsv.gz, failures.tsv and, last, report.json into out;
     marked_failures are (failure, on main chain) pairs."""
-    with open(os.path.join(out, "report.json"), "w") as f:
-        json.dump(rep, f, indent=2, sort_keys=True)
-        f.write("\n")
     # mtime 0 and no file name: the same rows give the same bytes.
     with open(os.path.join(out, "heights.tsv.gz"), "wb") as raw:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
@@ -46,6 +43,11 @@ def write(out, rep, rows, marked_failures):
         f.write(FAILURES_HEADER)
         for fl, main in marked_failures:
             f.write("%d\t%s\t%s\t%s\t%s\t%d\t%s\n" % (fl.height, fl.block, fl.check, fl.tx, fl.input, main, fl.error))
+    path = os.path.join(out, "report.json")
+    with open(path + ".tmp", "w") as f:
+        json.dump(rep, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
 
 
 def load(path):
@@ -73,11 +75,25 @@ def load(path):
                 rows[int(h)] = Row(int(h), block, int(mint), int(supply), chain_digest, undo)
     except (OSError, ValueError, EOFError) as e:
         raise ReportError("cannot read %s: %s" % (heights, e))
-    failures = []
-    failures_path = os.path.join(out, "failures.tsv")
-    if os.path.exists(failures_path):
-        failures = read_failures(failures_path)
-    return Loaded(out, rep, rows, failures)
+    return Loaded(out, rep, rows, load_failures(out, rep))
+
+
+def load_failures(out, rep):
+    """The failures of the report rep in directory out, none without a
+    failures.tsv; raises ReportError unless they are as many as the report
+    of a run says, and none for a digest."""
+    path = os.path.join(out, "failures.tsv")
+    exists = os.path.exists(path)
+    failures = read_failures(path) if exists else []
+    digest = rep.get("kind") == "digest"
+    number = 0 if digest else rep.get("failures")
+    if type(number) is not int:
+        raise ReportError("%s: the report of a run has no number of failures" % os.path.join(out, "report.json"))
+    if len(failures) != number:
+        want = "a digest has no failures" if digest else "the report %d failures" % number
+        raise ReportError("%s has %d rows, %s" % (path, len(failures), want) if exists else
+                          "%s is missing, the report has %d failures" % (path, number))
+    return failures
 
 
 def read_failures(path, data=None):

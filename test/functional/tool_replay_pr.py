@@ -476,7 +476,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
     def make_reference(self):
         self.reference = os.path.join(self.tmp, "reference")
         master = {"format": 1, "kind": "run", "status": "complete", "binary": {"path": "/yacoind", "sha256": "e6" * 32},
-                  "start_time": "2026-01-01T00:00:00Z", "end_time": "2026-01-01T01:00:00Z"}
+                  "failures": 0, "start_time": "2026-01-01T00:00:00Z", "end_time": "2026-01-01T01:00:00Z"}
         files = {"blocks/blk00000.dat": b"block file", "digest/report.json": b'{"kind": "digest", "status": "complete"}',
                  "digest/heights.tsv.gz": b"heights", "master/report.json": json.dumps(master).encode(),
                  "master/heights.tsv.gz": b"heights", "expected-failures": b""}
@@ -1060,6 +1060,9 @@ class ToolReplayPrTest(BitcoinTestFramework):
                     "master/report.json is not listed")
         layout_case("master's stored report of an incomplete run: refused", "master/report.json",
                     b'{"kind": "run", "status": "incomplete"}', "master/report.json is not the report of a complete run")
+        layout_case("master's stored report without failures.tsv, 1 failure in the report: refused",
+                    "master/report.json", b'{"kind": "run", "status": "complete", "failures": 1}',
+                    "reference: master/failures.tsv is missing, the report has 1 failures")
         layout_case("a malformed expected-failures file: refused before the build", "expected-failures",
                     b"one two three\n", "expected-failures")
 

@@ -24,10 +24,11 @@ reaches the node's tip and digest and compares identical with the node and
 with a full run, also when the tip is stored before its parent in the
 block files; stopped at a height above H it ends there. The snapshot's
 manifest lists its database files and failures.tsv, and its files are
-unchanged by the runs. A full run on block files with an added
-block that is not valid is incomplete with that block not in the block
-index; the same run with --kill-at-first-invalid-block reports the same
-apart from the option's fields. A full run with
+unchanged by the runs. A snapshot run refuses -reindex-fast. A full run
+on block files with an added block that is not valid is incomplete with
+that block not in the block index; the same run with
+--kill-at-first-invalid-block reports the same apart from the option's
+fields. A full run with
 --kill-at-first-invalid-block on block files with an added block the node
 marks invalid kills the node, reports that block's height and hash
 without a digest, deletes its data directory, and compare refuses its
@@ -229,6 +230,7 @@ class ToolReplayTest(BitcoinTestFramework):
         assert_equal((rep["failures"], rep["failure_blocks"]), (0, 0))
         assert_equal(run_report.failures, [])
         assert rep["reindex_finished"] and rep["done_loading"]
+        assert_equal((rep["replay_validation"], rep["unread_failure_lines"]), (True, 0))
         for field in ("wall_seconds", "cpu_seconds", "peak_rss_kib"):
             assert_greater_than(rep[field], 0)
         for phase in ("copy_seconds", "reindex_finished_seconds", "done_loading_seconds", "node_seconds",
@@ -361,6 +363,13 @@ class ToolReplayTest(BitcoinTestFramework):
         for path, entry in snap_state.items():
             assert_equal((path, entry[0] & 0o222), (path, 0))
 
+        self.log.info("A snapshot run refuses -reindex-fast")
+        _, err = self.replay("run", "--snapshot", snap, "--chain", node.chain_path(), "--port", str(port),
+                             "--rpcport", str(rpcport), self.binary, blocks, self.out("refused"), "--",
+                             *node_args, "-reindex-fast", expect=2)
+        assert "node argument -reindex-fast: only the script gives the node a reindex option" in err, err
+        assert not os.path.exists(self.out("refused"))
+
         self.log.info("Snapshot run on the node's block files")
         run3 = self.out("run3")
         self.replay("run", "--snapshot", snap, "--chain", node.chain_path(), "--port", str(port),
@@ -369,6 +378,8 @@ class ToolReplayTest(BitcoinTestFramework):
         assert_equal(rep3["status"], "complete")
         assert_equal(rep3["incomplete_reasons"], [])
         assert_equal(rep3["exit_status"], 0)
+        assert_equal((rep3["replay_validation"], rep3["unread_failure_lines"], rep3["reindex_finished"]),
+                     (True, 0, False))
         assert_equal(rep3["mode"], "snapshot")
         assert_equal(rep3["snapshot"], {"path": snap, "height": height, "hash": rep_h["tip"]["hash"],
                                         "digest": rep_h["digest"], "binary": rep_h["binary"]})

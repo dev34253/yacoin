@@ -34,7 +34,8 @@ snapshot makes a read-only snapshot of the data directory of a complete run
 digest   writes the report of the state of a stopped node's data directory
 compare  prints "identical" (exit status 0) or where two reports differ
          (exit status 1); refuses the report of a run killed at the first
-         invalid block
+         invalid block and a report whose failures.tsv does not have its
+         number of failures
 
 Exit status 2: the command was refused or its input could not be read;
 3: the node's container command ended with exit status 125 to 127 or 137,

@@ -1,4 +1,4 @@
-"""The scan of a node's debug.log: the failure lines of -replayvalidation,
+"""The scan of a node's debug.log: the mode line and the failure lines of -replayvalidation,
 the markers of the reindex ("Reindexing finished") and of the end of the
 start-up ("Done loading"), the files of -loadblock the node imported
 ("Importing blocks file") or could not open, and the first block the node
@@ -17,6 +17,7 @@ InvalidBlock = collections.namedtuple("InvalidBlock", "height hash")
 
 FAILURE_RE = re.compile(r"replayvalidation: failure height=(\d+) block=([0-9a-f]{64}) "
                         r"check=(\S+) tx=(\S+) input=(\S+) error=(.*)$")
+MODE_REPORT = "replayvalidation: mode report"
 REINDEX_FINISHED = "Reindexing finished"
 IMPORTING_RE = re.compile(r"Importing blocks file (.*)\.\.\.$")
 NOT_OPENED_RE = re.compile(r"Warning: Could not open blocks file (.*)$")
@@ -35,6 +36,8 @@ class LogScanner:
 
     def __init__(self):
         self.failures = []
+        self.unread_failures = 0  # failure lines that do not have the expected form
+        self.mode_report = False
         self.reindex_finished = False
         self.done_loading = False
         self.imported = []
@@ -60,6 +63,10 @@ class LogScanner:
             m = FAILURE_RE.search(line)
             if m:
                 self.failures.append(Failure(int(m.group(1)), *m.group(2, 3, 4, 5, 6)))
+            else:
+                self.unread_failures += 1
+        elif line.endswith(MODE_REPORT):
+            self.mode_report = True
         elif INVALID_BLOCK in line:
             if self.invalid_block is None and not self.done_loading:
                 m = INVALID_BLOCK_RE.search(line)

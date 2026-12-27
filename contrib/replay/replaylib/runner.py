@@ -80,6 +80,7 @@ OWN_OPTIONS = (
     "datadir", "conf", "daemon", "reindex", "replayvalidation", "connect", "listen", "dnsseed",
     "discover", "upnp", "listenonion", "server", "disablewallet", "printtoconsole", "port", "rpcport",
     "dbcache", "stopatheight", "loadblock", "regtest",
+    "reindex-fast",  # not set by the script; refused with a message of its own
 )
 
 
@@ -177,6 +178,8 @@ def own_option(arg):
 
 def check(binary, source, out, port, rpcport, extra=(), ports=True):
     for arg in extra:
+        if own_option(arg) == "reindex-fast":
+            raise RunRefused("node argument %s: only the script gives the node a reindex option" % arg)
         if own_option(arg):
             raise RunRefused("node argument %s: -%s is set by the script" % (arg, own_option(arg)))
     if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
@@ -558,6 +561,8 @@ def run(binary, source, out, port=DEFAULT_PORT, rpcport=DEFAULT_RPCPORT, dbcache
         "peak_rss_kib": rusage.ru_maxrss if measured else None,
         "reindex_finished": follower.scanner.reindex_finished,
         "done_loading": follower.scanner.done_loading,
+        "replay_validation": follower.scanner.mode_report,
+        "unread_failure_lines": follower.scanner.unread_failures,
     })
     phases.update(marks)
     phases["node_seconds"] = round(node_seconds, 3)
@@ -647,6 +652,7 @@ def _not_started(out, rep, phases, reasons):
         "end_time": utc_now(), "exit_status": None, "exit_signal": None, "wall_seconds": None,
         "user_seconds": None, "system_seconds": None, "cpu_seconds": None, "peak_rss_kib": None,
         "reindex_finished": False, "done_loading": False, "phases": phases, "digest_error": None,
+        "replay_validation": False, "unread_failure_lines": 0,
         "failures": 0, "failure_blocks": 0, "failures_off_main_chain": 0, "block_file_check": None,
         "incomplete_reasons": list(reasons), "status": "incomplete",
     })
@@ -664,17 +670,27 @@ def incomplete_reasons(exit_status, exit_signal, scanner, d, stop_at_height, sna
     run (snapshot_height set) needs "Done loading", an "Importing blocks
     file" line for each -loadblock file (imports, in the order given), no
     "Could not open blocks file" line and a tip at or above
-    snapshot_height. A run with up_to_height needs its tip at that height."""
+    snapshot_height. A run with up_to_height needs its tip at that height.
+    Every run needs the mode line of -replayvalidation=report and only
+    failure lines of the expected form, a snapshot run no "Reindexing
+    finished"."""
     reasons = []
     clean = (0, 1) if stop_at_height is not None else (0,)
     if exit_signal is not None:
         reasons.append("node ended by signal %s" % exit_signal)
     elif exit_status not in clean or (exit_status == 1 and not scanner.done_loading):
         reasons.append("node exit status %d" % exit_status)
+    if not scanner.mode_report:
+        reasons.append("no \"%s\" in debug.log" % logscan.MODE_REPORT)
+    if scanner.unread_failures:
+        reasons.append("%d \"replayvalidation: failure\" lines of debug.log do not have the expected form"
+                       % scanner.unread_failures)
     if snapshot_height is None:
         if not scanner.reindex_finished:
             reasons.append("no \"Reindexing finished\" in debug.log")
     else:
+        if scanner.reindex_finished:
+            reasons.append("\"Reindexing finished\" in debug.log of a snapshot run")
         if not scanner.done_loading:
             reasons.append("no \"Done loading\" in debug.log")
         for path in sorted(set(imports), key=list(imports).index):

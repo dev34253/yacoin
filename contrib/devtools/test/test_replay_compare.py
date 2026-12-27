@@ -57,7 +57,7 @@ class CompareTest(unittest.TestCase):
         last = rows[-1]
         rep = {"kind": "run", "status": "complete",
                "tip": tip or {"height": last.height, "hash": last.hash},
-               "sections": copy.deepcopy(sections or SECTIONS)}
+               "sections": copy.deepcopy(sections or SECTIONS), "failures": len(failures)}
         rep.update(fields or {})
         report.write(out, rep, rows, logscan.mark_main_chain(list(failures), rows))
         return out
@@ -252,7 +252,8 @@ class CompareTest(unittest.TestCase):
         killed = os.path.join(self.tmp, "killed")
         os.makedirs(killed)
         report.write(killed, {"kind": "run", "status": "incomplete", "tip": None, "sections": {}, "digest": None,
-                              "kill_at_first_invalid_block": True, "invalid_block": {"height": 7, "hash": h(7)}},
+                              "failures": 0, "kill_at_first_invalid_block": True,
+                              "invalid_block": {"height": 7, "hash": h(7)}},
                      [], [])
         for args in ((a, killed), (killed, a), (killed, killed)):
             code, out, err = self.cli(*args)
@@ -262,6 +263,53 @@ class CompareTest(unittest.TestCase):
         # A run with the option and no invalid block compares as any run.
         b = self.write(make_rows(10), fields={"kill_at_first_invalid_block": True, "invalid_block": None})
         self.assertEqual(self.cli(a, b), (0, "identical\n", ""))
+
+    def test_failures_file_that_does_not_hold_the_failures_is_refused(self):
+        rows = make_rows(150)
+        fails = [logscan.Failure(77, h(77), "script", TX, str(i), "test-error") for i in range(2)]
+        a = self.write(rows)
+
+        def edit(change):
+            out = self.write(rows, failures=fails)
+            path = os.path.join(out, "failures.tsv")
+            with open(path) as f:
+                lines = change(f.read().splitlines(True))
+            with open(path, "w") as f:
+                f.write("".join(lines))
+            return out
+
+        missing = self.write(rows, failures=fails)
+        os.remove(os.path.join(missing, "failures.tsv"))
+        no_number = self.write(rows, fields={"failures": None})
+        for out, want in (
+                (edit(lambda lines: lines[:1]), "failures.tsv has 0 rows, the report 2 failures"),
+                (edit(lambda lines: lines[:-1]), "failures.tsv has 1 rows, the report 2 failures"),
+                (edit(lambda lines: lines + lines[-1:]), "failures.tsv has 3 rows, the report 2 failures"),
+                (missing, "failures.tsv is missing, the report has 2 failures"),
+                (self.write(rows, failures=fails[:1], fields={"kind": "digest"}),
+                 "failures.tsv has 1 rows, a digest has no failures"),
+                (no_number, "report.json: the report of a run has no number of failures")):
+            for args in ((a, out), (out, a)):
+                with self.subTest(want=want, args=args):
+                    self.assertEqual(self.cli(*args), (2, "", "replay: %s\n" % os.path.join(out, want)))
+
+    def test_reports_without_failures_compare(self):
+        """A run with 0 failures and no failures.tsv, a digest (which has no
+        number of failures) and a run without the fields replay_validation and
+        unread_failure_lines."""
+        rows = make_rows(150)
+        a = self.write(rows, fields={"replay_validation": True, "unread_failure_lines": 0})
+        no_file = self.write(rows)
+        os.remove(os.path.join(no_file, "failures.tsv"))
+        digest = self.write(rows)
+        rep = report.load(digest).report
+        del rep["failures"]
+        shutil.rmtree(digest)
+        os.makedirs(digest)
+        report.write(digest, dict(rep, kind="digest"), rows, [])
+        for b in (no_file, digest, self.write(rows)):
+            self.assertEqual(self.cli(a, b), (0, "identical\n", ""))
+            self.assertEqual(self.cli(b, a), (0, "identical\n", ""))
 
     def test_missing_report_is_an_error(self):
         a = self.write(make_rows(10))

@@ -26,7 +26,7 @@ Without `--snapshot` (a full replay):
 
 1. Checks that `YACOIND` is executable, that `SOURCE_BLOCKS` holds `blk00000.dat`, that `OUT` does not exist and is not
    inside `SOURCE_BLOCKS`, that both ports are free (not with `--node-container`) and that no `NODE_ARGS` sets an
-   option the script sets (below);
+   option that is refused (below);
    otherwise it exits with status 2 and creates nothing.
 2. Creates `OUT/datadir/blocks/` and copies `blk00000.dat`, `blk00001.dat`, … from `SOURCE_BLOCKS` into it, in number
    order up to the first missing number. Nothing else is taken from the source (no `rev` files, no index), and nothing
@@ -47,6 +47,8 @@ Without `--snapshot` (a full replay):
    `--` (also in their `-no` form and with more than one leading dash): `-datadir`, `-conf`, `-daemon`, `-reindex`,
    `-replayvalidation`, `-connect`, `-listen`, `-dnsseed`, `-discover`, `-upnp`, `-listenonion`, `-server`,
    `-disablewallet`, `-printtoconsole`, `-port`, `-rpcport`, `-dbcache`, `-stopatheight`, `-loadblock`, `-regtest`.
+   `-reindex-fast` is refused too: only the script gives the node a reindex option, which a full run has and a
+   snapshot run does not.
 4. Follows `OUT/datadir/debug.log`, which it reads only when it is a regular file reached through no symbolic link (each
    path component below `OUT/datadir` is opened without following one). When the node logs `Done loading`, the script
    sends it SIGTERM and waits for it to exit. With `--stop-at-height N` the node stops itself at height N
@@ -62,7 +64,8 @@ Without `--snapshot` (a full replay):
    file in place of a directory or a missing permission ends the script without a report (exit status 1).
 
 The run is **complete** when the node exited with status 0 (with `--stop-at-height N`: 0 or 1, and the tip is at height
-N), `debug.log` has `Reindexing finished`, the digest could be computed, the block-file check passes, with
+N), `debug.log` has the line `replayvalidation: mode report`, every `replayvalidation: failure` line in it has the
+expected form, it has `Reindexing finished`, the digest could be computed, the block-file check passes, with
 `--up-to-height H` the tip is at height H, and with `--kill-at-first-invalid-block` the node marked no block invalid
 before `Done loading`; otherwise it
 is **incomplete**, with the reasons in the report (also when the node cannot be started: "cannot start the node: …").
@@ -81,7 +84,8 @@ started), it sends the node (with `--node-container`, the container command) SIG
 with status 128 plus the signal number, without a report; further such signals are ignored meanwhile. At any other time,
 for example after the node has exited or when the node cannot be started, these signals end the script: SIGINT with exit
 status 130 (log line "interrupted by SIGINT"), SIGTERM and SIGHUP by their default action; report files the script has
-not finished writing by then are missing or incomplete. A signal the script was started with ignored (for example SIGHUP
+not finished writing by then are missing or incomplete; `report.json` is written last, so it is missing then.
+A signal the script was started with ignored (for example SIGHUP
 under `nohup`) stays ignored. If the script is killed with SIGKILL, the node goes on running; stop it by hand, for
 example with `pkill -TERM -f -- "-datadir=OUT/datadir"` (with `--node-container`, remove the container).
 
@@ -175,7 +179,9 @@ With `--snapshot SNAPSHOT --chain DATADIR` (a snapshot replay):
 5. Stops the node as above, computes the digest, makes the block-file check on `OUT/import/` and writes the same
    report files; after a kill at the first invalid block, it takes neither and deletes `OUT/datadir` and `OUT/import`.
 
-The snapshot run is **complete** when the node exited as above, `debug.log` has `Done loading`, an `Importing blocks
+The snapshot run is **complete** when the node exited as above, `debug.log` has the line `replayvalidation: mode
+report`, every `replayvalidation: failure` line in it has the expected form, it has no `Reindexing finished`, it has
+`Done loading`, an `Importing blocks
 file` line for every `-loadblock` file and no `Could not open blocks file` line, the digest could be computed, the
 block-file check passes and the tip is at height H or above.
 
@@ -242,7 +248,10 @@ contrib/replay/replay.py compare [--expected-failures FILE] REPORT_A REPORT_B
 error (exit status 2). Prints `identical` and
 exits with status 0 when both reports are complete, their tips, every section and every height row agree, and neither
 has a failure other than the expected failures (below). It refuses (exit status 2) the report of a run killed at the
-first invalid block ("killed at the first invalid block; no digest"). Otherwise it exits with status 1 and prints:
+first invalid block ("killed at the first invalid block; no digest"). It refuses (exit status 2) a report whose
+`failures.tsv` does not have the number of failures of its `report.json` (a missing file has none; a `digest` has no
+failures), and the report of a `run` without that number. A report without `replay_validation` and
+`unread_failure_lines` is compared as one with them. Otherwise it exits with status 1 and prints:
 
 - `first difference at height H: …`: the lowest height with a row that differs (naming the columns, with both values),
   a row present in one report only, or a failure that is not expected;
@@ -282,14 +291,16 @@ line is an error (exit status 2).
 | `wall_seconds`, `cpu_seconds`, `user_seconds`, `system_seconds`, `peak_rss_kib` | run: the node process from start to exit (CPU time and peak resident memory from `wait4`; with `--node-container`, the wall time of the container command, the others null) |
 | `phases` | run: `copy_seconds`, `reindex_finished_seconds` and `done_loading_seconds` (from the node's start), `node_seconds`, `digest_seconds`, `block_file_check_seconds`; with `--chain`, `chain_seconds` (reading the chain) |
 | `reindex_finished`, `done_loading` | run: whether `debug.log` has these lines |
+| `replay_validation` | run: whether `debug.log` has the line `replayvalidation: mode report` |
+| `unread_failure_lines` | run: the number of `replayvalidation: failure` lines that do not have the expected form; they are not counted in `failures` and not in `failures.tsv` |
 | `failures`, `failure_blocks`, `failures_off_main_chain` | run: failure lines of `-replayvalidation`, the number of distinct blocks among them, and of failures whose block is not on the main chain at its height; a snapshot run's failures include those of the run the snapshot was made from |
 
 `heights.tsv.gz`: one row per height of the main chain: `height`, `hash`, `mint`, `moneysupply` (from the block index
 record), `chain` (the SHA-256 of the height's part of the `chain` section), `undo` (the undo record's SHA-256, `-` for
 none).
 
-`failures.tsv`: one row per failure line: `height`, `block`, `check`, `tx`, `input`, `main` (1 if the block is on the
-main chain), `error`. A `digest` writes the header only.
+`failures.tsv`: one row per failure line of the expected form: `height`, `block`, `check`, `tx`, `input`, `main` (1 if
+the block is on the main chain), `error`. A `digest` writes the header only.
 
 ## Comparing two builds
 
@@ -425,7 +436,9 @@ start and then:
    `digest/heights.tsv.gz`, `master/report.json`, `master/heights.tsv.gz` and `expected-failures` is not listed, a
    listed file is missing or differs, a regular file is not listed, the folder holds anything other than regular files
    and directories, `digest/report.json` is not the report of a complete `digest`, `master/report.json` is not the
-   report of a complete `run`, or `expected-failures` cannot be read as `compare` reads it; the same check is made
+   report of a complete `run`, `digest/failures.tsv` has a row, `master/report.json` has no number of failures or
+   another number than `master/failures.tsv` has rows (a missing file has none), or `expected-failures` cannot be
+   read as `compare` reads it; the same check is made
    again after the replay (step 8 of the build-and-replay step);
 6. runs the build-and-replay step (below): its result is `identical`, `different`, `incomplete-build` or
    `incomplete-other`, with a text that is printed and kept in the report, and the commit it built; a result for
@@ -450,7 +463,8 @@ The **reference folder** holds `SHA256SUMS` (the SHA-256 of every other file in 
 | `master/` | the report files of `master`'s replay (`replay.py run`, without `--up-to-height` or `--snapshot`) on the same block files |
 | `expected-failures` | the expected failures of `compare` (see [`compare`](#compare)); may be empty |
 
-`digest/` and `master/` hold `report.json` and `heights.tsv.gz`, and `failures.tsv` when there is one. The command does
+`digest/` and `master/` hold `report.json`, `heights.tsv.gz` and `failures.tsv`, which may be missing when the report
+has no failures. The command does
 not check which commit `master/` was replayed from; it records what `master/report.json` names about it.
 
 The **list of replayed programs** for the reference folder whose `SHA256SUMS` has the SHA-256 `S` is

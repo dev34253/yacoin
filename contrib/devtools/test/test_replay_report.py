@@ -155,6 +155,40 @@ class LogScanTest(unittest.TestCase):
         self.assertTrue(s.done_loading)
         self.assertIsNone(s.invalid_block)
 
+    def test_mode_line(self):
+        line = "2026-11-08 10:00:01 replayvalidation: mode report"
+        for text, seen in ((line + "\n", True), (line, True), (line + "\r\n", True),
+                           (line.replace("report", "reject") + "\n", False), (line + " x\n", False),
+                           (line + "ing\n", False), (LOG.replace("mode report", "mode reject"), False)):
+            for size in (len(text), 7):
+                with self.subTest(text=text[:70], size=size):
+                    s = logscan.LogScanner()
+                    self.assertIs(s.mode_report, False)
+                    for i in range(0, len(text), size):
+                        s.feed(text[i:i + size])
+                    s.finish()
+                    self.assertIs(s.mode_report, seen)
+
+    def test_failure_lines_of_another_form_are_counted(self):
+        good = ("2026-11-08 10:00:03 replayvalidation: failure height=17 block=%s check=script tx=%s input=0 "
+                "error=test-error" % (BLOCK_A, TX))
+        bad = [good.replace(" check=script", ""), good.replace("height=", "depth="),
+               good.replace(BLOCK_A, BLOCK_A[:-1])]
+        s = logscan.LogScanner()
+        self.assertEqual(s.unread_failures, 0)
+        for n, line in enumerate(bad, 1):
+            s.feed("%s\n%s\n" % (good, line))
+            self.assertEqual((len(s.failures), s.unread_failures), (n, n), line)
+        s.feed(bad[0][:50])
+        s.feed(bad[0][50:])
+        self.assertEqual(s.unread_failures, 3)
+        s.finish()
+        self.assertEqual((len(s.failures), s.unread_failures), (3, 4))
+        s = logscan.LogScanner()
+        s.feed(LOG)
+        s.finish()
+        self.assertEqual(s.unread_failures, 0)
+
     def test_follower_reads_a_growing_file(self):
         tmp = tempfile.mkdtemp(prefix="replay-log-test.")
         self.addCleanup(shutil.rmtree, tmp)
@@ -194,13 +228,13 @@ class ReportFilesTest(unittest.TestCase):
         failures = [logscan.Failure(1, "01" * 32, "script", TX, "0", "test-error")]
         out = os.path.join(self.tmp, "out")
         os.makedirs(out)
-        report.write(out, {"kind": "digest", "tip": {"height": 1, "hash": "01" * 32}}, rows,
+        report.write(out, {"kind": "run", "failures": 1, "tip": {"height": 1, "hash": "01" * 32}}, rows,
                      logscan.mark_main_chain(failures, rows))
         self.assertEqual(sorted(os.listdir(out)), ["failures.tsv", "heights.tsv.gz", "report.json"])
         with gzip.open(os.path.join(out, "heights.tsv.gz"), "rt") as f:
             self.assertEqual(f.readline(), "height\thash\tmint\tmoneysupply\tchain\tundo\n")
         loaded = report.load(out)
-        self.assertEqual(loaded.report["kind"], "digest")
+        self.assertEqual(loaded.report["kind"], "run")
         self.assertEqual(loaded.rows, {0: rows[0], 1: rows[1]})
         self.assertEqual(loaded.failures, failures)
         self.assertEqual(report.load(os.path.join(out, "report.json")).rows, loaded.rows)
@@ -215,11 +249,62 @@ class ReportFilesTest(unittest.TestCase):
             self.assertEqual(a.read(), b.read())
 
     def test_load_without_failures_file(self):
+        for n, rep in enumerate(({"kind": "digest"}, {"kind": "run", "failures": 0})):
+            out = os.path.join(self.tmp, "out%d" % n)
+            os.makedirs(out)
+            report.write(out, rep, [], [])
+            os.remove(os.path.join(out, "failures.tsv"))
+            self.assertEqual(report.load(out).failures, [])
+
+    def test_failures_file_and_the_report(self):
+        """The rows of failures.tsv (None: no file) against the report's
+        number of failures."""
+        rows = [Row(0, "00" * 32, 0, 0, "11" * 32, "-")]
+        failure = logscan.Failure(1, "01" * 32, "script", TX, "0", "test-error")
+        run = {"kind": "run", "failures": 2}
         out = os.path.join(self.tmp, "out")
+        tsv = os.path.join(out, "failures.tsv")
         os.makedirs(out)
-        report.write(out, {}, [], [])
-        os.remove(os.path.join(out, "failures.tsv"))
-        self.assertEqual(report.load(out).failures, [])
+        for rep, n, want in (
+                (run, 2, None), (run, 0, "%s has 0 rows, the report 2 failures" % tsv),
+                (run, 1, "%s has 1 rows, the report 2 failures" % tsv),
+                (run, 3, "%s has 3 rows, the report 2 failures" % tsv),
+                (run, None, "%s is missing, the report has 2 failures" % tsv),
+                (dict(run, failures=0), 1, "%s has 1 rows, the report 0 failures" % tsv),
+                ({"kind": "digest"}, 0, None), ({"kind": "digest"}, 1, "%s has 1 rows, a digest has no failures" % tsv),
+                ({"kind": "run"}, 0, "%s: the report of a run has no number of failures"
+                 % os.path.join(out, "report.json")),
+                (dict(run, failures=None), 0, "%s: the report of a run has no number of failures"
+                 % os.path.join(out, "report.json"))):
+            with self.subTest(rep=rep, rows=n):
+                report.write(out, rep, rows, [(failure, False)] * (n or 0))
+                if n is None:
+                    os.remove(tsv)
+                if want is None:
+                    self.assertEqual(report.load(out).failures, [failure] * n)
+                    continue
+                with self.assertRaises(report.ReportError) as cm:
+                    report.load(out)
+                self.assertEqual(str(cm.exception), want)
+
+    def test_write_that_fails_leaves_no_report_json(self):
+        rows = [Row(0, "00" * 32, 0, 0, "11" * 32, "-")]
+
+        def marked():
+            yield logscan.Failure(1, "01" * 32, "script", TX, "0", "test-error"), False
+            raise OSError(28, "test-error")
+
+        for name, bad_rows, failures, digest in (("heights", [("not a row",)], [], None),
+                                                 ("failures", rows, marked(), None),
+                                                 ("report", rows, [], object())):
+            with self.subTest(name=name):
+                out = os.path.join(self.tmp, name)
+                os.makedirs(out)
+                with self.assertRaises((OSError, TypeError)):
+                    report.write(out, {"kind": "run", "status": "complete", "failures": 0, "digest": digest}, bad_rows,
+                                 failures)
+                self.assertIn("heights.tsv.gz", os.listdir(out))
+                self.assertNotIn("report.json", os.listdir(out))
 
     def test_load_missing_report_is_an_error(self):
         with self.assertRaisesRegex(report.ReportError, "report.json"):

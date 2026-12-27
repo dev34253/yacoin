@@ -242,7 +242,7 @@ LAYOUT_FILES = {
     "blocks/blk00000.dat": b"block file",
     "digest/report.json": json.dumps({"format": 1, "kind": "digest", "status": "complete"}).encode(),
     "digest/heights.tsv.gz": b"heights",
-    "master/report.json": json.dumps({"format": 1, "kind": "run", "status": "complete",
+    "master/report.json": json.dumps({"format": 1, "kind": "run", "status": "complete", "failures": 0,
                                       "binary": {"path": "/yacoind", "sha256": "e6" * 32},
                                       "start_time": "2026-01-01T00:00:00Z",
                                       "end_time": "2026-01-01T01:00:00Z"}).encode(),
@@ -363,6 +363,32 @@ class LayoutTest(TempDirTest):
                           ("master/report.json", json.dumps(dict(master, status="incomplete")).encode()),
                           ("master/report.json", json.dumps({k: v for k, v in master.items() if k != "status"}).encode())):
             self.refused(dict(LAYOUT_FILES, **{rel: data}), rel)
+
+    def test_stored_failures(self):
+        """The rows of failures.tsv against the report's number of failures;
+        a missing file has none."""
+        header = b"height\tblock\tcheck\ttx\tinput\tmain\terror\n"
+        row = ("1\t%s\tscript\t%s\t0\t1\ttest-error\n" % ("c3" * 32, "d4" * 32)).encode()
+        master = json.loads(LAYOUT_FILES["master/report.json"])
+
+        def files(failures, **tsv):
+            rep = {k: v for k, v in dict(master, failures=failures).items() if v is not None}
+            return dict(LAYOUT_FILES, **{"master/report.json": json.dumps(rep).encode()},
+                        **{"%s/failures.tsv" % name: data for name, data in tsv.items()})
+
+        for good in (files(0), files(0, digest=header, master=header), files(1, master=header + row)):
+            prconfig.check_reference(self.path("ref"), self.make(good))
+        for bad, want in (
+                (files(0, digest=header + row), "digest/failures.tsv has 1 rows, a digest has no failures"),
+                (files(2, master=header + row), "master/failures.tsv has 1 rows, the report 2 failures"),
+                (files(0, master=header + row), "master/failures.tsv has 1 rows, the report 0 failures"),
+                (files(2), "master/failures.tsv is missing, the report has 2 failures"),
+                (files(None), "master/report.json: the report of a run has no number of failures"),
+                (files(0, master=b"x\n"), "master/failures.tsv: unknown header")):
+            with self.subTest(want=want):
+                with self.assertRaises(prconfig.Refused) as cm:
+                    prconfig.check_reference(self.path("ref"), self.make(bad))
+                self.assertEqual(str(cm.exception), "reference: " + want)
 
     def test_expected_failures(self):
         for data in (b"%s script\n" % (b"c3" * 32), b"not-a-hash script - -\n", b"\xff\xfe\n"):
