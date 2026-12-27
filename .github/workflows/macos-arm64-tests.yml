@@ -32,6 +32,24 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
           GH_TOKEN: ${{ github.token }}
         run: ci/containers/macos-arm64-choose-run.sh
+  watch-runner:
+    # Cancels this run when no runner takes unit-tests-macos-arm64 within 12
+    # minutes (ci/containers/macos-arm64-watch-runner.sh). The one job with
+    # actions: write.
+    needs: choose-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: watch for the runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/containers/macos-arm64-watch-runner.sh
   unit-tests-macos-arm64:
     # Downloads the run's three programs and runs yacoind -version, yacoin-cli
     # -version and all unit test suites of test_bitcoin

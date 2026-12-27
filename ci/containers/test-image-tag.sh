@@ -97,6 +97,12 @@
 #     a program is missing or expired, no master run
 #     fits, or the API gives an error or an answer that does not fit; it
 #     tries a read that ends with HTTP 503 again, 4 tries in all;
+#   - macos-arm64-watch-runner.sh, against the same server: it exits 0
+#     without a cancel when the job unit-tests-macos-arm64 runs or has ended;
+#     it cancels its own run, and no other, once an answer shows that job
+#     queued for 720 seconds, sends a cancel that is not accepted again, and
+#     exits 1 when the run goes on after an accepted one; on any other answer
+#     it reads again, and at its limit it exits 1 without a cancel;
 #   - the workflow's jobs are plain keys at two spaces under jobs:, the last
 #     top-level key; the workflow holds no continue-on-error; all-jobs-passed
 #     needs every other job, runs always and is written as expected; exactly
@@ -104,12 +110,13 @@
 #     job. Planted copies of the workflow, each with one change, must fail
 #     their named check;
 #   - every job of the workflow runs on an ubuntu- runner, and it has 22 jobs;
-#   - the workflow macos-arm64-tests.yml has the jobs choose-run and
-#     unit-tests-macos-arm64, and its lines before jobs: and both jobs are
-#     written as expected; build-macos-arm64 of the main workflow uploads the
-#     three programs it downloads, and macos-arm64-choose-run.sh names them
-#     and the main workflow. Planted copies, each with one change, must fail
-#     their named check.
+#   - the workflow macos-arm64-tests.yml has the jobs choose-run, watch-runner
+#     and unit-tests-macos-arm64, and its lines before jobs: and the three
+#     jobs are written as expected; build-macos-arm64 of the main workflow
+#     uploads the three programs it downloads, macos-arm64-choose-run.sh
+#     names them and the main workflow, and macos-arm64-watch-runner.sh names
+#     the job. Planted copies, each with one change, must fail their named
+#     check.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -556,9 +563,11 @@ echo "== macos-arm64-choose-run.sh =="
 choose="$HERE/macos-arm64-choose-run.sh"
 # A server on 127.0.0.1 in place of the GitHub API. It answers a request
 # whose path and query, with _ for /, are the name of a file in $api with
-# that file, any other with 404, and one without the token x with 401. While
-# <file>.503 holds a number above 0, it answers 503 and counts it down. It
-# writes every request to calls.
+# that file, any other with 404, and one without the token x with 401. A
+# POST's file name starts with POST, and its answer is 202 instead of 200.
+# While <file>.503 holds a number above 0, it answers 503 and counts it down.
+# After an answer with <file>, <file>.next replaces it. It writes every
+# request to calls, a POST as "POST <path>".
 api="$work/api"
 mkdir -p "$api"
 cat > "$work/api-server.py" <<'END'
@@ -571,9 +580,10 @@ root = sys.argv[1]
 
 class Api(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        post = self.command == "POST"
         with open(root + "/calls", "a") as calls:
-            calls.write(self.path + "\n")
-        name = root + "/" + self.path.replace("/", "_")
+            calls.write(("POST " if post else "") + self.path + "\n")
+        name = root + "/" + ("POST" if post else "") + self.path.replace("/", "_")
         code, body, left = 404, b"{}", 0
         if os.path.exists(name + ".503"):
             with open(name + ".503") as f:
@@ -585,13 +595,17 @@ class Api(http.server.BaseHTTPRequestHandler):
             with open(name + ".503", "w") as f:
                 f.write(str(left - 1))
         elif os.path.exists(name):
-            code = 200
+            code = 202 if post else 200
             with open(name, "rb") as f:
                 body = f.read()
+            if os.path.exists(name + ".next"):
+                os.replace(name + ".next", name)
         self.send_response(code)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    do_POST = do_GET
 
     def log_message(self, *args):
         pass
@@ -733,6 +747,101 @@ for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_REF_NAME GITHUB_OUTPUT
     cr_case "$v empty" 8 1 "::error::$v is empty or unset"
 done
 cr_vars=()
+
+echo "== macos-arm64-watch-runner.sh =="
+watch="$HERE/macos-arm64-watch-runner.sh"
+wr_jobs="_repos_o_r_actions_runs_5_attempts_2_jobs?per_page=100"
+wr_cancel="POST_repos_o_r_actions_runs_5_cancel"
+# wr_answer <status> <age> [<job>]: the jobs of run 5, attempt 2: choose-run,
+# watch-runner, then <job> (default: the job to watch), created <age> seconds
+# ago.
+wr_answer() {
+    wr_created=$(( $(date +%s) - $2 ))
+    printf '{"jobs": [{"name": "choose-run", "status": "completed", "created_at": "2026-01-02T03:04:05Z"},
+        {"name": "watch-runner", "status": "in_progress", "created_at": "2026-01-02T03:05:05Z"},
+        {"name": "%s", "status": "%s", "created_at": "%s"}]}\n' "${3:-unit-tests-macos-arm64}" "$1" "$(date -u -d "@$wr_created" +%FT%TZ)"
+}
+# wr_files <status> <age>: the server's files: that answer, and one for the
+# cancel.
+wr_files() {
+    cr_files
+    wr_answer "$@" > "$api/$wr_jobs"
+    echo '{}' > "$api/$wr_cancel"
+}
+# wr_case <case> <exit> <reads> <cancels> <output> [<variable>=<value>]...:
+# runs the script for run 5, attempt 2. It exits with <exit>, prints exactly
+# <output>, reads the jobs <reads> times (+: twice or more) and sends
+# <cancels> cancels (+: twice or more), for run 5, and no other request.
+wr_case() {
+    local name="macos-arm64-watch-runner.sh: $1" code="$2" reads="$3" cancels="$4" text="$5" st=0 out sent r c
+    shift 5
+    out=$(env -i PATH="$PATH" GH_TOKEN=x GITHUB_API_URL="$api_url" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=5 \
+        GITHUB_RUN_ATTEMPT=2 WATCH_POLL=0.2 WATCH_LIMIT=20 WATCH_CANCEL=0 "$@" timeout 60 "$watch" 2> "$work/api-stderr") || st=$?
+    sent=$(cat "$api/calls" 2> /dev/null) || sent=""
+    r=$(grep -cxF "/repos/o/r/actions/runs/5/attempts/2/jobs?per_page=100" <<< "$sent") || true
+    c=$(grep -cxF "POST /repos/o/r/actions/runs/5/cancel" <<< "$sent") || true
+    check "$name: exit $code" test "$st" = "$code"
+    check "$name: prints only '$text'" test "$out" = "$text"
+    check "$name: no other request" test "$(grep -c . <<< "$sent")" = $(( r + c ))
+    [[ "$reads" != + || "$r" -lt 2 ]] || r=+
+    [[ "$cancels" != + || "$c" -lt 2 ]] || c=+
+    check "$name: jobs read, cancels: $reads, $cancels" test "$r, $c" = "$reads, $cancels"
+}
+wr_runs="unit-tests-macos-arm64 is in_progress: nothing to cancel"
+wr_kept="::error::run 5 is not cancelled:"
+wr_done="::notice::no runner took unit-tests-macos-arm64 within 720 s: this run is cancelled
+::error::run 5 still runs after its cancel"
+wr_files in_progress 900
+wr_case "the job runs" 0 1 0 "$wr_runs"
+wr_files completed 900
+wr_case "the job has ended" 0 1 0 "unit-tests-macos-arm64 is completed: nothing to cancel"
+wr_files queued 100
+wr_answer in_progress 100 > "$api/$wr_jobs.next"
+wr_case "the job is queued, then runs" 0 2 0 "$wr_runs"
+wr_files queued 900
+wr_case "the job is queued for 900 s" 1 1 1 "$wr_done"
+wr_files queued 714
+wr_case "the job is queued for 714 s" 1 + 1 "$wr_done"
+check "macos-arm64-watch-runner.sh: the job is queued for 714 s: no cancel before 720 s" test $(( $(date +%s) - wr_created )) -ge 720
+wr_files queued 100
+jq '.jobs = [{"name": "job-a", "status": "queued", "created_at": "2026-01-02T03:04:05Z"}] + .jobs' "$api/$wr_jobs" > "$work/api-edit"
+mv "$work/api-edit" "$api/$wr_jobs"
+wr_case "another job is queued for longer" 1 + 0 "$wr_kept unit-tests-macos-arm64 is queued" WATCH_LIMIT=2
+wr_files queued 900 job-a
+wr_case "the job is not listed" 1 + 0 "$wr_kept unit-tests-macos-arm64 is unlisted" WATCH_LIMIT=2
+wr_files queued 900 job-a
+wr_answer in_progress 1 > "$api/$wr_jobs.next"
+wr_case "the job is not listed, then runs" 0 2 0 "$wr_runs"
+for s in waiting pending requested unknown; do
+    wr_files "$s" 900
+    wr_case "the job is $s" 1 + 0 "$wr_kept unit-tests-macos-arm64 is $s" WATCH_LIMIT=2
+done
+wr_files in_progress 900
+echo 2 > "$api/$wr_jobs.503"
+wr_case "503 twice" 0 3 0 "$wr_runs"
+wr_files queued 900
+echo 99 > "$api/$wr_jobs.503"
+wr_case "503 throughout" 1 + 0 "$wr_kept cannot read its jobs (HTTP 503)" WATCH_LIMIT=2
+wr_files queued 900
+for s in '' 'x' '{}' "$(jq -c '.jobs[2].created_at = null' "$api/$wr_jobs")"; do
+    wr_files queued 900
+    printf '%s' "$s" > "$api/$wr_jobs"
+    wr_case "the answer '${s:0:11}'" 1 + 0 "$wr_kept cannot read its jobs (not the API's JSON)" WATCH_LIMIT=2
+done
+wr_files queued 900
+echo 2 > "$api/$wr_cancel.503"
+wr_case "503 twice for the cancel" 1 3 3 "$wr_done"
+wr_files queued 900
+echo 99 > "$api/$wr_cancel.503"
+wr_case "503 for every cancel" 1 + + "$wr_kept the cancel was not accepted (HTTP 503)" WATCH_LIMIT=2
+wr_files queued 900
+wr_case "no server" 1 0 0 "$wr_kept cannot read its jobs (curl exit status 7)" WATCH_LIMIT=2 GITHUB_API_URL=http://127.0.0.1:1
+for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_RUN_ID GITHUB_RUN_ATTEMPT; do
+    wr_files queued 900
+    wr_case "$v empty" 1 0 0 "::error::$v is empty or unset" "$v="
+done
+check "macos-arm64-watch-runner.sh: reads every 15 s for 1020 s, and waits 300 s after a cancel" \
+    test "$(grep -oE 'WATCH_[A-Z]+:-[0-9]+' "$watch" | LC_ALL=C sort | xargs)" = "WATCH_CANCEL:-300 WATCH_LIMIT:-1020 WATCH_POLL:-15"
 
 echo "== the workflow's caches =="
 # The cache steps of a workflow, read without a YAML parser from the layout
@@ -1305,7 +1414,7 @@ echo "== the workflow's jobs and all-jobs-passed =="
 aggregate_checks "$wf"
 
 # The workflow that runs the arm64 macOS programs on an arm64 macOS runner:
-# its lines before jobs: and its two jobs as written, without comments and
+# its lines before jobs: and its three jobs as written, without comments and
 # blank lines.
 mwf="$ROOT/.github/workflows/macos-arm64-tests.yml"
 mt_job=unit-tests-macos-arm64
@@ -1336,6 +1445,21 @@ mt_choose="  choose-run:
           RUN_ID: \${{ inputs.run_id }}
           GH_TOKEN: \${{ github.token }}
         run: ci/containers/macos-arm64-choose-run.sh"
+mt_watch="  watch-runner:
+    needs: choose-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+      - name: watch for the runner
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: ci/containers/macos-arm64-watch-runner.sh"
 # mt_download <artifact>: the step that downloads it.
 mt_download() {
     echo "      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
@@ -1391,12 +1515,13 @@ step_records() {
 }
 # macos_test_checks <workflow>: the checks of the workflow that runs the
 # arm64 macOS programs.
-mt_jobs="the workflow has the jobs choose-run and $mt_job"
+mt_jobs="the workflow has the jobs choose-run, watch-runner and $mt_job"
 macos_test_checks() {
     layout_checks "$1"
-    check "$mt_jobs" test "$(cache_records "$1" | awk -F'\t' '$1 == "J" && $3 == "name" { print $2 }' | xargs)" = "choose-run $mt_job"
+    check "$mt_jobs" test "$(cache_records "$1" | awk -F'\t' '$1 == "J" && $3 == "name" { print $2 }' | xargs)" = "choose-run watch-runner $mt_job"
     check "the lines before jobs: are written as expected" test "$(sed '/^jobs:/,$d' "$1" | written)" = "$mt_head"
     check "choose-run is written as expected" test "$(job_text_of "$1" choose-run | written)" = "$mt_choose"
+    check "watch-runner is written as expected" test "$(job_text_of "$1" watch-runner | written)" = "$mt_watch"
     check "$mt_job is written as expected" test "$(job_text_of "$1" "$mt_job" | written)" = "$mt_tests"
 }
 # macos_upload_checks <workflow>: build-macos-arm64 uploads the programs that
@@ -1418,6 +1543,8 @@ macos_upload_checks "$wf"
 check "macos-arm64-choose-run.sh: its WORKFLOW is ${wf##*/}" test "$(sed -n 's/^WORKFLOW=//p' "$choose")" = "${wf##*/}"
 check "macos-arm64-choose-run.sh: its PROGRAMS are the three programs $mt_job downloads" \
     test "$(sed -n 's/^PROGRAMS=(\(.*\))$/\1/p' "$choose" | tr ' ' '\n' | LC_ALL=C sort | xargs)" = "$mt_artifacts"
+
+check "macos-arm64-watch-runner.sh: its JOB is $mt_job" test "$(sed -n 's/^JOB=//p' "$watch")" = "$mt_job"
 
 # image_step_checks <workflow>: each job that runs docker, or has an image
 # step, has exactly one image step and runs docker.
@@ -1668,6 +1795,10 @@ plant "$mt_jobs" "$mt_job" "/^  $mt_job:$/i\\$new_job"
 plant "$layout:   new-job:  # x" "$mt_job" "/^  $mt_job:$/i\\${new_job/new-job:/new-job:  # x}"
 plant "the workflow holds no continue-on-error" "$mt_job" "/^    timeout-minutes: 20$/a\    continue-on-error: true"
 plant "choose-run is written as expected" choose-run "/^          persist-credentials: false$/d"
+plant "watch-runner is written as expected" watch-runner "s/^    timeout-minutes: 25$/    timeout-minutes: 20/"
+plant "watch-runner is written as expected" watch-runner "/^      actions: write$/d"
+plant "watch-runner is written as expected" watch-runner \
+    "/^          persist-credentials: false$/a\      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0"
 mt_plant() { plant "$mt_job is written as expected" "$mt_job" "$1"; }
 mt_plant "/^      - name: run the programs and the unit tests$/i\      - run: echo \"X=1\" >> \"\$GITHUB_ENV\""
 mt_plant "/^        timeout-minutes: 10$/a\        env:\n          X: 1"
@@ -1679,7 +1810,7 @@ mt_plant "/^          name: yacoind-macos-arm64$/,/github-token:/s/github-token:
 mt_plant "s/hw\.ncpu)\"$/hw.ncpu)\" || true/"
 mt_plant "s| build/macos-arm64/bin/test_bitcoin$||"
 mt_plant "s/^        if: failure()$/        if: always()/"
-mt_plant "/^    timeout-minutes: 20$/a\    permissions:\n      contents: read"
+mt_plant "/^    timeout-minutes: 20$/a\    permissions:\n      contents: read\n      actions: write"
 mt_plant "/^    steps:$/a\      - uses: ./.github/actions/yacoin-build-image"
 plant_wf="$wf" plant_checks=main_checks
 
