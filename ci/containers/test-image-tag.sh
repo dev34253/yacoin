@@ -90,10 +90,11 @@
 #     exits 2 for a wrong number of arguments;
 #   - macos-arm64-choose-run.sh, against a local server in place of the
 #     GitHub API: without a run id it takes the newest master run whose
-#     all-jobs-passed succeeded; it takes a given run of any event, branch
-#     and result; it exits 1 with one ::error:: line and gives no run id when
-#     the id is not a number, the run is unknown, of another workflow or not
-#     of this repository, a program is missing or expired, no master run
+#     all-jobs-passed succeeded; it takes a given run of any event and
+#     result; it exits 1 with one ::error:: line and gives no run id when
+#     the id is not a number, the run is unknown, of another workflow, not of
+#     this repository or not of the branch or tag the workflow is started on,
+#     a program is missing or expired, no master run
 #     fits, or the API gives an error or an answer that does not fit; it
 #     tries a read that ends with HTTP 503 again, 4 tries in all;
 #   - the workflow's jobs are plain keys at two spaces under jobs:, the last
@@ -634,7 +635,7 @@ cr_files() {
 # its filter first. It exits with <exit> and prints exactly <line>; after
 # exit 0 GITHUB_OUTPUT holds run_id=<id of the line>, otherwise nothing.
 # cr_503 ("<file> <n>") makes the server answer 503 <n> times; the variables
-# in cr_vars replace the ones set here.
+# in cr_vars replace the ones set here, of a start by hand on master.
 cr_503=""
 cr_vars=()
 cr_case() {
@@ -649,7 +650,7 @@ cr_case() {
     [[ -z "$cr_503" ]] || echo "${cr_503#* }" > "$api/${cr_503% *}.503"
     : > "$work/api-output"
     out=$(env -i PATH="$PATH" RUN_ID="$id" GH_TOKEN=x GITHUB_API_URL="$api_url" GITHUB_REPOSITORY=o/r \
-        GITHUB_OUTPUT="$work/api-output" ${cr_vars[@]+"${cr_vars[@]}"} "$choose" 2> "$work/api-stderr") || st=$?
+        GITHUB_REF_NAME=master GITHUB_OUTPUT="$work/api-output" ${cr_vars[@]+"${cr_vars[@]}"} "$choose" 2> "$work/api-stderr") || st=$?
     [[ "$code" != 0 ]] || { output=${line#run }; output="run_id=${output%%:*}"; }
     check "$name: exit $code" test "$st" = "$code"
     check "$name: prints only '$line'" test "$out" = "$line"
@@ -674,7 +675,15 @@ cr_case "no run id: no run" "" 1 "$none" "$cr_runs" '.workflow_runs = []'
 cr_case "a run id" 8 0 "$run8"
 cr_case "a run id: all-jobs-passed failed" 8 0 "$run8" "$(cr_jobs 8)" "$all_jobs.conclusion = \"failure\""
 cr_case "a pull request's run" 8 0 "${run8/event push/event pull_request}" "$(cr_run 8)" '.event = "pull_request"'
-cr_case "a tag's run" 8 0 "${run8/tag master/tag v1.0}" "$(cr_run 8)" '.head_branch = "v1.0"'
+other_ref="::error::run 8: the run must be of the branch or tag this workflow is started on"
+cr_case "a tag's run, started on master" 8 1 "$other_ref (master)" "$(cr_run 8)" '.head_branch = "v1.0"'
+cr_case "another branch's run, started on master" 8 1 "$other_ref (master)" "$(cr_run 8)" '.head_branch = "task/x"'
+cr_case "a run without a branch" 8 1 "$other_ref (master)" "$(cr_run 8)" '.head_branch = null'
+cr_vars=(GITHUB_REF_NAME=v1.0)
+cr_case "a tag's run, started on the tag" 8 0 "${run8/tag master/tag v1.0}" "$(cr_run 8)" '.head_branch = "v1.0"'
+cr_case "master's run, started on a tag" 8 1 "$other_ref (v1.0)"
+cr_case "no run id, started on a tag" "" 0 "$run9"
+cr_vars=()
 cr_case "a run that has not ended" 8 0 "${run8/conclusion failure/conclusion in_progress}" \
     "$(cr_run 8)" '.conclusion = null | .status = "in_progress"'
 for id in abc 0 -8 08 "8 9" '8/jobs?per_page=100' $'8\n9'; do
@@ -719,7 +728,7 @@ cr_vars=(GH_TOKEN=y)
 cr_case "HTTP 401" 8 1 "::error::cannot read run 8 (HTTP 401)"
 cr_vars=(GITHUB_API_URL=http://127.0.0.1:1)
 cr_case "no server" 8 1 "::error::cannot read run 8 (curl exit status 7)"
-for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_OUTPUT; do
+for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_REF_NAME GITHUB_OUTPUT; do
     cr_vars=("$v=")
     cr_case "$v empty" 8 1 "::error::$v is empty or unset"
 done
@@ -1306,7 +1315,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: \"Run id of the main workflow; empty: the newest master run whose all-jobs-passed succeeded\"
+        description: \"Run id of the main workflow, of the branch or tag chosen above; empty: the newest master run whose all-jobs-passed succeeded\"
         type: string
         required: false
 permissions:

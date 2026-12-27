@@ -6,11 +6,14 @@
 #            ci/containers/macos-arm64-choose-run.sh
 #
 # RUN_ID is a run of yacoinbuildmultiplatform.yml in this repository, of any
-# event, branch and result. When it is empty, the script takes the newest run
+# event and result. When it is empty, the script takes the newest run
 # of a push to master whose job all-jobs-passed succeeded in the run's latest
 # attempt, among the newest RUNS runs. The run must hold the three PROGRAMS,
 # none of them expired. Prints the run's id, head commit, event, repository,
 # branch or tag and conclusion, and writes run_id=<id> to GITHUB_OUTPUT.
+#
+# A RUN_ID given must be a run of the branch or tag GITHUB_REF_NAME.
+#
 # Otherwise prints one ::error:: line, writes nothing and exits 1.
 #
 # Reads the API at GITHUB_API_URL for GITHUB_REPOSITORY, as the runner sets
@@ -24,7 +27,7 @@ RUNS=20
 
 error() { echo "::error::$*"; exit 1; }
 
-for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_OUTPUT; do
+for v in GH_TOKEN GITHUB_API_URL GITHUB_REPOSITORY GITHUB_REF_NAME GITHUB_OUTPUT; do
     [[ -n "${!v:-}" ]] || error "$v is empty or unset"
 done
 body=$(mktemp)
@@ -65,6 +68,8 @@ path=$(jq -r .path "$body")
 [[ "$path" == ".github/workflows/$WORKFLOW" ]] || error "run $id is a run of $path, not of $WORKFLOW"
 [[ "$(jq -r .head_repository.full_name "$body")" == "$GITHUB_REPOSITORY" ]] ||
     error "run $id: the run must belong to this repository"
+[[ -z "${RUN_ID:-}" || "$(jq -r .head_branch "$body")" == "$GITHUB_REF_NAME" ]] ||
+    error "run $id: the run must be of the branch or tag this workflow is started on ($GITHUB_REF_NAME)"
 line=$(jq -r '"head commit \(.head_sha), event \(.event), repository \(.head_repository.full_name), " +
     "branch or tag \(.head_branch), conclusion \(.conclusion // .status)"' "$body")
 

@@ -502,9 +502,11 @@ retries its package downloads for up to 30), its build step one of 50, the job o
 build step runs out of time. `test-image-tag.sh` checks that it runs that mode on `ubuntu-24.04-arm`, that no job that runs another
 image runs on an arm64 runner, and that the job uploads its unit test logs once, only when it fails, named per attempt.
 
-`macos-arm64-tests.yml` is started by hand by a maintainer: on the Actions page ("macOS arm64 tests", "Run workflow") or with
-`gh workflow run macos-arm64-tests.yml -R dev34253/yacoin`, with `-f run_id=<run id>` for a given run. Its job `choose-run`
-(`macos-arm64-choose-run.sh`) takes that run, which must be a run of `yacoinbuildmultiplatform.yml` and belong to this repository, or
+`macos-arm64-tests.yml` is started by hand by a maintainer, on a branch or tag that holds the workflow file: on the Actions page ("macOS
+arm64 tests", "Run workflow") or with
+`gh workflow run macos-arm64-tests.yml -R dev34253/yacoin`, with `--ref <branch or tag> -f run_id=<run id>` for a given run. Its job
+`choose-run` (`macos-arm64-choose-run.sh`) takes that run, which must be a run of `yacoinbuildmultiplatform.yml`, belong to this
+repository and be of the branch or tag the workflow is started on, or
 without an id the newest run of a push to `master` whose job `all-jobs-passed` succeeded, among the newest 20. It checks that the run
 still holds the three arm64 macOS programs and prints which run it is. Then `unit-tests-macos-arm64` runs `macos-arm64-tests.sh` on them
 on a GitHub-hosted arm64 macOS runner (`macos-26`), with macOS's `/bin/bash` (3.2): `yacoind -version`, `yacoin-cli -version` and all

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: "Run id of the main workflow; empty: the newest master run whose all-jobs-passed succeeded"
+        description: "Run id of the main workflow, of the branch or tag chosen above; empty: the newest master run whose all-jobs-passed succeeded"
         type: string
         required: false
 
