@@ -509,6 +509,11 @@ error. The sharded CI jobs (`functional-tests-asan`, `coverage-functional-1`
 and `-2`) use it through `FTEST_SHARD`. A selection that ends without a
 script (for example `--include-file L --exclude-file L`, only names that are
 no script of the runner, or a `--filter` that matches none) fails the run.
+A Python file in `test/functional/` that is in none of the runner's lists
+(`BASE_SCRIPTS`, `EXTENDED_SCRIPTS`, and `NON_SCRIPTS` for files that are no
+test scripts) stops a run with an error before its first script. `--ci`
+interrupts a script that runs longer than 40 minutes; without it a script has
+no time limit.
 
 A script fails when it exits with a code other than 0 and 77 (77: skipped),
 when it exits with 0 but writes to stderr, or when it has a sanitizer report
