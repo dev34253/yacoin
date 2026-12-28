@@ -117,8 +117,9 @@ cross-arm64 images refuse `build` and `build-low-difficulty`.
   `build/docker-<image>/functional-tests/test/tmp/`. `warnings` writes the build's output to `build/docker-ubuntu.22.04/warnings/build.log`
   and prints the counts of `contrib/devtools/warning-count.py` (see `ci/containers/README.md`).
 - The `build` mode does what the CI release jobs do: depends with Qt into `depends/<host>/` in the checkout (not into the
-  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol and security checks of the
-  programs (`make -C src check-symbols` and `make -C src check-security`, see `doc/cross-compilation-with-depends-system.md`), and
+  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol check of the programs and the
+  security check of the programs and of the static libraries in `EXTRA_LIBRARIES` of `src/Makefile.am` that they link
+  (`make -C src check-symbols` and `make -C src check-security`, see `doc/cross-compilation-with-depends-system.md`), and
   `make install` into `release-root/`. `build-low-difficulty` does the same with
   `--enable-low-difficulty-for-development` and then runs all unit test suites of that build's `src/test/test_bitcoin` and the
   functional test scripts listed in `test/functional/regtest-excluded-scripts`, as the CI job `build-low-difficulty` does;

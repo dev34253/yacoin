@@ -3,7 +3,8 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 '''
-A script to check executables for security properties of their format.
+A script to check executables and static libraries for security properties of
+their format.
 
 Each file given as an argument is checked by its format:
 
@@ -18,11 +19,15 @@ Each file given as an argument is checked by its format:
   flags); NX (no ALLOW_STACK_EXECUTION header flag); LAZY_BINDINGS (no lazy
   binding information); Canary (___stack_chk_fail among the indirect
   symbols); FIXUP_CHAINS (an LC_DYLD_CHAINED_FIXUPS load command).
+- Static libraries, read with nm: Canary (an undefined __stack_chk_fail,
+  ___stack_chk_fail in Mach-O, in every object that defines a C++ function).
+  A library in which no object defines a C++ function fails.
 
-Any other file fails as an unknown format. The tools are READELF, OBJDUMP and
-OTOOL from the environment when set and not empty (readelf, objdump and
-otool otherwise). A tool that cannot run or fails, a message of the tool on
-stderr, or output the script cannot read fails the file.
+Any other file fails as an unknown format. The tools are READELF, OBJDUMP,
+OTOOL and NM from the environment when set and not empty (readelf, objdump,
+otool and nm otherwise); NM can hold options. A tool that cannot run or fails,
+a message of the tool on stderr other than nm's "no symbols", or output the
+script cannot read fails the file.
 
 For a file that passes, the script prints "<file>: OK"; otherwise a line per
 failing property and "<file>: failed <properties>", or one error line.
@@ -45,16 +50,19 @@ class ReadError(Exception):
     '''A tool cannot run or fails, or its output cannot be read.'''
 
 
-def run_tool(variable, default, args):
+def run_tool(variable, default, args, allowed=None):
     '''Runs the tool named by the environment variable (default when unset or
-    empty) with args in the C locale; returns its standard output lines.'''
+    empty) with args in the C locale; returns its standard output lines. Lines
+    on stderr that match the pattern allowed are ignored.'''
     command = os.environ.get(variable) or default
+    # libtool sets NM to a command with an option ("nm -B").
+    words = command.split() if variable == 'NM' else [command]
     try:
-        p = subprocess.run([command] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        p = subprocess.run(words + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True, env=dict(os.environ, LC_ALL='C'))
     except OSError as e:
         raise ReadError('cannot run {}: {}'.format(command, e.strerror or e))
-    message = p.stderr.strip().splitlines()
+    message = [line for line in p.stderr.strip().splitlines() if not (allowed and re.match(allowed, line))]
     if p.returncode:
         raise ReadError('{} exited with status {}{}'.format(command, p.returncode,
                                                            ': ' + message[0] if message else ''))
@@ -231,6 +239,47 @@ def check_MACHO_Canary(filename):
     return [] if '___stack_chk_fail' in symbols else ['no indirect symbol ___stack_chk_fail']
 
 
+# Static libraries
+
+# The line above the symbols of an object: "<library>[<object>]:" (GNU nm) or
+# "<object>:" (llvm-nm).
+NM_OBJECT = re.compile(r'^(?:.*\[)?([^][]+)\]?:$')
+# Name, type and a space; then value and size when the symbol has them.
+NM_SYMBOL = re.compile(r'^(.+) ([A-Za-z?]) [0-9a-f ]*$')
+
+
+def library_objects(filename):
+    '''(name, [(symbol, type)]) of every object of a static library, in its
+    order; two objects can have the same name.'''
+    objects = []
+    for line in run_tool('NM', 'nm', ['-P', filename], allowed=r'.*: no symbols$'):
+        symbol = NM_SYMBOL.match(line)
+        name = NM_OBJECT.match(line)
+        if symbol and objects:
+            objects[-1][1].append(symbol.groups())
+        elif name and not symbol:
+            objects.append((name.group(1), []))
+        elif line:
+            raise ReadError('nm -P printed {!r}'.format(line))
+    return objects
+
+
+def check_LIBRARY_Canary(filename):
+    checked, missing = 0, []
+    for name, symbols in library_objects(filename):
+        # The mangled names of the functions the object defines; Mach-O puts
+        # an underscore before every name. W: a weak function in ELF.
+        functions = [s for s, symbol_type in symbols if symbol_type in 'TtW' and re.match(r'_?_Z', s)]
+        if functions:
+            checked += 1
+            prefix = '_' if functions[0].startswith('__Z') else ''
+            if (prefix + '__stack_chk_fail', 'U') not in symbols:
+                missing.append(name)
+    if not checked:
+        raise ReadError('no object defines a C++ function')
+    return ['no undefined __stack_chk_fail in ' + ' '.join(missing)] if missing else []
+
+
 CHECKS = {
     'ELF': [
         ('PIE', check_ELF_PIE),
@@ -253,18 +302,24 @@ CHECKS = {
         ('Canary', check_MACHO_Canary),
         ('FIXUP_CHAINS', check_MACHO_FIXUP_CHAINS),
     ],
+    'LIBRARY': [
+        ('Canary', check_LIBRARY_Canary),
+    ],
 }
 
 
-def identify_executable(filename):
+def identify_file(filename):
     '''ELF, PE or MACHO for a 64-bit little-endian ELF, a PE32+ or a 64-bit
-    little-endian Mach-O file; None for any other.'''
+    little-endian Mach-O file, LIBRARY for a static library; None for any
+    other.'''
     with open(filename, 'rb') as f:
         head = f.read(4096)
     if head[:6] == b'\x7fELF\x02\x01':
         return 'ELF'
     if head[:4] == b'\xcf\xfa\xed\xfe':
         return 'MACHO'
+    if head[:8] == b'!<arch>\n':
+        return 'LIBRARY'
     if head[:2] == b'MZ' and len(head) >= 0x40:
         pe = struct.unpack_from('<I', head, 0x3c)[0]
         # The PE signature, the COFF header and the optional header's magic.
@@ -276,7 +331,7 @@ def identify_executable(filename):
 def check_file(filename):
     '''The lines to print for filename, and whether it passed.'''
     try:
-        etype = identify_executable(filename)
+        etype = identify_file(filename)
     except OSError:
         return ['{}: cannot open'.format(filename)], False
     if etype is None:
@@ -297,7 +352,7 @@ def check_file(filename):
 
 def main(args):
     if not args:
-        print('usage: security-check.py <executable>...', file=sys.stderr)
+        print('usage: security-check.py <file>...', file=sys.stderr)
         return 2
     retval = 0
     for filename in args:
