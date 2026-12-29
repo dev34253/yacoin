@@ -9,6 +9,8 @@
 #include "amount.h"
 #include "fs.h"
 
+#include <string>
+
 #include <QEvent>
 #include <QHeaderView>
 #include <QMessageBox>
@@ -179,6 +181,10 @@ namespace GUIUtil
 
     bool GetStartOnSystemStartup();
     bool SetStartOnSystemStartup(bool fAutoStart);
+#ifdef Q_OS_LINUX
+    /** The autostart file that starts the program at exe_path on the given chain */
+    std::string AutostartFileContent(const std::string& exe_path, const std::string& chain);
+#endif
 
     /* Convert QString to OS specific boost path through UTF-8 */
     fs::path qstringToBoostPath(const QString &path);

@@ -695,6 +695,21 @@ bool GetStartOnSystemStartup()
     return true;
 }
 
+std::string AutostartFileContent(const std::string& exe_path, const std::string& chain)
+{
+    std::string content = "[Desktop Entry]\n";
+    content += "Type=Application\n";
+    if (chain == CBaseChainParams::MAIN) {
+        content += "Name=Yacoin\n";
+    } else {
+        content += strprintf("Name=Yacoin (%s)\n", chain);
+    }
+    content += strprintf("Exec=%s -min -testnet=%d -regtest=%d\n", exe_path, chain == CBaseChainParams::TESTNET, chain == CBaseChainParams::REGTEST);
+    content += "Terminal=false\n";
+    content += "Hidden=false\n";
+    return content;
+}
+
 bool SetStartOnSystemStartup(bool fAutoStart)
 {
     if (!fAutoStart)
@@ -711,17 +726,7 @@ bool SetStartOnSystemStartup(bool fAutoStart)
         fs::ofstream optionFile(GetAutostartFilePath(), std::ios_base::out|std::ios_base::trunc);
         if (!optionFile.good())
             return false;
-        std::string chain = ChainNameFromCommandLine();
-        // Write a bitcoin.desktop file to the autostart directory:
-        optionFile << "[Desktop Entry]\n";
-        optionFile << "Type=Application\n";
-        if (chain == CBaseChainParams::MAIN)
-            optionFile << "Name=Yacoin\n";
-        else
-            optionFile << strprintf("Name=Yacoin (%s)\n", chain);
-        optionFile << "Exec=" << pszExePath << strprintf(" -min -testnet=%d -regtest=%d\n", gArgs.GetBoolArg("-testnet", false), gArgs.GetBoolArg("-regtest", false));
-        optionFile << "Terminal=false\n";
-        optionFile << "Hidden=false\n";
+        optionFile << AutostartFileContent(pszExePath, ChainNameFromCommandLine());
         optionFile.close();
     }
     return true;

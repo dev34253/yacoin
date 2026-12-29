@@ -15,6 +15,10 @@
 
 class CWallet;
 class NetworkStyle;
+class QPainter;
+
+/** Sets the font of the version line and returns the width of the text in it. */
+int SetVersionFont(QPainter& painter, const QString& family, float factor, const QString& text, int max_width);
 
 /** Class for the splashscreen with information of the running client.
  *
