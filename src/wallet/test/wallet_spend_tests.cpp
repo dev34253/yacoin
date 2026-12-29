@@ -193,6 +193,15 @@ BOOST_AUTO_TEST_CASE(create_transaction_failures)
     BOOST_CHECK_EQUAL(strFailReason, "Keypool ran out, please call keypoolrefill first");
 }
 
+BOOST_AUTO_TEST_CASE(send_money_negative_amount)
+{
+    // A send that fails before the fee is known gives the reason, not a fee.
+    const CScript other = GetScriptForDestination(NewWalletTestKey().GetPubKey().GetID());
+    CWalletTx wtx;
+    BOOST_CHECK_EQUAL(wallet->SendMoney(other, -1, wtx),
+        "Error: Transaction creation failed: Transaction amounts must not be negative");
+}
+
 BOOST_AUTO_TEST_CASE(send_money_rejected_by_mempool)
 {
     // The wallet's coin is spent by a block the wallet has not seen: the transaction
