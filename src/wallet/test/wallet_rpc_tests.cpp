@@ -3,7 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // What the wallet's listing calls report about its transactions, called through
-// their RPC handlers: the category of received entries.
+// their RPC handlers: the category of received entries and the sums per address
+// and account.
 
 #include "amount.h"
 #include "base58.h"
@@ -115,6 +116,15 @@ CTransaction StakeOf(const COutPoint& prevout, CAmount amount, const CScript& sc
     return tx;
 }
 
+/** The entry of an array of objects whose field key is value */
+UniValue EntryWith(const UniValue& entries, const std::string& key, const std::string& value)
+{
+    for (const UniValue& entry : entries.getValues())
+        if (find_value(entry, key).get_str() == value) return entry;
+    BOOST_ERROR("no entry with " + key + " " + value);
+    return UniValue(UniValue::VOBJ);
+}
+
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(wallet_rpc_tests, WalletRpcSetup)
@@ -156,6 +166,20 @@ BOOST_AUTO_TEST_CASE(category_of_received_entries)
     }
     CheckReceived(off_chain.GetHash(), "orphan", 7 * COIN);
     CheckReceived(payment.GetHash(), "receive", 3 * COIN);
+}
+
+/* The sums per address and per account count the payments and leave coinstake outputs out */
+BOOST_AUTO_TEST_CASE(received_sums)
+{
+    Fund(3 * COIN);
+    AddTx(StakeOf(COutPoint(InsecureRand256(), 0), 5 * COIN, script), Tip());
+
+    BOOST_CHECK_EQUAL(AmountFromValue(CallRPCHandler("getreceivedbyaddress", RPCParams(m_address))), 3 * COIN);
+    BOOST_CHECK_EQUAL(AmountFromValue(CallRPCHandler("getreceivedbyaccount", RPCParams(ACCOUNT))), 3 * COIN);
+    const UniValue by_address = EntryWith(CallRPCHandler("listreceivedbyaddress"), "address", m_address);
+    BOOST_CHECK_EQUAL(AmountFromValue(find_value(by_address, "amount")), 3 * COIN);
+    const UniValue by_account = EntryWith(CallRPCHandler("listreceivedbyaccount"), "account", ACCOUNT);
+    BOOST_CHECK_EQUAL(AmountFromValue(find_value(by_account, "amount")), 3 * COIN);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

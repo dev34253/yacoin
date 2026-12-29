@@ -94,6 +94,8 @@ Unreleased
   addresses; it is now set when any address counted in the amount is watch-only.
 - `listtransactions`, `listsinceblock` and `gettransaction` give the received entries of a stake the category `generate`,
   `immature` or `orphan`, as for a coinbase; before, it was `receive`.
+- `getreceivedbyaccount` no longer counts stake outputs, like `getreceivedbyaddress` and the `listreceivedby*` calls;
+  before, they were in its sum.
 
 ### Build changes
 
