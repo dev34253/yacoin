@@ -29,15 +29,27 @@ before.
 
 Also: backupwallet into a directory, onto a missing path, twice onto the
 same file (the second backup replaces the first), onto the wallet file
-itself, and on POSIX systems onto an existing file (it gets the wallet
-file's permissions) and onto /dev/null (fails, as it is not a regular file).
+itself, and on POSIX systems onto an existing file (it is replaced by a file
+that only the user can read, whatever mode the wallet file has) and onto
+/dev/null (fails, as it is not a regular file).
+
+On Linux also with a node that is refused every change of a file's mode, as on
+a mount whose files belong to another user: backups to a new file, into a
+directory and onto an older backup succeed. Skipped where no seccomp filter
+can be installed.
 """
+import ctypes
 from decimal import Decimal
+import errno
 import filecmp
 import os
+import platform
 import random
 import shutil
 import stat
+import struct
+import subprocess
+import sys
 import time
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -47,6 +59,34 @@ from test_framework.util import (
     connect_nodes,
 )
 from test_framework.wallet_util import coinbase_value, wipe_chain
+
+# The numbers of chmod (x86_64 only), fchmod, fchmodat and fchmodat2
+CHMOD_CALLS = {'x86_64': (90, 91, 268, 452), 'aarch64': (52, 53, 452)}
+
+
+def refuse_chmod():
+    """A Popen preexec_fn: the program's changes of a file's mode fail with EPERM (seccomp filter)."""
+    calls = CHMOD_CALLS[platform.machine()]
+    instructions = [(0x20, 0, 0, 0)]  # load the system call's number
+    instructions += [(0x15, len(calls) - i, 0, call) for i, call in enumerate(calls)]  # equal: jump to the last one
+    instructions += [(0x06, 0, 0, 0x7fff0000), (0x06, 0, 0, 0x00050000 | errno.EPERM)]  # allow; fail with EPERM
+    code = ctypes.create_string_buffer(b''.join(struct.pack('HBBI', *i) for i in instructions))
+    program = ctypes.create_string_buffer(struct.pack('@HP', len(instructions), ctypes.addressof(code)))
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def install(code=code):  # keeps the instructions alive
+        # PR_SET_NO_NEW_PRIVS, then PR_SET_SECCOMP with SECCOMP_MODE_FILTER
+        if libc.prctl(38, 1, 0, 0, 0) != 0 or libc.prctl(22, 2, program) != 0:
+            raise OSError(ctypes.get_errno(), "prctl")
+    return install
+
+
+def can_refuse_chmod():
+    """Whether refuse_chmod() works here (not under every emulator or container)."""
+    try:
+        return subprocess.call([sys.executable, '-c', ''], preexec_fn=refuse_chmod()) == 0
+    except subprocess.SubprocessError:
+        return False
 
 
 class WalletBackupTest(BitcoinTestFramework):
@@ -262,11 +302,12 @@ class WalletBackupTest(BitcoinTestFramework):
         assert filecmp.cmp(backup_twice, second_state, shallow=False)
         assert not filecmp.cmp(backup_twice, first_state, shallow=False)
 
-        # The standard library's copy_file gives an overwritten target the source file's permissions and
-        # refuses a target that is not a regular file.
+        # The backup is a new file of mode 0600 that replaces the target; a target that is not a regular
+        # file is refused.
         if os.name == 'posix':
-            self.log.info("Backup onto an existing file gives it the wallet file's permissions")
-            wallet_mode = stat.S_IMODE(os.stat(os.path.join(self.nodes[0].chain_path(), 'wallet.dat')).st_mode)
+            self.log.info("Backup onto an existing file gives it mode 0600, as the wallet file has")
+            wallet_file = os.path.join(self.nodes[0].chain_path(), 'wallet.dat')
+            wallet_mode = stat.S_IMODE(os.stat(wallet_file).st_mode)
             backup_existing = os.path.join(self.nodes[0].datadir, 'existing.bak')
             with open(backup_existing, 'w', encoding='utf8') as f:
                 f.write('old')
@@ -275,6 +316,13 @@ class WalletBackupTest(BitcoinTestFramework):
             self.nodes[0].backupwallet(backup_existing)
             assert_equal(stat.S_IMODE(os.stat(backup_existing).st_mode), wallet_mode)
             assert filecmp.cmp(backup_existing, second_state, shallow=False)
+
+            self.log.info("Backup of a wallet file of mode 0640 has mode 0600")
+            os.chmod(wallet_file, 0o640)
+            for target in (backup_existing, os.path.join(self.nodes[0].datadir, 'group.bak')):
+                self.nodes[0].backupwallet(target)
+                assert_equal(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+            os.chmod(wallet_file, wallet_mode)
 
             self.log.info("Backup onto a target that is not a regular file fails")
             assert_raises_rpc_error(-4, "Error: Wallet backup failed!", self.nodes[0].backupwallet, os.devnull)
@@ -289,6 +337,23 @@ class WalletBackupTest(BitcoinTestFramework):
 
         for sourcePath in sourcePaths:
             assert_raises_rpc_error(-4, "backup failed", self.nodes[0].backupwallet, sourcePath)
+
+        if not sys.platform.startswith('linux') or platform.machine() not in CHMOD_CALLS or not can_refuse_chmod():
+            self.log.info("No seccomp filter here: backup with refused mode changes not tested")
+        else:
+            self.log.info("Backup where every change of a file's mode is refused")
+            self.stop_node(0)
+            self.start_node(0, preexec_fn=refuse_chmod())
+            refused_dir = os.path.join(self.nodes[0].datadir, 'refuseddir')
+            os.mkdir(refused_dir)
+            wallet_file = os.path.join(wallet_dir, 'wallet.dat')
+            for target, file in ((os.path.join(refused_dir, 'new.bak'), 'new.bak'),
+                                 (refused_dir, 'wallet.dat'),
+                                 (os.path.join(refused_dir, 'new.bak'), 'new.bak')):
+                self.nodes[0].getnewaddress()
+                self.nodes[0].backupwallet(target)
+                assert filecmp.cmp(os.path.join(refused_dir, file), wallet_file, shallow=False)
+            assert_equal(sorted(os.listdir(refused_dir)), ['new.bak', 'wallet.dat'])
 
 
 if __name__ == '__main__':

@@ -68,10 +68,18 @@ Unreleased
   console uses UTF-8.
 - The texts of file system errors in start-up errors, RPC errors and the debug log are those of the C++ standard
   library, for example `filesystem error: cannot create directories: Not a directory [<path>]`.
-- Linux: `backupwallet` and the GUI's *Backup Wallet* onto an existing file give that file the wallet file's
-  permissions; when that file belongs to another user and the node can write to it but not change its permissions, the
-  call fails and that file is left empty. Onto an existing target that is neither a regular file nor a directory (such as
-  `/dev/null` or a named pipe) they fail. A backup into a directory works as before.
+- `backupwallet` and the GUI's *Backup Wallet* also work where the file system refuses a change of permissions, as
+  FAT drives mounted for another user and some network shares do. On Windows the copy goes straight onto the target,
+  as before. On Linux and macOS:
+  - The copy goes to a temporary file (`backup-` and six characters) in the target's folder, which then replaces
+    the target: a failed backup leaves an older one of that name as it was, the folder needs room for both, and a
+    node that is killed can leave the temporary file behind.
+  - The backup is a new file that only the node's user can read, where the file system has permissions.
+  - An existing file that cannot be replaced (its folder refuses it, or the file is on another file system than its
+    folder) is written in place: a failure can leave it incomplete, and it keeps its owner and, where the change is
+    refused, its permissions, so other users may be able to read the keys in it. Where that file belongs to another
+    user and its folder has the sticky bit, as `/tmp` has, the backup fails instead.
+  - A backup onto an existing target that is neither a regular file nor a directory fails.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
