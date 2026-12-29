@@ -86,6 +86,8 @@ Unreleased
 - `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
   file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
   their designers, with their files, license and where the license text is.
+- `getaddrmaninfo` lists all entries of the address manager except those of low quality, no longer at most 2500 chosen at
+  random.
 
 ### Build changes
 

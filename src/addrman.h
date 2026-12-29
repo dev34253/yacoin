@@ -583,7 +583,7 @@ public:
         return vAddr;
     }
 
-    //! Return a bunch of addresses info, selected at random.
+    //! Return the info of all addresses except those of low quality.
     std::vector<CAddrInfo> GetAddrInfo()
     {
         Check();
