@@ -408,6 +408,11 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 | `container_command` | the runtime's command: a list of non-empty strings whose first is the absolute path of an executable file, for example `["/usr/bin/podman"]` |
 | `api_url` | optional: `https://api.github.com` (default), or `http://` with a loopback IP address and optionally a port |
 | `git_remote` | optional: an `https://` URL without user, query or fragment, or an absolute path (default `https://github.com/dev34253/yacoin.git`) |
+| `node_cpus` | optional: integer from 1 to the number of the machine's CPUs: the CPU limit of the node's container in the replay (default 4); the build's containers have 4 |
+| `node_hash_threads` | optional: integer from 1 to the number of the machine's CPUs: the node's `-hashcalcthreads` in the replay (without the key the option is not given) |
+
+`node_cpus` and `node_hash_threads` are independent: neither changes the other. A node with more busy threads than the
+CPUs its container may use is held back by the runtime's limit.
 
 A configuration file or directory writable by group or others, a key missing or unknown, or a value not as above
 refuses the run before anything is sent. The command adds group and other write to its umask, so the files and
@@ -514,9 +519,10 @@ one, replays it:
 7. with no equal candidate, replays the program with this directory's `replay.py` (of the command, not of the head)
    on the host, under `nice -n 19` and the command's own Python:
    `nice -n 19 <python> -I contrib/replay/replay.py run --node-container ARGV RUN/yacoind <reference folder>/blocks
-   RUN/replay/out`, a full replay on the main chain (`RUN/replay/` is made by the command). The node runs in one
-   container of the same image (`ARGV`), with the options of step 3, `--network none`, `--stop-signal SIGKILL`,
-   without a working directory, under `nice -n 19`, and with these mounts:
+   RUN/replay/out [-- -hashcalcthreads=N]`, a full replay on the main chain (`RUN/replay/` is made by the command;
+   `-hashcalcthreads=N` is given when `node_hash_threads` is set to `N`). The node runs in one container of the same
+   image (`ARGV`), with the options of step 3, but the value of `node_cpus` for `--cpus`, with `--network none`,
+   `--stop-signal SIGKILL`, without a working directory, under `nice -n 19`, and with these mounts:
 
    | Host | Container |
    |---|---|
@@ -590,9 +596,10 @@ for the replay step the free space read (the floor, the interval, the number of 
 stop: its seconds, the reading or why it failed), for a stopped step the exit statuses of `rm -f` and the processes
 still naming the container,
 the program's path, size, SHA-256, version and date strings and region offsets, the comparisons with their verdicts
-and differing bytes, whether the source tree was removed; the replay's report path, status, incomplete reasons,
-tip and the node's exit status or signal, and each comparison's command, exit status and output); the
-build-and-replay result; the re-check; the status
+and differing bytes, whether the source tree was removed; the CPU limit of the replay's container (`node_cpus`) and
+the number of hash threads the node logged (`node_hash_threads`, null without one or without a replay report); the
+replay's report path, status, incomplete reasons, tip and the node's exit status or signal, and each comparison's
+command, exit status and output); the build-and-replay result; the re-check; the status
 set; whether the pins were removed; the outcome (a result, `refused`, `error` or `interrupted`), the reason and the
 exit status. Pins left by a killed run are
 deleted by hand (`git --git-dir STATE/git update-ref -d <ref>`). The `runs/` directories are removed by hand.

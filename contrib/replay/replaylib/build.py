@@ -53,11 +53,13 @@ class StepFailed(Exception):
     pass
 
 
-def run_argv(config, name, image, volumes, network, env, command, workdir="/src", options=()):
+def run_argv(config, name, image, volumes, network, env, command, workdir="/src", options=(), cpus=4):
     """The container command running command in the image under nice -n 19
-    with the volumes (host:container[:ro]) and the further run options."""
+    with the volumes (host:container[:ro]), the further run options and the
+    CPU limit cpus."""
     argv = list(config.container_command) + ["run", "--rm", "--pull", "never", "--name", name]
-    argv += ([] if network else ["--network", "none"]) + ["--cpus", "4", "--security-opt", "no-new-privileges"]
+    argv += [] if network else ["--network", "none"]
+    argv += ["--cpus", str(cpus), "--security-opt", "no-new-privileges"]
     argv += (["--user", "%d:%d" % (os.getuid(), os.getgid())] if config.container_runtime == "docker"
              else ["--userns", "keep-id"])
     argv += [w for e in ("HOME=/tmp",) + tuple(env) for w in ("-e", e)]
@@ -68,16 +70,21 @@ def run_argv(config, name, image, volumes, network, env, command, workdir="/src"
 def node_container_argv(config, name, image, run_dir):
     """The container command, up to the node's command line, in which
     replay.py runs the node: run_dir/replay/out/datadir read-write and
-    run_dir/yacoind read-only, stopped from outside with SIGKILL."""
+    run_dir/yacoind read-only, the configuration's node_cpus as its CPU
+    limit, stopped from outside with SIGKILL."""
     volumes = [os.path.join(run_dir, "replay", "out", "datadir") + ":" + CONTAINER_DATADIR,
                os.path.join(run_dir, "yacoind") + ":" + CONTAINER_BINARY + ":ro"]
-    return run_argv(config, name, image, volumes, False, (), [], workdir=None, options=("--stop-signal", "SIGKILL"))
+    return run_argv(config, name, image, volumes, False, (), [], workdir=None, options=("--stop-signal", "SIGKILL"),
+                    cpus=config.node_cpus)
 
 
 def replay_argv(config, name, image, run_dir, blocks, options=(), node_args=()):
     """The command replaying run_dir/yacoind on the block files blocks into
     run_dir/replay/out with the command's own replay.py on the host under
-    nice -n 19, the node in the container name of the image."""
+    nice -n 19, the node in the container name of the image, with
+    node_args and the configuration's node_hash_threads, if set."""
+    if config.node_hash_threads is not None:
+        node_args = list(node_args) + ["-hashcalcthreads=%d" % config.node_hash_threads]
     return (["nice", "-n", "19", sys.executable, "-I", os.path.join(HARNESS, "replay.py"), "run", "--node-container",
              json.dumps(node_container_argv(config, name, image, run_dir))] + list(options)
             + [os.path.join(run_dir, "yacoind"), blocks, os.path.join(run_dir, "replay", "out")]
@@ -202,7 +209,8 @@ class Build:
         out = os.path.join(r.run_dir, "replay")
         os.mkdir(out, 0o700)
         name = "yacoin-replay-%s-replay" % os.path.basename(r.run_dir)
-        rec = self.rec["replay"] = {"report": None, "comparisons": []}
+        rec = self.rec["replay"] = {"report": None, "comparisons": [], "node_cpus": c.node_cpus,
+                                    "node_hash_threads": None}
         try:
             code, stopped = self.step("replay", replay_argv(c, name, image, r.run_dir, os.path.join(
                 c.reference_dir, "blocks"), self.options, self.node_args), name, check=False, watch=True)
@@ -217,7 +225,8 @@ class Build:
         if code in (0, 1) and rep is not None:
             rec.update(report=os.path.join(out, "out", "report.json"), status=rep.get("status"),
                        incomplete_reasons=rep.get("incomplete_reasons"), tip=rep.get("tip"),
-                       node_exit_status=rep.get("exit_status"), node_exit_signal=rep.get("exit_signal"))
+                       node_exit_status=rep.get("exit_status"), node_exit_signal=rep.get("exit_signal"),
+                       node_hash_threads=rep.get("hash_threads"))
         if (code, rec.get("status")) in AGREE:
             try:
                 prconfig.check_reference(c.reference_dir, c.reference_sums_sha256)

@@ -39,7 +39,9 @@ refuses. With no equal program (a byte outside the regions, no candidate)
 the command replays the program with its own replay.py on the host and
 the node in a container of the image: the fake container command fails
 to run the node, so no report is written, no status is set and the
-container is removed; a signal during the replay removes it too. SIGHUP or
+container is removed; a signal during the replay removes it too. The
+configuration's node_cpus is the CPU limit of the node's container only,
+and its node_hash_threads the node's -hashcalcthreads. SIGHUP or
 SIGINT to the command's process group during the make step ends the step
 and removes its container; with the command started with SIGHUP ignored,
 SIGHUP to the process group ends neither the command nor the step.
@@ -441,6 +443,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
             self.test_product_tree()
             self.test_redirect_and_proxy()
             self.test_build()
+            self.test_node_settings()
             self.test_replay_interrupted()
             self.test_entry_point()
         finally:
@@ -701,6 +704,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(rep["recheck"]["head"], self.head)
         assert_equal(rep["config"]["token_file"], self.config["token_file"])
         assert "token" not in rep["config"]
+        assert_equal((rep["config"]["node_cpus"], rep["config"]["node_hash_threads"]), (4, None))
         assert_equal(len(rep["command"]["sha256"]), 64)
         assert_equal(rep["command"]["path"], os.path.realpath(os.path.join(os.path.dirname(self.entry))))
         assert rep["command"]["commit"] is None or len(rep["command"]["commit"]) == 40
@@ -1232,6 +1236,9 @@ class ToolReplayPrTest(BitcoinTestFramework):
             self.config["state_dir"] = os.path.join(self.case, "st:ate")
         check("a state folder with a colon", "state_dir", change=colon_state)
         check("a wrong type", "free_space_floor_gb", change=config_change(free_space_floor_gb="1"))
+        for key, value in (("node_cpus", os.cpu_count() + 1), ("node_hash_threads", 0)):
+            check("%s out of its range" % key, "%s must be an integer from 1 to %d, the number of this machine's CPUs"
+                  % (key, os.cpu_count()), change=config_change(**{key: value}))
         check("a relative path", "reference_dir", change=config_change(reference_dir="reference"))
         check("configuration writable by others", "writable by group or others", mode=0o666)
         check("token file readable by others", "token_file",
@@ -1368,18 +1375,20 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(len(dirs), 1)
         return os.path.join(runs, dirs[0])
 
-    def assert_replay_failed(self, r, run_dir):
+    def assert_replay_failed(self, r, run_dir, cpus="4"):
         """The command's own replay.py ran on the host, its node's container
-        command failed, no report was written, and the container was
-        removed."""
+        command, with cpus as its CPU limit, failed, no report was written,
+        and the container was removed; the build's containers had 4."""
         self.assert_no_status(r, "exit status 3 and no report")
         step = r.report["build"]["steps"][-1]
         assert_equal((step["step"], step["exit_status"]), ("replay", 3))
         assert_equal(step["argv"][:8], ["nice", "-n", "19", sys.executable, "-I",
                                         os.path.join(self.harness, "replay.py"), "run", "--node-container"])
-        assert_equal(r.report["build"]["replay"], {"report": None, "comparisons": []})
+        assert_equal(r.report["build"]["replay"], {"report": None, "comparisons": [], "node_cpus": int(cpus),
+                                                   "node_hash_threads": None})
         calls = self.runtime_calls_made()
         assert_equal([c["step"] for c in calls[-2:]], ["replay", "rm"])
+        assert_equal([c["opts"]["--cpus"] for c in calls[1:-2]], [["4"]] * 6)
         replay = calls[-2]
         name = "yacoin-replay-%s-replay" % os.path.basename(run_dir)
         assert_equal(calls[-1]["argv"], ["rm", "-f", name])
@@ -1388,6 +1397,7 @@ class ToolReplayPrTest(BitcoinTestFramework):
         assert_equal(replay["opts"]["-v"], [os.path.join(run_dir, "replay", "out", "datadir") + ":/datadir",
                                             os.path.join(run_dir, "yacoind") + ":/yacoind:ro"])
         assert_equal(replay["opts"]["--network"], ["none"])
+        assert_equal(replay["opts"]["--cpus"], [cpus])
         assert_equal(replay["opts"]["--stop-signal"], ["SIGKILL"])
         assert_equal(replay["image"], IMAGE_ID)
         assert_equal(replay["nice"], ["-n", "19"])
@@ -1587,6 +1597,22 @@ class ToolReplayPrTest(BitcoinTestFramework):
         self.status_posted(r, "success", "full replay replaced by a program comparison with %s: identical"
                            % self.base[:8])
         assert_equal([c["step"] for c in self.runtime_calls_made()], steps)
+
+    def test_node_settings(self):
+        threads = min(2, os.cpu_count())
+        option_given = ["-hashcalcthreads=%d" % threads]
+        for runtime, config, cpus, option in (
+                ("docker", {"node_cpus": 1, "node_hash_threads": threads}, "1", option_given),
+                ("podman", {"node_cpus": 1, "node_hash_threads": threads}, "1", option_given),
+                ("docker", {"node_cpus": 1}, "1", []),
+                ("podman", {"node_hash_threads": threads}, "4", option_given)):
+            self.build_case("the node's container with %s and %s" % (runtime, config), container_runtime=runtime,
+                            **config)
+            r = self.run(1)
+            replay = self.assert_replay_failed(r, r.report["build"]["program"]["path"][:-len("/yacoind")], cpus=cpus)
+            assert_equal(replay["command"], MAIN_NODE + option)
+            assert_equal((r.report["config"]["node_cpus"], r.report["config"]["node_hash_threads"]),
+                         (int(cpus), config.get("node_hash_threads")))
 
     def test_replay_interrupted(self):
         self.build_case("SIGTERM during the replay step: the container removed, the replay's directory kept")

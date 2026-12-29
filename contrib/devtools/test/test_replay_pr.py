@@ -114,6 +114,8 @@ class ConfigTest(TempDirTest):
         self.assertEqual(c.free_space_floor_gb, 10)
         self.assertEqual(c.api_url, "https://api.github.com")
         self.assertEqual(c.git_remote, "https://github.com/dev34253/yacoin.git")
+        self.assertEqual(c.node_cpus, 4)
+        self.assertIsNone(c.node_hash_threads)
         self.assertEqual(c.token, TOKEN)
         self.assertNotIn(TOKEN, repr(c))
         self.assertNotIn(TOKEN, str(c))
@@ -146,6 +148,27 @@ class ConfigTest(TempDirTest):
             self.refused(self.changed(**{key: bad}), want=key)
         self.assertEqual(self.load(self.changed(free_space_floor_gb=1)).free_space_floor_gb, 1)
         self.assertEqual(self.load(self.changed(free_space_floor_gb=1000000)).free_space_floor_gb, 1000000)
+
+    def test_node_settings(self):
+        with unittest.mock.patch("os.cpu_count", return_value=16) as cpu_count:
+            for key, default, other, other_default in (("node_cpus", 4, "node_hash_threads", None),
+                                                       ("node_hash_threads", None, "node_cpus", 4)):
+                for bad in (0, -1, 17, True, 4.0, "4", None, [4]):
+                    with self.subTest(key=key, value=bad):
+                        self.refused(self.changed(**{key: bad}), want="config.json: %s must be an integer from 1 to "
+                                     "16, the number of this machine's CPUs" % key)
+                for good in (1, 16):
+                    with self.subTest(key=key, value=good):
+                        c = self.load(self.changed(**{key: good}))
+                        self.assertEqual((getattr(c, key), getattr(c, other)), (good, other_default))
+                # The bound is on values given, not on the default.
+                cpu_count.return_value = 2
+                self.assertEqual(getattr(self.load(), key), default)
+                cpu_count.return_value = None
+                self.assertEqual(getattr(self.load(), key), default)
+                self.assertEqual(getattr(self.load(self.changed(**{key: 1})), key), 1)
+                self.refused(self.changed(**{key: 2}), want="%s must be an integer from 1 to 1," % key)
+                cpu_count.return_value = 16
 
     def test_paths(self):
         self.refused(self.changed(reference_dir="reference"), want="reference_dir")
@@ -755,7 +778,7 @@ class AppendStepTest(TempDirTest):
 
 class ContainerArgvTest(unittest.TestCase):
     def test_table(self):
-        config = collections.namedtuple("C", "container_runtime container_command")
+        config = collections.namedtuple("C", "container_runtime container_command node_cpus node_hash_threads")
         gid = os.getuid() + 4242
         uid = "%d:%d" % (os.getuid(), gid)
         src, image = "/s/runs/r1/src", "sha256:" + "ab" * 32
@@ -765,7 +788,8 @@ class ContainerArgvTest(unittest.TestCase):
         depends = ["make", "-C", "depends", "HOST=x86_64-pc-linux-gnu", "NO_QT=1"]
         for runtime, command, user in (("docker", ["/usr/bin/docker"], ["--user", uid]),
                                        ("podman", ["/usr/bin/podman", "--log-level", "error"], ["--userns", "keep-id"])):
-            c = config(runtime, command)
+            c = config(runtime, command, 4, None)
+            own = config(runtime, command, 2, 3)
             for name, network, env, cmd in (
                     ("versions", ["--network", "none"], [],
                      ["sh", "-c", "gcc --version | head -n 1; g++ --version | head -n 1; ld --version | head -n 1"]),
@@ -777,6 +801,7 @@ class ContainerArgvTest(unittest.TestCase):
                     ("make", ["--network", "none"], [], ["make", "-j4"])):
                 with unittest.mock.patch("os.getgid", return_value=gid):
                     argv = build.run_argv(c, "n-" + name, image, [src + ":/src"], *steps[name])
+                    self.assertEqual(build.run_argv(own, "n-" + name, image, [src + ":/src"], *steps[name]), argv)
                 self.assertEqual(argv, command + ["run", "--rm", "--pull", "never", "--name", "n-" + name] + network
                                  + ["--cpus", "4", "--security-opt", "no-new-privileges"] + user + ["-e", "HOME=/tmp"]
                                  + env
@@ -799,6 +824,19 @@ class ContainerArgvTest(unittest.TestCase):
                                                    ["--regtest", "--port", "1"], ["-par=1", "-x=2"]),
                                  harness + ["--regtest", "--port", "1", "/s/runs/r1/yacoind", "/ref/blocks",
                                             "/s/runs/r1/replay/out", "--", "-par=1", "-x=2"])
+                # node_cpus and node_hash_threads, each alone changing its own part only.
+                own_node = list(node)
+                own_node[own_node.index("--cpus") + 1] = "2"
+                tail = ["/s/runs/r1/yacoind", "/ref/blocks", "/s/runs/r1/replay/out"]
+                for cfg, node_want, args, args_want in (
+                        (own, own_node, [], ["--", "-hashcalcthreads=3"]),
+                        (own, own_node, ["-par=1"], ["--", "-par=1", "-hashcalcthreads=3"]),
+                        (own._replace(node_hash_threads=None), own_node, [], []),
+                        (own._replace(node_cpus=4), node, [], ["--", "-hashcalcthreads=3"])):
+                    self.assertEqual(build.node_container_argv(cfg, "n-replay", image, "/s/runs/r1"), node_want)
+                    self.assertEqual(
+                        build.replay_argv(cfg, "n-replay", image, "/s/runs/r1", "/ref/blocks", (), args),
+                        harness[:-1] + [json.dumps(node_want)] + tail + args_want)
             # The report directory is in no mount source.
             sources = [node[i + 1].split(":")[0] for i, w in enumerate(node) if w == "-v"]
             self.assertEqual(len(sources), 2)
@@ -893,16 +931,17 @@ class ReplayStepTest(ReferenceDirTest):
         change to the reference folder; the number of comparisons."""
         run_dir = self.path(run)
         os.makedirs(run_dir)
-        config = collections.namedtuple("C", "container_runtime container_command reference_dir reference_sums_sha256")(
-            "docker", ["/usr/bin/docker"], self.path("ref"), self.reference())
+        config = collections.namedtuple("C", "container_runtime container_command reference_dir reference_sums_sha256 "
+                                        "node_cpus node_hash_threads")(
+            "docker", ["/usr/bin/docker"], self.path("ref"), self.reference(), 2, 3)
         request = collections.namedtuple("R", "run_dir config head record")(run_dir, config, HEAD, {"steps": []})
         b = build.Build(request)
         os.makedirs(b.logs)
 
         def step(name, argv, container, check=True, watch=False):
             if status is not None:
-                for name, data in (("report.json", json.dumps({"status": status})), ("heights.tsv.gz", "h"),
-                                   ("failures.tsv", "f")):
+                for name, data in (("report.json", json.dumps({"status": status, "hash_threads": 5})),
+                                   ("heights.tsv.gz", "h"), ("failures.tsv", "f")):
                     self.write(os.path.join(run, "replay", "out", name), data)
             if change:
                 change(self.path("ref"))
@@ -917,6 +956,7 @@ class ReplayStepTest(ReferenceDirTest):
             finally:
                 rm.assert_called_once_with("yacoin-replay-%s-replay" % run)
                 self.compared = compare.call_count
+                self.rec = request.record["replay"]
         return result, compare.call_count
 
     def test_exit_status_and_report_status(self):
@@ -931,6 +971,8 @@ class ReplayStepTest(ReferenceDirTest):
             with self.subTest(code=code, status=status):
                 result, called = self.replay(run, code, status)
                 self.assertEqual((result.outcome, called), (outcome, comparisons))
+                # The number the node logged, not the one it was given.
+                self.assertEqual((self.rec["node_cpus"], self.rec["node_hash_threads"]), (2, 5 if status else None))
                 if detail is None:
                     self.assertTrue(result.detail.startswith("the replay ended with exit status 3 and no report"),
                                     result.detail)
@@ -1026,8 +1068,9 @@ class WatchTest(ReferenceDirTest):
         is a function of the reading's number (from 1) giving the bytes free
         or raising."""
         config = collections.namedtuple("C", "container_runtime container_command reference_dir reference_sums_sha256 "
-                                        "state_dir free_space_floor_gb")(
-            "docker", ["/usr/bin/docker"], self.path("ref"), self.reference(), self.path("state"), FLOOR // 10 ** 9)
+                                        "state_dir free_space_floor_gb node_cpus node_hash_threads")(
+            "docker", ["/usr/bin/docker"], self.path("ref"), self.reference(), self.path("state"), FLOOR // 10 ** 9,
+            2, 3)
         request = collections.namedtuple("R", "run_dir config head record")(self.run_dir, config, HEAD, {"steps": []})
 
         def free_space(path):
@@ -1076,7 +1119,8 @@ class WatchTest(ReferenceDirTest):
         self.assertEqual((result.outcome, result.kind, result.commit), ("incomplete-other", None, HEAD))
         self.assertEqual(result.detail, detail)
         self.assertEqual(self.compared, 0)
-        self.assertEqual(self.rec["replay"], {"report": None, "comparisons": []})
+        self.assertEqual(self.rec["replay"], {"report": None, "comparisons": [], "node_cpus": 2,
+                                              "node_hash_threads": None})
         self.assertEqual(entry["exit_status"], -9)
         self.assertLess(self.seconds, 20)
         self.assertEqual(build.naming(self.name), [])
@@ -1125,7 +1169,8 @@ class WatchTest(ReferenceDirTest):
         self.assertEqual((result.outcome, self.compared, entry["exit_status"]), ("incomplete-other", 0, 0))
         self.assertTrue(result.detail.startswith("stopped: free space below the floor: "), result.detail)
         self.assertEqual(entry["free_space"]["readings"], 2)
-        self.assertEqual(self.rec["replay"], {"report": None, "comparisons": []})
+        self.assertEqual(self.rec["replay"], {"report": None, "comparisons": [], "node_cpus": 2,
+                                              "node_hash_threads": None})
 
     def test_reading_fails(self):
         def readings(n):
@@ -1479,7 +1524,8 @@ class MainTest(TempDirTest):
         values = dict(path=self.path("config.json"), reference_dir=self.path("reference"),
                       reference_sums_sha256="c3" * 32, state_dir=self.state, free_space_floor_gb=1,
                       token_file=self.path("token"), container_runtime="docker", container_command=["/bin/true"],
-                      api_url="http://127.0.0.1:1", git_remote=self.path("remote.git"), token=TOKEN)
+                      api_url="http://127.0.0.1:1", git_remote=self.path("remote.git"), node_cpus=4,
+                      node_hash_threads=None, token=TOKEN)
         self.config = prconfig.Config(**values)
 
     def main(self, backend=None):
