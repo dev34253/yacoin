@@ -765,7 +765,7 @@ UniValue getreceivedbyaccount(const JSONRPCRequest& request)
     CAmount nAmount = 0;
     for (const auto& pairWtx : pwallet->mapWallet) {
         const CWalletTx& wtx = pairWtx.second;
-        if (wtx.IsCoinBase() || !CheckFinalTx(*wtx.tx))
+        if (wtx.IsCoinBase() || wtx.IsCoinStake() || !CheckFinalTx(*wtx.tx))
             continue;
 
         for (const CTxOut& txout : wtx.tx->vout)
@@ -1818,7 +1818,7 @@ UniValue ListReceived(CWallet * const pwallet, const UniValue& params, bool fByA
             tallyitem& _item = mapAccountTally[strAccount];
             _item.nAmount += nAmount;
             _item.nConf = std::min(_item.nConf, nConf);
-            _item.fIsWatchonly = fIsWatchonly;
+            _item.fIsWatchonly = _item.fIsWatchonly || fIsWatchonly;
         }
         else
         {
@@ -1953,7 +1953,16 @@ static void MaybePushAddress(UniValue & entry, const CTxDestination &dest)
         entry.push_back(Pair("address", addr.ToString()));
 }
 
-void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, UniValue& retTokens, const isminefilter& filter)
+/** The type of the token name as a word, "Invalid" for a name that is not valid */
+static std::string TokenTypeOfName(const std::string& name)
+{
+    ETokenType type = ETokenType::INVALID;
+    IsTokenNameValid(name, type);
+    return ETokenTypeToString(type);
+}
+
+/** Appends the YAC entries of wtx to ret and its token entries to retTokens, unless that is nullptr */
+void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, UniValue* retTokens, const isminefilter& filter)
 {
     CAmount nFee;
     std::string strSentAccount;
@@ -2009,8 +2018,7 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
                 }
                 entry.push_back(Pair("account", account));
                 MaybePushAddress(entry, r.destination);
-                if (wtx.IsCoinBase())
-                {
+                if (wtx.IsCoinBase() || wtx.IsCoinStake()) {
                     if (wtx.GetDepthInMainChain() < 1)
                         entry.push_back(Pair("category", "orphan"));
                     else if (wtx.GetBlocksToMaturity() > 0)
@@ -2033,7 +2041,7 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
     }
 
     /** YAC_TOKEN START */
-    if (AreTokensDeployed()) {
+    if (retTokens && AreTokensDeployed()) {
         if (listTokensReceived.size() > 0 && wtx.GetDepthInMainChain() >= nMinDepth) {
             for (const CTokenOutputEntry &data : listTokensReceived){
                 UniValue entry(UniValue::VOBJ);
@@ -2042,23 +2050,15 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
                     entry.push_back(Pair("involvesWatchonly", true));
                 }
 
-                ETokenType tokenType;
-                std::string tokenError = "";
-                if (!IsTokenNameValid(data.tokenName, tokenType, tokenError)) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, std::string("Invalid token name: ") + data.tokenName + std::string("\nError: ") + tokenError);
-                }
-
                 entry.push_back(Pair("token_operation", GetTxnOutputType(data.type)));
                 entry.push_back(Pair("token_name", data.tokenName));
-                entry.push_back(Pair("token_type", ETokenTypeToString(tokenType)));
+                entry.push_back(Pair("token_type", TokenTypeOfName(data.tokenName)));
                 entry.push_back(Pair("amount", TokenValueFromAmount(data.nAmount, data.tokenName)));
                 MaybePushAddress(entry, data.destination);
                 entry.push_back(Pair("vout", data.vout));
                 entry.push_back(Pair("category", "receive"));
-                if (fLong)
-                    WalletTxToJSON(wtx, entry);
                 entry.push_back(Pair("abandoned", wtx.isAbandoned()));
-                retTokens.push_back(entry);
+                retTokens->push_back(entry);
             }
         }
 
@@ -2070,16 +2070,15 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
                     entry.push_back(Pair("involvesWatchonly", true));
                 }
 
-                entry.push_back(Pair("token_type", GetTxnOutputType(data.type)));
+                entry.push_back(Pair("token_operation", GetTxnOutputType(data.type)));
                 entry.push_back(Pair("token_name", data.tokenName));
+                entry.push_back(Pair("token_type", TokenTypeOfName(data.tokenName)));
                 entry.push_back(Pair("amount", TokenValueFromAmount(data.nAmount, data.tokenName)));
                 MaybePushAddress(entry, data.destination);
                 entry.push_back(Pair("vout", data.vout));
                 entry.push_back(Pair("category", "send"));
-                if (fLong)
-                    WalletTxToJSON(wtx, entry);
                 entry.push_back(Pair("abandoned", wtx.isAbandoned()));
-                retTokens.push_back(entry);
+                retTokens->push_back(entry);
             }
         }
     }
@@ -2088,8 +2087,7 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
 
 void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, const isminefilter& filter)
 {
-    UniValue tokenDetails(UniValue::VARR);
-    ListTransactions(pwallet, wtx, strAccount, nMinDepth, fLong, ret, tokenDetails, filter);
+    ListTransactions(pwallet, wtx, strAccount, nMinDepth, fLong, ret, nullptr, filter);
 }
 
 void AcentryToJSON(const CAccountingEntry& acentry, const std::string& strAccount, UniValue& ret)
@@ -2120,6 +2118,7 @@ UniValue listtransactions(const JSONRPCRequest& request)
         throw std::runtime_error(
             "listtransactions ( \"account\" count skip include_watchonly)\n"
             "\nReturns up to 'count' most recent transactions skipping the first 'from' transactions for account 'account'.\n"
+            "Token amounts are not listed; gettransaction shows a transaction's token entries in \"token_details\".\n"
             "\nArguments:\n"
             "1. \"account\"    (string, optional) DEPRECATED. The account name. Should be \"*\".\n"
             "2. count          (numeric, optional, default=10) The number of transactions to return\n"
@@ -2132,10 +2131,14 @@ UniValue listtransactions(const JSONRPCRequest& request)
             "                                                It will be \"\" for the default account.\n"
             "    \"address\":\"address\",    (string) The yacoin address of the transaction. Not present for \n"
             "                                                move transactions (category = move).\n"
-            "    \"category\":\"send|receive|move\", (string) The transaction category. 'move' is a local (off blockchain)\n"
+            "    \"category\":\"send|receive|generate|immature|orphan|move\", (string) The transaction category. 'move' is a local (off blockchain)\n"
             "                                                transaction between accounts, and not associated with an address,\n"
             "                                                transaction id or block. 'send' and 'receive' transactions are \n"
-            "                                                associated with an address, transaction id and block details\n"
+            "                                                associated with an address, transaction id and block details.\n"
+            "                                                'generate', 'immature' and 'orphan' transactions are received from a\n"
+            "                                                coinbase or coinstake transaction: 'immature' until its outputs can be\n"
+            "                                                spent, then 'generate'; 'orphan' when it is not in a block of the main\n"
+            "                                                chain. They have the fields of 'receive' transactions.\n"
             "    \"amount\": x.xxx,          (numeric) The amount in " + CURRENCY_UNIT + ". This is negative for the 'send' category, and for the\n"
             "                                         'move' category for moves outbound. It is positive for the 'receive' category,\n"
             "                                         and for the 'move' category for inbound funds.\n"
@@ -2197,6 +2200,9 @@ UniValue listtransactions(const JSONRPCRequest& request)
     if (nFrom < 0)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Negative from");
 
+    // Both are at most 2147483647, so the sum can't overflow in 64 bits
+    const uint64_t limit = uint64_t(nCount) + nFrom;
+
     UniValue ret(UniValue::VARR);
 
     const CWallet::TxItems & txOrdered = pwallet->wtxOrdered;
@@ -2211,24 +2217,15 @@ UniValue listtransactions(const JSONRPCRequest& request)
         if (pacentry != 0)
             AcentryToJSON(*pacentry, strAccount, ret);
 
-        if ((int)ret.size() >= (nCount+nFrom)) break;
+        if (ret.size() >= limit) break;
     }
     // ret is newest to oldest
 
-    if (nFrom > (int)ret.size())
-        nFrom = ret.size();
-    if ((nFrom + nCount) > (int)ret.size())
-        nCount = ret.size() - nFrom;
-
     std::vector<UniValue> arrTmp = ret.getValues();
-
-    std::vector<UniValue>::iterator first = arrTmp.begin();
-    std::advance(first, nFrom);
-    std::vector<UniValue>::iterator last = arrTmp.begin();
-    std::advance(last, nFrom+nCount);
-
-    if (last != arrTmp.end()) arrTmp.erase(last, arrTmp.end());
-    if (first != arrTmp.begin()) arrTmp.erase(arrTmp.begin(), first);
+    const size_t from = std::min<size_t>(nFrom, arrTmp.size());
+    const size_t num = std::min<size_t>(nCount, arrTmp.size() - from);
+    arrTmp.erase(arrTmp.begin() + from + num, arrTmp.end());
+    arrTmp.erase(arrTmp.begin(), arrTmp.begin() + from);
 
     std::reverse(arrTmp.begin(), arrTmp.end()); // Return oldest to newest
 
@@ -2336,6 +2333,7 @@ UniValue listsinceblock(const JSONRPCRequest& request)
             "\nGet all transactions in blocks since block [blockhash], or all transactions if omitted.\n"
             "If \"blockhash\" is no longer a part of the main chain, transactions from the fork point onward are included.\n"
             "Additionally, if include_removed is set, transactions affecting the wallet which were removed are returned in the \"removed\" array.\n"
+            "Token amounts are not listed; gettransaction shows a transaction's token entries in \"token_details\".\n"
             "\nArguments:\n"
             "1. \"blockhash\"            (string, optional) The block hash to list transactions since\n"
             "2. target_confirmations:    (numeric, optional, default=1) Return the nth block hash from the main chain. e.g. 1 would mean the best block hash. Note: this is not used as a filter, but only affects [lastblock] in the return value\n"
@@ -2347,7 +2345,9 @@ UniValue listsinceblock(const JSONRPCRequest& request)
             "  \"transactions\": [\n"
             "    \"account\":\"accountname\",       (string) DEPRECATED. The account name associated with the transaction. Will be \"\" for the default account.\n"
             "    \"address\":\"address\",    (string) The yacoin address of the transaction. Not present for move transactions (category = move).\n"
-            "    \"category\":\"send|receive\",     (string) The transaction category. 'send' has negative amounts, 'receive' has positive amounts.\n"
+            "    \"category\":\"send|receive|generate|immature|orphan\",     (string) The transaction category. 'send' has negative amounts, 'receive' has positive amounts.\n"
+            "                                          'generate', 'immature' and 'orphan' are received from a coinbase or coinstake transaction: 'immature' until its outputs\n"
+            "                                          can be spent, then 'generate'; 'orphan' when it is not in a block of the main chain. They have the fields of 'receive' transactions.\n"
             "    \"amount\": x.xxx,          (numeric) The amount in " + CURRENCY_UNIT + ". This is negative for the 'send' category, and for the 'move' category for moves \n"
             "                                          outbound. It is positive for the 'receive' category, and for the 'move' category for inbound funds.\n"
             "    \"vout\" : n,               (numeric) the vout value\n"
@@ -2503,12 +2503,18 @@ UniValue gettransaction(const JSONRPCRequest& request)
         entry.push_back(Pair("amount", ValueFromAmount(nNet - nFee)));
         if (wtx.IsFromMe(filter))
             entry.push_back(Pair("fee", ValueFromAmount(nFee)));
-        TxToJSON(wtx, 0, entry);
+        // The txid and the wallet's time come from WalletTxToJSON
+        UniValue decoded(UniValue::VOBJ);
+        TxToJSON(wtx, 0, decoded);
+        for (size_t i = 0; i < decoded.size(); i++) {
+            const std::string& key = decoded.getKeys()[i];
+            if (key != "txid" && key != "time") entry.pushKV(key, decoded.getValues()[i]);
+        }
         WalletTxToJSON(wtx, entry);
 
         UniValue details(UniValue::VARR);
         UniValue tokenDetails(UniValue::VARR);
-        ListTransactions(pwallet, wtx, "*", 0, false, details, tokenDetails, filter);
+        ListTransactions(pwallet, wtx, "*", 0, false, details, &tokenDetails, filter);
         entry.push_back(Pair("details", details));
         entry.push_back(Pair("token_details", tokenDetails));
     }

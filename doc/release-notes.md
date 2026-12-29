@@ -105,6 +105,19 @@ Unreleased
 - `yacoind` ends with an error message and exit status 1 when the data directory given with `-datadir` on the command line cannot be
   checked (for example because its name is too long) or the default data directory cannot be created.
 - Windows: `yacoind <command>` initialises Windows networking before it sends the command, as `yacoin-cli` does.
+- `listtransactions` returns the requested entries also when `count` plus `skip` is above 2147483647; before, such a
+  call could end the node.
+- `gettransaction` has `txid` and `time` once. `time` is the wallet's time, which was the second of the two values; the
+  transaction's own time is in `hex`.
+- `listreceivedbyaccount` with `include_watchonly`: `involvesWatchonly` could be missing for an account with several
+  addresses; it is now set when any address counted in the amount is watch-only.
+- `listtransactions`, `listsinceblock` and `gettransaction` give the received entries of a stake the category `generate`,
+  `immature` or `orphan`, as for a coinbase; before, it was `receive`.
+- `getreceivedbyaccount` no longer counts stake outputs, like `getreceivedbyaddress` and the `listreceivedby*` calls;
+  before, they were in its sum.
+- A sent entry of `gettransaction`'s `token_details` has the operation (`transfer_token`) in the new key
+  `token_operation` and the token's type (for example `YA-token`) in `token_type`, as a received entry does; before,
+  `token_type` held the operation.
 - `issue` refuses a `units` value outside 0 to 6, such as 256, with -8 ("Invalid parameter: units must be between
   0-6."); before, another value was used for some of them, such as 0 for 256.
 - `reissue` refuses a `new_units` value outside -1 to 6, such as 258, with -8 ("Unable to reissue token: unit must be
