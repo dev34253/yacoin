@@ -174,13 +174,19 @@ if ENABLE_QT
 if ENABLE_WALLET
 EXTRA_PROGRAMS = qt/test/test_yacoin-qt
 qt_test_test_yacoin_qt_SOURCES = \
+  qt/test/bantablemodel_tests.cpp \
+  qt/test/bitcoingui_tests.cpp \
   qt/test/editaddressdialog_tests.cpp \
   qt/test/gui_test_setup.h \
   qt/test/gui_test_util.cpp \
   qt/test/gui_test_util.h \
+  qt/test/guiutil_tests.cpp \
+  qt/test/intro_tests.cpp \
+  qt/test/paymentserver_tests.cpp \
   qt/test/receivecoinsdialog_tests.cpp \
   qt/test/sendcoinsdialog_tests.cpp \
   qt/test/sendcoinsentry_tests.cpp \
+  qt/test/splashscreen_tests.cpp \
   qt/test/test_yacoin-qt.cpp \
   test/test_bitcoin.cpp \
   test/test_bitcoin.h \
