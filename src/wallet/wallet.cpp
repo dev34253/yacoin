@@ -33,6 +33,7 @@
 #include "utilmoneystr.h"
 #include "utilstrencodings.h"
 
+#include <algorithm>
 #include <assert.h>
 #include <optional>
 
@@ -3335,6 +3336,18 @@ bool CWallet::CreateTransactionAll(
         fTransferToken, fReissueToken, reissueToken, tokenType, sign);
 }
 
+/**
+ * Removes the coins whose transaction is later than tx_time. A new transaction with that time
+ * may not spend them. Returns whether one of the removed coins is spendable.
+ */
+static bool RemoveLaterCoins(std::vector<COutput>& coins, int64_t tx_time)
+{
+    const auto later = std::stable_partition(coins.begin(), coins.end(), [tx_time](const COutput& coin) { return coin.tx->tx->nTime <= tx_time; });
+    const bool spendable = std::any_of(later, coins.end(), [](const COutput& coin) { return coin.fSpendable; });
+    coins.erase(later, coins.end());
+    return spendable;
+}
+
 bool CWallet::CreateTransactionAll(
     const std::vector<CRecipient>& vecSend, CWalletTx& wtxNew,
     CReserveKey& reservekey, CAmount& nFeeRet, int& nChangePosInOut,
@@ -3415,6 +3428,14 @@ bool CWallet::CreateTransactionAll(
                 AvailableCoinsWithTokens(vAvailableCoins, mapTokenCoins, true, &coinControl, fromScriptPubKey, useExpiredTimelockUTXO);
             else
                 AvailableCoins(vAvailableCoins, true, &coinControl, fromScriptPubKey, useExpiredTimelockUTXO);
+
+            // Leave out the coins whose transaction has a later time than the new one
+            const bool fLaterCoins = RemoveLaterCoins(vAvailableCoins, txNew.nTime);
+            std::set<std::string> setLaterTokens; // the tokens of which a spendable coin was left out
+            for (auto& tokenCoins : mapTokenCoins) {
+                if (RemoveLaterCoins(tokenCoins.second, txNew.nTime))
+                    setLaterTokens.insert(tokenCoins.first);
+            }
             /** YAC_TOKEN END */
 
             // Create change script that will be used if we need change
@@ -3489,7 +3510,9 @@ bool CWallet::CreateTransactionAll(
                     setCoins.clear();
                     if (!SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, &coinControl))
                     {
-                        strFailReason = _("Insufficient funds");
+                        strFailReason = fLaterCoins ?
+                                            _("Insufficient funds: some coins have a later time than this transaction and cannot be spent yet") :
+                                            _("Insufficient funds");
                         return false;
                     }
                     /** YAC_TOKEN START */
@@ -3498,6 +3521,11 @@ bool CWallet::CreateTransactionAll(
                         mapTokensIn.clear();
                         if (!SelectTokens(mapTokenCoins, mapTokenValue, setTokens, mapTokensIn)) {
                             strFailReason = _("Insufficient token funds");
+                            // The token that is short is the one with a selected amount of 0
+                            for (const auto& tokenIn : mapTokensIn) {
+                                if (tokenIn.second == 0 && setLaterTokens.count(tokenIn.first))
+                                    strFailReason = _("Insufficient token funds: some coins of this token have a later time than this transaction and cannot be spent yet");
+                            }
                             return false;
                         }
                     }

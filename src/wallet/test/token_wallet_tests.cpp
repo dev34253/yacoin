@@ -50,6 +50,9 @@ struct CreateResult {
 
 static const std::string FEE_ERROR = "Error: This transaction requires a transaction fee of at least " + FormatMoney(MIN_TX_FEE);
 
+static const std::string LATER_COINS = "Insufficient funds: some coins have a later time than this transaction and cannot be spent yet";
+static const std::string LATER_TOKEN_COINS = "Insufficient token funds: some coins of this token have a later time than this transaction and cannot be spent yet";
+
 static CNewToken TokenA() { return CNewToken("TOKENA", 1000 * COIN, 2, 1, 0, ""); }
 static CNewToken TokenB() { return CNewToken("TOKENB", 10 * COIN, 0, 1, 0, ""); }
 static CNewToken Unique(const std::string& name) { return CNewToken(name, UNIQUE_TOKEN_AMOUNT, 0, 0, 0, ""); }
@@ -316,6 +319,20 @@ struct TokenWalletSetup : public TestChain100Setup, public TokenGlobalsGuard {
         BOOST_REQUIRE(CreateReissueTokenTransaction(wallet.get(), cc, reissue, address, error, wtx, reservekey, nFee));
         BOOST_CHECK(error == RpcError(0, ""));
         return Commit(wallet.get(), wtx, reservekey, nFee);
+    }
+
+    /** A transfer is created and spends exactly the given token output (and YAC) */
+    bool TransferSpends(const TransferList& transfers, const COutPoint& tokenCoin)
+    {
+        CReserveKey reservekey(wallet.get());
+        CWalletTx wtx;
+        RpcError error(0, "");
+        CAmount nFee = 0;
+        if (!CreateTransferTokenTransaction(wallet.get(), ChangeTo(changeDest), transfers, error, wtx, reservekey, nFee))
+            return false;
+        return Spends(*wtx.tx, tokenCoin) && std::count_if(wtx.tx->vin.begin(), wtx.tx->vin.end(), [this](const CTxIn& in) {
+            return wallet->GetWalletTx(in.prevout.hash)->tx->vout[in.prevout.n].nValue == 0;
+        }) == 1;
     }
 
     CTransactionRef Transfer(const TransferList& transfers)
@@ -612,6 +629,70 @@ BOOST_AUTO_TEST_CASE(transfer_tokens)
     CTransactionRef t3 = Transfer({{CTokenTransfer("TOKENA", 600 * COIN), addrX}});
     TOKEN_CHECK_LIST(TransfersOf(*t3), {TransferOut("TOKENA", 600 * COIN, addrX)});
     BOOST_CHECK_EQUAL(Balance("TOKENA"), 0);
+}
+
+BOOST_AUTO_TEST_CASE(token_coins_later_than_the_transaction)
+{
+    // Every transaction that is mined here spends a coin of exactly its amount and fee, so none
+    // has YAC change, and the coin of 1 YAC stays
+    Fund({{fundDest, L + MIN_TX_FEE}, {fundDest, L + MIN_TX_FEE}, {fundDest, L + MIN_TX_FEE}, {fundDest, MIN_TX_FEE}, {fundDest, COIN}});
+    const CTransactionRef early = Issue({TokenA()}, tokenAddress);
+    Step();
+    const CTransactionRef late = Reissue(CReissueToken("TOKENA", 100 * COIN, -1, 1, ""), tokenAddress);
+    BOOST_REQUIRE_GT(late->nTime, early->nTime);
+    const COutPoint earlyCoin(early->GetHash(), early->vout.size() - 1);
+    const COutPoint lateCoin(late->GetHash(), late->vout.size() - 1);
+    const CCoinControl cc = ChangeTo(changeDest);
+    const TransferList exact = {{CTokenTransfer("TOKENA", 100 * COIN), addrX}};
+    const TransferList both = {{CTokenTransfer("TOKENA", 1050 * COIN), addrX}};
+    const TransferList tooMuch = {{CTokenTransfer("TOKENA", 1200 * COIN), addrX}};
+
+    // One second before the time of the later coin only the other one is spent
+    SetMockTime(late->nTime - 1);
+    BOOST_CHECK(TransferSpends(exact, earlyCoin));
+    CHECK_FAIL(TryTransfer(wallet.get(), both, cc), RPC_TRANSACTION_ERROR, LATER_TOKEN_COINS);
+    BOOST_CHECK_EQUAL(Balance("TOKENA"), 1100 * COIN);
+
+    // At its time it can be spent
+    SetMockTime(late->nTime);
+    BOOST_CHECK(TransferSpends(exact, lateCoin));
+    BOOST_CHECK(TryTransfer(wallet.get(), both, cc).ok);
+    CHECK_FAIL(TryTransfer(wallet.get(), tooMuch, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+
+    // The reason speaks of later coins only when the token that is short has one
+    Step();
+    const CTransactionRef other = Issue({TokenB()}, tokenAddress);
+    BOOST_REQUIRE_GT(other->nTime, late->nTime);
+    const std::pair<CTokenTransfer, std::string> transferB(CTokenTransfer("TOKENB", COIN), addrX);
+    SetMockTime(other->nTime - 1);
+    CHECK_FAIL(TryTransfer(wallet.get(), tooMuch, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+    CHECK_FAIL(TryTransfer(wallet.get(), {tooMuch[0], transferB}, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+    CHECK_FAIL(TryTransfer(wallet.get(), {transferB}, cc), RPC_TRANSACTION_ERROR, LATER_TOKEN_COINS);
+    CHECK_FAIL(TryTransfer(wallet.get(), {exact[0], transferB}, cc), RPC_TRANSACTION_ERROR, LATER_TOKEN_COINS);
+    SetMockTime(other->nTime);
+    BOOST_CHECK(TryTransfer(wallet.get(), {exact[0], transferB}, cc).ok);
+
+    // A later coin of a token that has enough without it does not change the reason either
+    Step();
+    const CTransactionRef again = Transfer({{CTokenTransfer("TOKENA", 100 * COIN), tokenAddress}});
+    SetMockTime(again->nTime - 1);
+    BOOST_CHECK(TryTransfer(wallet.get(), exact, cc).ok);
+    CHECK_FAIL(TryTransfer(wallet.get(), {exact[0], {CTokenTransfer("TOKENB", 11 * COIN), addrX}}, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+}
+
+BOOST_AUTO_TEST_CASE(fee_coin_later_than_the_token_transfer)
+{
+    // The issue has no YAC change, so the coin that pays the fee of the transfer is the later one
+    Fund({{fundDest, L + MIN_TX_FEE}});
+    const CTransactionRef issue = Issue({TokenA()}, tokenAddress);
+    Step();
+    const CTransaction late = Fund({{fundDest, COIN}});
+    BOOST_REQUIRE_GT(late.nTime, issue->nTime);
+    const TransferList transfer = {{CTokenTransfer("TOKENA", COIN), addrX}};
+    SetMockTime(late.nTime - 1);
+    CHECK_FAIL(TryTransfer(wallet.get(), transfer, ChangeTo(changeDest)), RPC_TRANSACTION_ERROR, LATER_COINS);
+    SetMockTime(late.nTime);
+    BOOST_CHECK(TryTransfer(wallet.get(), transfer, ChangeTo(changeDest)).ok);
 }
 
 BOOST_AUTO_TEST_CASE(second_wallet_funds_and_ownership)

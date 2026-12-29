@@ -80,6 +80,8 @@ Unreleased
     refused, its permissions, so other users may be able to read the keys in it. Where that file belongs to another
     user and its folder has the sticky bit, as `/tmp` has, the backup fails instead.
   - A backup onto an existing target that is neither a regular file nor a directory fails.
+- A send leaves out coins whose transaction has a later time than the new transaction, which may not spend them. If the
+  send would be possible with such a coin, the error says so. The balances and `listunspent` still show these coins.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs

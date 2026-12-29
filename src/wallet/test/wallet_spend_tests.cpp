@@ -2,8 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// Signing of transactions by the wallet, transaction creation and its failures, and a send
-// the mempool refuses, on a regtest chain with a mock wallet database.
+// Signing of transactions by the wallet, transaction creation and its failures, the coins a new
+// transaction may spend, and a send the mempool refuses, on a regtest chain with a mock wallet
+// database.
 
 #include "policy/policy.h"
 #include "script/interpreter.h"
@@ -12,6 +13,8 @@
 #include "wallet/coincontrol.h"
 
 #include "wallet/test/wallet_chain_setup.h"
+
+#include <set>
 
 #include <boost/test/unit_test.hpp>
 
@@ -30,6 +33,37 @@ bool SignaturesValid(const CWallet& wallet, const CTransaction& tx)
     }
     return true;
 }
+
+/** Outcome of a CreateTransaction call; nothing is sent */
+struct CreateResult {
+    bool ok;
+    CTransactionRef tx;
+    CAmount nFee;
+    int nChangePos;
+    std::string strFailReason;
+};
+
+CreateResult Create(CWallet& wallet, const std::vector<CRecipient>& vecSend, const CCoinControl& cc = CCoinControl())
+{
+    CreateResult r{false, nullptr, 0, -1, ""};
+    CReserveKey reservekey(&wallet);
+    CWalletTx wtx;
+    r.ok = wallet.CreateTransaction(vecSend, wtx, reservekey, r.nFee, r.nChangePos, r.strFailReason, cc);
+    r.tx = wtx.tx;
+    return r;
+}
+
+/** The transaction was created and spends exactly the given outputs */
+bool CreatedFrom(const CreateResult& r, const std::set<COutPoint>& prevouts)
+{
+    std::set<COutPoint> spent;
+    if (r.ok)
+        for (const CTxIn& in : r.tx->vin)
+            spent.insert(in.prevout);
+    return r.ok && spent == prevouts;
+}
+
+const std::string LATER_COINS = "Insufficient funds: some coins have a later time than this transaction and cannot be spent yet";
 
 } // namespace
 
@@ -191,6 +225,62 @@ BOOST_AUTO_TEST_CASE(create_transaction_failures)
     BOOST_CHECK(!locked.CreateTransaction({CRecipient{other, COIN, false}}, wtx, lockedReserve, nFee, nChangePos,
                                           strFailReason, CCoinControl()));
     BOOST_CHECK_EQUAL(strFailReason, "Keypool ran out, please call keypoolrefill first");
+}
+
+BOOST_AUTO_TEST_CASE(coins_later_than_the_transaction)
+{
+    // Two coins; the later one is worth exactly the amount plus the fee
+    const CTransaction early = Fund(5 * COIN);
+    const CTransaction late = Fund(2 * COIN);
+    BOOST_REQUIRE_GT(late.nTime, early.nTime);
+    const COutPoint earlyCoin(early.GetHash(), 0);
+    const COutPoint lateCoin(late.GetHash(), 0);
+    const CScript other = GetScriptForDestination(NewWalletTestKey().GetPubKey().GetID());
+    const std::vector<CRecipient> exact = {CRecipient{other, 2 * COIN - MIN_TX_FEE, false}};
+    const std::vector<CRecipient> both = {CRecipient{other, 6 * COIN, false}};
+    const std::vector<CRecipient> tooMuch = {CRecipient{other, 8 * COIN, false}};
+    CCoinControl selectLate;
+    selectLate.Select(lateCoin);
+    CCoinControl selectBoth = selectLate;
+    selectBoth.Select(earlyCoin);
+
+    // One second before the time of the later coin only the other one is spent, also when both
+    // are selected
+    SetMockTime(late.nTime - 1);
+    BOOST_CHECK(CreatedFrom(Create(*wallet, exact), {earlyCoin}));
+    BOOST_CHECK(CreatedFrom(Create(*wallet, exact, selectBoth), {earlyCoin}));
+
+    // Without the later coin the rest is not enough
+    CreateResult r = Create(*wallet, both);
+    BOOST_CHECK(!r.ok);
+    BOOST_CHECK_EQUAL(r.strFailReason, LATER_COINS);
+    r = Create(*wallet, exact, selectLate);
+    BOOST_CHECK(!r.ok);
+    BOOST_CHECK_EQUAL(r.strFailReason, LATER_COINS);
+
+    // The later coin is still listed
+    std::vector<COutput> coins;
+    wallet->AvailableCoins(coins);
+    BOOST_CHECK_EQUAL(coins.size(), 2U);
+
+    // At the time of the later coin it can be spent
+    SetMockTime(late.nTime);
+    BOOST_CHECK(CreatedFrom(Create(*wallet, exact), {lateCoin}));
+    BOOST_CHECK(CreatedFrom(Create(*wallet, both), {earlyCoin, lateCoin}));
+    r = Create(*wallet, tooMuch);
+    BOOST_CHECK(!r.ok);
+    BOOST_CHECK_EQUAL(r.strFailReason, "Insufficient funds");
+
+    // A later coin that the wallet only watches does not change the reason
+    const CScript watched = GetScriptForDestination(NewWalletTestKey().GetPubKey().GetID());
+    BOOST_REQUIRE(wallet->AddWatchOnly(watched, 1));
+    const CTransaction lateWatched = Fund({CTxOut(20 * COIN, watched)});
+    SetMockTime(lateWatched.nTime - 1);
+    wallet->AvailableCoins(coins);
+    BOOST_REQUIRE_EQUAL(coins.size(), 3U);
+    r = Create(*wallet, tooMuch);
+    BOOST_CHECK(!r.ok);
+    BOOST_CHECK_EQUAL(r.strFailReason, "Insufficient funds");
 }
 
 BOOST_AUTO_TEST_CASE(send_money_rejected_by_mempool)

@@ -19,6 +19,11 @@ block time), so the blocks are mined with mine_with_mocktime.
   counts the spent coinbase.
 - At the fork height every coinbase of depth 6 or more becomes mature at
   once.
+
+Apart from the fork:
+
+- A send one second before the time of a coin it needs is refused with the
+  reason and leaves the wallet unchanged; at the coin's time it works.
 """
 from test_framework.messages import COINBASE_MATURITY, COINBASE_MATURITY_BEFORE_HARDFORK
 from test_framework.test_framework import BitcoinTestFramework
@@ -124,6 +129,40 @@ class WalletCoinbaseMaturityTest(BitcoinTestFramework):
         info = node.getwalletinfo()
         assert_equal(info['balance'], r1 - 1 + self.values_sum(2, last_mature))
         assert_equal(info['immature_balance'], self.values_sum(last_mature + 1, FORK_HEIGHT))
+
+        self.test_coin_later_than_send()
+
+    def wallet_state(self):
+        node = self.nodes[0]
+        info = node.getwalletinfo()
+        return (info['txcount'], info['balance'], info['unconfirmed_balance'], info['immature_balance'],
+                sorted((coin['txid'], coin['vout']) for coin in node.listunspent(0)))
+
+    def test_coin_later_than_send(self):
+        # A transaction may not be earlier than the coins it spends. With the node's clock one
+        # second before the coin's time the send is refused and the wallet is unchanged; at the
+        # coin's time it works.
+        self.log.info("A send needs a coin with a later time")
+        node = self.nodes[0]
+        self.set_mocktime(self.mocktime + 60)
+        coin_time = self.mocktime
+        txid = node.sendtoaddress(address=node.getnewaddress(), amount=node.getbalance(), subtractfeefromamount=True)
+        assert_equal(node.getrawtransaction(txid, 1)['time'], coin_time)
+        node.generate(1)
+        assert_equal(node.getrawmempool(), [])
+        amount = node.getbalance() - 1
+        before = self.wallet_state()
+
+        # Not set_mocktime, which only moves the clock forward
+        node.setmocktime(coin_time - 1)
+        assert_raises_rpc_error(-4, "Insufficient funds: some coins have a later time than this transaction and cannot be spent yet",
+                                node.sendtoaddress, node.getnewaddress(), amount)
+        assert_equal(self.wallet_state(), before)
+        assert_equal(node.getrawmempool(), [])
+
+        node.setmocktime(coin_time)
+        txid = node.sendtoaddress(node.getnewaddress(), amount)
+        assert_equal(node.getrawmempool(), [txid])
 
 
 if __name__ == '__main__':
