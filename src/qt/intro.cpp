@@ -20,6 +20,8 @@
 #include <QMessageBox>
 
 #include <cmath>
+#include <filesystem>
+#include <system_error>
 
 static const uint64_t GB_BYTES = 1000000000LL;
 /* Minimum free space (in GB) needed for data directory */
@@ -76,21 +78,20 @@ void FreespaceChecker::check()
     int replyStatus = ST_OK;
     QString replyMessage = tr("A new data directory will be created.");
 
-    /* Find first parent that exists, so that fs::space does not fail */
-    fs::path parentDir = dataDir;
-    fs::path parentDirOld = fs::path();
-    while(parentDir.has_parent_path() && !fs::exists(parentDir))
-    {
-        parentDir = parentDir.parent_path();
-
-        /* Check if we make any progress, break if not to prevent an infinite loop here */
-        if (parentDirOld == parentDir)
-            break;
-
-        parentDirOld = parentDir;
-    }
-
     try {
+        /* Find first parent that exists, so that fs::space does not fail */
+        fs::path parentDir = dataDir;
+        fs::path parentDirOld = fs::path();
+        while (parentDir.has_parent_path() && !fs::exists(parentDir)) {
+            parentDir = parentDir.parent_path();
+
+            /* Check if we make any progress, break if not to prevent an infinite loop here */
+            if (parentDirOld == parentDir)
+                break;
+
+            parentDirOld = parentDir;
+        }
+
         freeBytesAvailable = fs::space(parentDir).available;
         if(fs::exists(dataDir))
         {
@@ -187,6 +188,13 @@ QString Intro::getDefaultDataDirectory()
     return GUIUtil::boostPathToQString(GetDefaultDataDir());
 }
 
+/** Whether the path exists; false also when it cannot be checked. */
+static bool DirectoryFound(const fs::path& path)
+{
+    std::error_code error;
+    return std::filesystem::exists(path, error);
+}
+
 bool Intro::pickDataDirectory()
 {
     QSettings settings;
@@ -199,8 +207,7 @@ bool Intro::pickDataDirectory()
     /* 2) Allow QSettings to override default dir */
     dataDir = settings.value("strDataDir", dataDir).toString();
 
-    if(!fs::exists(GUIUtil::qstringToBoostPath(dataDir)) || gArgs.GetBoolArg("-choosedatadir", DEFAULT_CHOOSE_DATADIR) || settings.value("fReset", false).toBool() || gArgs.GetBoolArg("-resetguisettings", false))
-    {
+    if (!DirectoryFound(GUIUtil::qstringToBoostPath(dataDir)) || gArgs.GetBoolArg("-choosedatadir", DEFAULT_CHOOSE_DATADIR) || settings.value("fReset", false).toBool() || gArgs.GetBoolArg("-resetguisettings", false)) {
         /* If current default data directory does not exist, let the user choose one */
         Intro intro;
         intro.setDataDirectory(dataDir);
