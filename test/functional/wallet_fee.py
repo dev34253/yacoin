@@ -18,11 +18,11 @@ wallet_util.expected_fee). Covered:
 - subtracting the fee from the amount: sendtoaddress, sendmany split between
   three recipients (the first pays the remainder), sweeping a wallet;
 - sending the whole balance without subtracting the fee;
-- known failure W-B6: subtracting a fee larger than the amount.
+- a fee that is not smaller than the amount it is subtracted from is refused
+  and leaves the wallet unchanged, also with -walletbroadcast=0.
 """
 from decimal import Decimal
 
-from test_framework.authproxy import JSONRPCException
 from test_framework.messages import COIN
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
@@ -34,6 +34,8 @@ from test_framework.util import (
 from test_framework.wallet_util import assert_yac_fee
 
 HIGH_FEE_WARNING = "Warning: -paytxfee is set very high! This is the transaction fee you will pay if you send a transaction."
+
+TOO_SMALL = "The transaction amount is too small to pay the fee"
 
 
 class WalletFeeTest(BitcoinTestFramework):
@@ -187,31 +189,25 @@ class WalletFeeTest(BitcoinTestFramework):
         assert_raises_rpc_error(-4, "Error: This transaction requires a transaction fee of at least 0.01",
                                 node0.sendtoaddress, node1.getnewaddress(), node0.getbalance())
 
-        self.test_fee_larger_than_amount()
+        self.test_fee_not_smaller_than_amount("")
+        self.restart_node(0, ['-walletbroadcast=0'])
+        self.test_fee_not_smaller_than_amount(" (-walletbroadcast=0)")
 
-    def test_fee_larger_than_amount(self):
-        """W-B6. Runs last: today it leaves node 0's wallet unusable for listings."""
-        self.log.info("Subtract a fee that is larger than the amount")
+    def wallet_state(self, node):
+        return (node.getwalletinfo()['txcount'], node.getbalance(), node.getbalance('*'), node.listtransactions('*', 1000),
+                node.listaccounts(), node.listsinceblock(), node.listunspent(0))
+
+    def test_fee_not_smaller_than_amount(self, log_text):
+        self.log.info("Subtract a fee that is not smaller than the amount" + log_text)
         node0, node1 = self.nodes
-        txcount = node0.getwalletinfo()['txcount']
-        balance = node0.getbalance()
-        balance_all = node0.getbalance('*')
-        try:
-            node0.sendtoaddress(address=node1.getnewaddress(), amount=Decimal('0.005'), subtractfeefromamount=True)
-            raise AssertionError("A send whose fee is larger than its amount was accepted")
-        except JSONRPCException:
-            pass
-
-        def check_wallet_unchanged():
-            node0.listtransactions('*', 1000)
-            node0.listaccounts()
-            node0.listsinceblock()
-            assert_equal(node0.getwalletinfo()['txcount'], txcount)
-            assert_equal(node0.getbalance(), balance)
-            assert_equal(node0.getbalance('*'), balance_all)
-        # Today the transaction gets a negative output, the mempool rejects it
-        # and it stays in the wallet as abandoned; listing it fails.
-        self.known_failure("W-B6 (ZZ9emfPE)", check_wallet_unchanged, expected="value out of range")
+        before = self.wallet_state(node0)
+        a, b = node1.getnewaddress(), node1.getnewaddress()
+        for amount in (Decimal('0.005'), Decimal('0.01')):
+            assert_raises_rpc_error(-4, TOO_SMALL, node0.sendtoaddress, address=a, amount=amount, subtractfeefromamount=True)
+        # Each of the two pays 0.005, more than b gets
+        assert_raises_rpc_error(-6, TOO_SMALL, node0.sendmany, fromaccount='coinbase',
+                                amounts={a: 1, b: Decimal('0.001')}, subtractfeefrom=[a, b])
+        assert_equal(self.wallet_state(node0), before)
 
 
 if __name__ == '__main__':
