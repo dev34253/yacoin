@@ -17,6 +17,7 @@ the macOS SDK file before unpacking it, and the entrypoints create the ccache co
 | `macos-arm64-watch-runner.sh` | Cancels a run of that workflow when no arm64 macOS runner takes its test job |
 | `macos-arm64-tests.sh` | Runs `yacoind -version`, `yacoin-cli -version` and all unit test suites of `test_bitcoin` (`contrib/devtools/run-unit-suites.sh`) of the arm64 macOS programs on an arm64 Mac |
 | `dist-check.sh` | Checks configure's lcov and Berkeley DB option forms, then makes the source tarball with `make dist`, checks its contents and builds and tests it, on the tree a test mode of a Linux image left (the `warnings` job runs it) |
+| `gui-tests.sh` | Builds and runs the GUI tests (`src/qt/test/test_yacoin-qt`) in the build directory the `unit-tests-gcc15` mode left (the job of the same name runs it) |
 | `run.sh` | Builds an image from these files and runs a mode on a source tree (`./dev.sh container` calls it) |
 | `check.sh` | The image checks: lint of the CI and developer scripts, the workflows and the sources (see [Lint](#lint)), the format of the C and C++ lines a change adds or modifies (see [Format](#format)), image tags, digest pins, depends' prefix stamp, depends' OpenSSL for x86_64 Linux without `<termio.h>` and `dev.sh`'s shared cache (all three without Docker), `docker build`, smoke tests, ccache config, and an opt-in two-build cache test |
 | `parity.sh` | Compares an image built from here with the image CI uses for the same image definition (`image-tag.sh`'s tag, published from `master`) and runs its modes on a clean clone; it refuses `ubuntu.22.04.cross-arm64`, which CI does not publish |
@@ -491,8 +492,9 @@ that only passes with the mainnet parameters fails in CI, and
 ThreadSanitizer, `unit-tests-gcc15` and `unit-tests-clang19` on builds with gcc 15 (with `yacoin-qt`) and clang 19 (see the modes
 above; each job log shows the first `--version` line of the compilers). `unit-tests-asan` runs as two legs of a matrix, one per sanitizer (`SANITIZE=address`:
 AddressSanitizer with LeakSanitizer; `SANITIZE=undefined`: UBSan); each builds `test_bitcoin` with its sanitizer only and runs every
-suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step. Each job uploads its unit test logs when it fails (`unit-test-logs`, with the logs of the `no-wallet` step's functional test scripts,
-`unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, `unit-test-logs-gcc15`,
+suite. Both legs read the same left-out lists. `unit-tests` then runs the `no-wallet` mode in a second step.
+`unit-tests-gcc15` then runs the GUI tests in a second step (`ci/containers/gui-tests.sh`). Each job uploads its unit test logs when it fails (`unit-test-logs`, with the logs of the `no-wallet` step's functional test scripts,
+`unit-test-logs-low-difficulty`, `unit-test-logs-asan-<sanitizer>`, `unit-test-logs-tsan`, `unit-test-logs-gcc15` (with the logs of the GUI tests),
 `unit-test-logs-clang19`, `unit-test-logs-ubuntu-22.04-arm64-<run attempt>`, kept 14 days).
 
 `build-ubuntu-2204-arm64` runs on a GitHub-hosted arm64 Linux runner (`ubuntu-24.04-arm`), in the Ubuntu 22.04 arm64 image, which it
@@ -595,7 +597,8 @@ the sanitizer jobs (`unit-tests-asan`, `unit-tests-tsan`, `fuzz-corpus`, `functi
 saves it only on a push to `master` when the key is missing, restores the `functional-tests` depends entry and saves none;
 `warnings` (Ubuntu 22.04 image) keeps a depends and a ccache entry of its own as the other saving jobs do, and uploads only `dist-check.sh`'s logs, when it fails.
 `test-image-tag.sh` checks these keys, paths and conditions, that only the build and compiler jobs' restores set `lookup-only`,
-that each compiler job runs its mode in one `docker run` with ccache on and uploads only when it fails, and that
+that each compiler job's first `docker run` is of its mode with ccache on, that `unit-tests-gcc15`
+has one more, the step of the GUI tests, and `unit-tests-clang19` none, that both upload only when they fail, and that
 `prune-caches` runs only on a push to `master`, runs no docker, needs every job that saves a cache and is the one job with
 `actions: write`, and that every saved key, resolved (the image's tag id, 64 hex digits for the depends hash, 40 for the commit),
 matches the pattern `prune-caches` groups the entries by; planted copies of the workflow, each with one change, must fail their named check. `coverage-functional-1` and `-2`
