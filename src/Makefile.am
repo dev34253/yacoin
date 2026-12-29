@@ -461,11 +461,16 @@ else
 	@echo "check-symbols checks Linux programs only"
 endif
 
+# The static libraries in EXTRA_LIBRARIES of src/Makefile.am that the programs
+# link (the name of a program's LDADD variable has _ for - and /).
+SECURITY_CHECK_LIBS = $(sort $(foreach program,$(patsubst %$(EXEEXT),%,$(bin_PROGRAMS)),$(or \
+  $(filter $(EXTRA_LIBRARIES),$($(subst /,_,$(subst -,_,$(program)))_LDADD)),\
+  $(error check-security: $(program) links no library of EXTRA_LIBRARIES))))
 check-security: $(bin_PROGRAMS)
 if HARDEN
-	$(AM_V_at) set -- $(bin_PROGRAMS); if test $$# -gt 0; then \
+	$(AM_V_at) set -- $(bin_PROGRAMS) $(SECURITY_CHECK_LIBS); if test $$# -gt 0; then \
 	  echo "Checking binary security..."; \
-	  READELF="$(READELF)" OBJDUMP="$(OBJDUMP)" OTOOL="$(OTOOL)" $(PYTHON) $(top_srcdir)/contrib/devtools/security-check.py "$$@"; \
+	  READELF="$(READELF)" OBJDUMP="$(OBJDUMP)" OTOOL="$(OTOOL)" NM="$(NM)" $(PYTHON) $(top_srcdir)/contrib/devtools/security-check.py "$$@"; \
 	fi
 else
 	@echo "check-security checks hardened builds only"

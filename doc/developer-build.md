@@ -79,7 +79,7 @@ the first time) and runs one mode of it with this checkout mounted:
 ./dev.sh container functional-tests-asan     # the functional tests of functional-tests except those listed in test/sanitizer_suppressions/asan-excluded-scripts, under ASan/LSan/UBSan (see AddressSanitizer below)
 SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit-tests-asan: UBSan only (address: ASan and LSan only)
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
-./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
+./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites (the GUI tests need a second command, see GUI tests below)
 ./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
 ./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd (see Code intelligence below)
 ./dev.sh container static-analysis           # debian.13 image: clang-tidy and cppcheck, count lines per check; full reports in build/docker-debian.13/static-analysis/reports/
@@ -117,8 +117,9 @@ cross-arm64 images refuse `build` and `build-low-difficulty`.
   `build/docker-<image>/functional-tests/test/tmp/`. `warnings` writes the build's output to `build/docker-ubuntu.22.04/warnings/build.log`
   and prints the counts of `contrib/devtools/warning-count.py` (see `ci/containers/README.md`).
 - The `build` mode does what the CI release jobs do: depends with Qt into `depends/<host>/` in the checkout (not into the
-  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol and security checks of the
-  programs (`make -C src check-symbols` and `make -C src check-security`, see `doc/cross-compilation-with-depends-system.md`), and
+  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol check of the programs and the
+  security check of the programs and of the static libraries in `EXTRA_LIBRARIES` of `src/Makefile.am` that they link
+  (`make -C src check-symbols` and `make -C src check-security`, see `doc/cross-compilation-with-depends-system.md`), and
   `make install` into `release-root/`. `build-low-difficulty` does the same with
   `--enable-low-difficulty-for-development` and then runs all unit test suites of that build's `src/test/test_bitcoin` and the
   functional test scripts listed in `test/functional/regtest-excluded-scripts`, as the CI job `build-low-difficulty` does;
@@ -359,6 +360,20 @@ options (see `src/test/README.md`). In `test_bitcoin`, a node shutdown request
 (`StartShutdown`, for example after a failed release-mode assertion) prints a
 message to stderr and ends the process with a failure status.
 
+### GUI tests
+
+`src/qt/test/test_yacoin-qt` holds the tests that open a dialog. `make` builds it only when it is named, and `make install` does not
+install it. It needs a build with the GUI, the wallet and the tests, and no display. These commands build and run it as CI's
+`unit-tests-gcc15` job does:
+
+```sh
+./dev.sh container unit-tests-gcc15
+docker run --rm --init -v "$PWD":/src --entrypoint /src/ci/containers/gui-tests.sh "$(ci/containers/run.sh --print-tag ubuntu.26.04)"
+```
+
+The second command can be repeated after a change, and takes suites to run as arguments (e.g. `editaddressdialog_tests`). The logs are in
+`build/docker-ubuntu.26.04/unit-tests-gcc15/gui-test-logs/`. The files it writes belong to root until the next `./dev.sh container` run.
+
 ### AddressSanitizer, LeakSanitizer and UBSan
 
 `./dev.sh asan [suite...]` builds `test_bitcoin` in `build/asan` with
@@ -513,6 +528,11 @@ error. The sharded CI jobs (`functional-tests-asan`, `coverage-functional-1`
 and `-2`) use it through `FTEST_SHARD`. A selection that ends without a
 script (for example `--include-file L --exclude-file L`, only names that are
 no script of the runner, or a `--filter` that matches none) fails the run.
+A Python file in `test/functional/` that is in none of the runner's lists
+(`BASE_SCRIPTS`, `EXTENDED_SCRIPTS`, and `NON_SCRIPTS` for files that are no
+test scripts) stops a run with an error before its first script. `--ci`
+interrupts a script that runs longer than 40 minutes; without it a script has
+no time limit.
 
 A script fails when it exits with a code other than 0 and 77 (77: skipped),
 when it exits with 0 but writes to stderr, or when it has a sanitizer report
