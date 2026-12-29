@@ -92,6 +92,8 @@ Unreleased
   transaction's own time is in `hex`.
 - `listreceivedbyaccount` with `include_watchonly`: `involvesWatchonly` could be missing for an account with several
   addresses; it is now set when any address counted in the amount is watch-only.
+- `listtransactions`, `listsinceblock` and `gettransaction` give the received entries of a stake the category `generate`,
+  `immature` or `orphan`, as for a coinbase; before, it was `receive`.
 
 ### Build changes
 
