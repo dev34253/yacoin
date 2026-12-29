@@ -362,7 +362,8 @@ message to stderr and ends the process with a failure status.
 
 ### GUI tests
 
-`src/qt/test/test_yacoin-qt` holds the tests that open a dialog. `make` builds it only when it is named, and `make install` does not
+`src/qt/test/test_yacoin-qt` holds the tests that open a dialog and those of the settings file.
+`make` builds it only when it is named, and `make install` does not
 install it. It needs a build with the GUI, the wallet and the tests, and no display. These commands build and run it as CI's
 `unit-tests-gcc15` job does:
 
