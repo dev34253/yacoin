@@ -368,13 +368,24 @@ class ConfArgsTest(BitcoinTestFramework):
         assert not os.path.exists(regtest_pid)
 
     def test_unusable_datadirs(self):
-        self.log.info("A -datadir name that is too long, and a default data directory that cannot be created")
+        self.log.info("A -datadir name that is too long, a default data directory that cannot be created, a file in the "
+                      "place of the regtest directory, and a datadir= name in the configuration file that is too long")
         file = os.path.join(self.options.tmpdir, 'file')
         with open(file, 'w', encoding='utf8'):
             pass
+        file_named_regtest = self.new_datadir('file-named-regtest')
+        for name, content in (('regtest', ''), ('yacoin.conf', 'listen=0\n')):
+            with open(os.path.join(file_named_regtest, name), 'w', encoding='utf8') as f:
+                f.write(content)
+        home = self.new_datadir('home')
+        os.mkdir(os.path.join(home, '.yacoin'))
+        with open(os.path.join(home, '.yacoin', 'yacoin.conf'), 'w', encoding='utf8') as f:
+            f.write('datadir=%s\n' % os.path.join(self.options.tmpdir, 'y' * 300))
         for args, env, message in (
             (['-datadir=' + os.path.join(self.options.tmpdir, 'x' * 300)], {}, 'File name too long'),
             ([], {'HOME': file}, 'Not a directory'),
+            (['-datadir=' + file_named_regtest, '-regtest'], {}, 'Not a directory'),
+            ([], {'HOME': home}, 'File name too long'),
         ):
             p = subprocess.run([self.options.bitcoind] + args + OFFLINE_ARGS, env=dict(os.environ, **env),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)

@@ -117,6 +117,9 @@ Unreleased
   (Windows has no pid file.)
 - `yacoind` ends with an error message and exit status 1 when the data directory given with `-datadir` on the command line cannot be
   checked (for example because its name is too long) or the default data directory cannot be created.
+- `yacoind` ends with an error message and exit status 1 when the network's directory in the data directory cannot be created (for
+  example because a file has its name), or when the data directory set with `datadir=` in the configuration file cannot be checked (for
+  example because its name is too long).
 - Windows: `yacoind <command>` initialises Windows networking before it sends the command, as `yacoin-cli` does.
 - `listtransactions` returns the requested entries also when `count` plus `skip` is above 2147483647; before, such a
   call could end the node.
