@@ -288,6 +288,8 @@ Unreleased
 - The macOS release build includes `yacoin-qt`; depends builds Qt with clang 18 against the macOS 14.0 SDK.
 - depends builds Qt with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of the CI builds;
   with clang as the host compiler (`x86_64_linux_CC`, `x86_64_linux_CXX`), Qt is compiled with that compiler.
+- `yacoin-qt` built on Ubuntu 26.04 with gcc 15 and depends' Qt starts and saves its settings (before, it ended at the
+  start with "buffer overflow detected", a wrong alarm: the buffer is large enough).
 - YACoin's own sources without the GUI build with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the
   compilers of the CI builds.
 - Running `make` in `depends` again with nothing changed leaves the install prefix as it is (before, it was removed

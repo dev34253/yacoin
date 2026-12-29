@@ -11,7 +11,7 @@ $(package)_qt_libs=corelib network widgets gui plugins testlib
 $(package)_patches=mac-qmake.conf mingw-uuidof.patch pidlist_absolute.patch fix-xcb-include-order.patch
 $(package)_patches+=fix_qt_pkgconfig.patch fix-cocoahelpers-macos.patch qfixed-coretext.patch
 $(package)_patches+=qflags_enum_sign_clang.patch qsimd_bit_scan_clang.patch xcb_util_stdio.patch
-$(package)_patches+=clang_18_libpng.patch
+$(package)_patches+=clang_18_libpng.patch qlockfile-host-name.patch
 
 $(package)_qttranslations_file_name=qttranslations-$($(package)_suffix)
 $(package)_qttranslations_sha256_hash=3a15aebd523c6d89fb97b2d3df866c94149653a26d27a00aac9b6d3020bc5a1d
@@ -153,6 +153,7 @@ define $(package)_preprocess_cmds
   patch -p1 < $($(package)_patch_dir)/qsimd_bit_scan_clang.patch && \
   patch -p1 < $($(package)_patch_dir)/xcb_util_stdio.patch && \
   patch -p1 < $($(package)_patch_dir)/clang_18_libpng.patch && \
+  patch -p1 < $($(package)_patch_dir)/qlockfile-host-name.patch && \
   sed -i.old "s|^QMAKE_CC                = clang|QMAKE_CC                = $($(package)_cc)|" qtbase/mkspecs/common/clang.conf && \
   sed -i.old "s|^QMAKE_CXX               = clang++|QMAKE_CXX               = $($(package)_cxx)|" qtbase/mkspecs/common/clang.conf && \
   echo "!host_build: QMAKE_CFLAGS     += $($(package)_cflags) $($(package)_cppflags)" >> qtbase/mkspecs/common/gcc-base.conf && \
