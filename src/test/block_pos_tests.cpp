@@ -7,7 +7,8 @@
 // signature check, the proof-of-stake branch of CheckBlock and its contextual check, coin
 // age, the coinstake reward and chain trust.
 //
-// Classification uses real mainnet headers only. A synthetic proof-of-stake block is a real
+// Classification uses mainnet headers, one of them also with a later time.
+// A synthetic proof-of-stake block is a real
 // proof-of-stake header with replaced transactions: at least two, the second a coinstake
 // with at least two outputs; it only goes to the block-level functions. The tests run on
 // the main network with the fork height at 1890000.
@@ -206,13 +207,16 @@ struct CoinView {
     }
 };
 
-/** Block 644 in block file 7 and the transaction index */
+/** Block 644 in block file 7 and the transaction index. With a time shift, the coin's transaction
+ * gets a time that many seconds later than its own, and the coinstake spends that transaction. */
 struct CoinOnDisk {
     RealKernel real;
     CDiskBlockPos pos;
     CoinView coins;
-    CoinOnDisk()
+    explicit CoinOnDisk(::int64_t nTimeShift = 0)
     {
+        real.blockFrom.vtx[0].nTime += nTimeShift;
+        real.blockStake.vtx[1].vin[0].prevout.hash = real.txPrev().GetHash();
         pos = WriteBlockFile(real.blockFrom, 7);
         IndexFirstTx(real.blockFrom, pos);
         coins.Add(real.coinstake().vin[0].prevout, real.txPrev().vout[0], 644, real.txPrev().nTime);
@@ -276,6 +280,16 @@ BOOST_AUTO_TEST_CASE(classification_real_headers)
     BOOST_CHECK_NE(header644.nNonce, 0U);
     BOOST_CHECK(header644.nBits > 0x1d03ffffU);
     BOOST_CHECK(header644.IsProofOfWork());
+}
+
+/* 1889995 with the time one second after the cut-off. */
+BOOST_AUTO_TEST_CASE(classification_later_time)
+{
+    CBlockHeader header = ParseHeader(HEADER_1889995_HEX);
+    header.nTime = nYac10HardforkTime + 1;
+    BOOST_CHECK(!header.IsProofOfStake());
+    BOOST_CHECK(header.IsProofOfWork());
+    BOOST_CHECK(!CBlockIndex(header).IsProofOfStake());
 }
 
 /* Classification before and after the hash is computed: the hard-coded hashes match only once
@@ -856,6 +870,22 @@ BOOST_AUTO_TEST_CASE(coin_age)
         coins.Add(spend.vin[0].prevout, disk.real.txPrev().vout[0], 644, disk.real.txPrev().nTime);
         BOOST_CHECK(!GetAge(spend, coins.view).fOk);
     }
+}
+
+/* The age limit counts from the block's time, the weight from the transaction's time. The coin's
+ * transaction is 10 days earlier than its block: 98.02 coins for 40 days are 3920 coin-days. */
+BOOST_AUTO_TEST_CASE(coin_age_transaction_before_block)
+{
+    CoinOnDisk disk(-10 * DAY);
+    CTransaction tx = disk.real.coinstake();
+    tx.nTime = disk.real.blockFrom.GetBlockTime() + 30 * DAY;
+    CoinAge age = GetAge(tx, disk.coins.view);
+    BOOST_CHECK(age.fOk);
+    BOOST_CHECK_EQUAL(age.nCoinAge, 3920U);
+    tx.nTime -= 1;
+    age = GetAge(tx, disk.coins.view);
+    BOOST_CHECK(age.fOk);
+    BOOST_CHECK_EQUAL(age.nCoinAge, 0U);
 }
 
 /* The stake reward: 5 % a coin-year, coin age * 50000 * 33 / 12053 in units (Python) */
