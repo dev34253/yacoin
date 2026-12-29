@@ -3443,6 +3443,7 @@ bool CWallet::CreateTransactionAll(
             // change transaction isn't always pay-to-bitcoin-address
             CScript scriptChange;
             CScript tokenScriptChange;
+            bool fKeyReserved = false; // whether scriptChange pays to a key reserved here
 
             // coin control: send change to custom address
             if (!boost::get<CNoDestination>(&coinControl.destChange))
@@ -3458,6 +3459,7 @@ bool CWallet::CreateTransactionAll(
                     return false;
 
                 scriptChange = GetScriptForDestination(keyID);
+                fKeyReserved = true;
             }
 
             /** YAC_TOKEN START */
@@ -3481,6 +3483,7 @@ bool CWallet::CreateTransactionAll(
                 txNew.vout.clear();
                 wtxNew.fFromMe = true;
                 bool fFirst = true;
+                bool fTokenChange = false;
 
                 CAmount nValueToSelect = nValue;
                 if (nSubtractFeeFromAmount == 0)
@@ -3554,6 +3557,7 @@ bool CWallet::CreateTransactionAll(
                             CTxOut newTokenTxOut(0, scriptTokenChange);
 
                             txNew.vout.emplace_back(newTokenTxOut);
+                            fTokenChange = true;
                         }
                     }
                 }
@@ -3725,7 +3729,10 @@ bool CWallet::CreateTransactionAll(
                                                "nFeeRet = %ld\n",
                        nBytes, nValueIn, nValue, nChange, nValueIn - nValue - nChange, nFeeRet);
 
-                if (nChangePosInOut == -1) reservekey.ReturnKey(); // Return any reserved key if we don't have change
+                // Return the key reserved here if no output pays to it. A caller that reserved the
+                // key itself and gave its address as the change address decides about it.
+                const bool fTokenChangeToKey = fTokenChange && boost::get<CNoDestination>(&coinControl.tokenDestChange);
+                if (fKeyReserved && nChangePosInOut == -1 && !fTokenChangeToKey) reservekey.ReturnKey();
 
                 // Embed the constructed transaction data in wtxNew.
                 wtxNew.SetTx(MakeTransactionRef(std::move(txNew)));

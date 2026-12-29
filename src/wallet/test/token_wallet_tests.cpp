@@ -695,6 +695,74 @@ BOOST_AUTO_TEST_CASE(fee_coin_later_than_the_token_transfer)
     BOOST_CHECK(TryTransfer(wallet.get(), transfer, ChangeTo(changeDest)).ok);
 }
 
+BOOST_AUTO_TEST_CASE(reserved_key_without_yac_change)
+{
+    // Coins of exactly the amount and the fee, so no transaction here has YAC change
+    Fund({{fundDest, L + MIN_TX_FEE}, {fundDest, L + MIN_TX_FEE}, {fundDest, MIN_TX_FEE}, {fundDest, MIN_TX_FEE}, {fundDest, MIN_TX_FEE}});
+
+    // The key that the wallet reserves next; it goes back to the key pool
+    auto NextKey = [&]() {
+        CReserveKey reservekey(wallet.get());
+        CPubKey pubkey;
+        BOOST_REQUIRE(reservekey.GetReservedKey(pubkey, true));
+        return CTxDestination(pubkey.GetID());
+    };
+    // Creates a transaction without a YAC change address and commits it (not broadcast, not
+    // mined). A block marks the keys it pays to as used, so the next key is read before one is mined.
+    typedef std::function<bool(CCoinControl&, RpcError&, CWalletTx&, CReserveKey&, CAmount&)> CreateFunction;
+    auto CreateAndCommit = [&](const CTxDestination& tokenChange, CAmount nValueOut, CreateFunction create) {
+        CCoinControl cc;
+        cc.tokenDestChange = tokenChange;
+        CReserveKey reservekey(wallet.get());
+        CWalletTx wtx;
+        RpcError error(0, "");
+        CAmount nFee = 0;
+        BOOST_REQUIRE_MESSAGE(create(cc, error, wtx, reservekey, nFee), error.second);
+        BOOST_REQUIRE_EQUAL(wtx.tx->GetValueOut(), nValueOut);
+        std::string txid;
+        BOOST_REQUIRE(SendTokenTransaction(wallet.get(), wtx, reservekey, error, txid));
+        return wtx.tx;
+    };
+    auto Transfer300 = [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateTransferTokenTransaction(wallet.get(), cc, {{CTokenTransfer("TOKENA", 300 * COIN), addrX}}, error, wtx, reservekey, nFee);
+    };
+
+    // An issue and a reissue have an output that pays to the key: it is kept
+    CTxDestination key = NextKey();
+    CTransactionRef tx = CreateAndCommit(CNoDestination(), L, [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateTokenTransaction(wallet.get(), cc, TokenA(), tokenAddress, error, wtx, reservekey, nFee);
+    });
+    BOOST_CHECK_MESSAGE(NextKey() != key, "the key of an issue went back to the key pool");
+    Mine({*tx});
+    key = NextKey();
+    tx = CreateAndCommit(CNoDestination(), L, [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateReissueTokenTransaction(wallet.get(), cc, CReissueToken("TOKENA", 100 * COIN, -1, 1, ""), tokenAddress, error, wtx, reservekey, nFee);
+    });
+    BOOST_CHECK_MESSAGE(NextKey() != key, "the key of a reissue went back to the key pool");
+    Mine({*tx});
+
+    // The token change of a transfer pays to the key: it is kept
+    key = NextKey();
+    tx = CreateAndCommit(CNoDestination(), 0, Transfer300);
+    TOKEN_CHECK_LIST(TransfersOf(*tx), {TransferOut("TOKENA", 300 * COIN, addrX), TransferOut("TOKENA", 700 * COIN, EncodeDestination(key))});
+    BOOST_CHECK_MESSAGE(NextKey() != key, "the key of a transfer with token change went back to the key pool");
+    Mine({*tx});
+
+    // The token change goes to another address: the key goes back to the key pool
+    key = NextKey();
+    tx = CreateAndCommit(changeDest, 0, Transfer300);
+    TOKEN_CHECK_LIST(TransfersOf(*tx), {TransferOut("TOKENA", 300 * COIN, addrX), TransferOut("TOKENA", 400 * COIN, changeAddress)});
+    BOOST_CHECK(NextKey() == key);
+    Mine({*tx});
+
+    // No token change: the key goes back to the key pool
+    tx = CreateAndCommit(CNoDestination(), 0, [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateTransferTokenTransaction(wallet.get(), cc, {{CTokenTransfer("TOKENA", 500 * COIN), addrX}}, error, wtx, reservekey, nFee);
+    });
+    TOKEN_CHECK_LIST(TransfersOf(*tx), {TransferOut("TOKENA", 500 * COIN, addrX)});
+    BOOST_CHECK(NextKey() == key);
+}
+
 BOOST_AUTO_TEST_CASE(second_wallet_funds_and_ownership)
 {
     Fund({{fundDest, 3 * L + COIN}});
