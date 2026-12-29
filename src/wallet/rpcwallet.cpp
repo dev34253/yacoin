@@ -2197,6 +2197,9 @@ UniValue listtransactions(const JSONRPCRequest& request)
     if (nFrom < 0)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Negative from");
 
+    // Both are at most 2147483647, so the sum can't overflow in 64 bits
+    const uint64_t limit = uint64_t(nCount) + nFrom;
+
     UniValue ret(UniValue::VARR);
 
     const CWallet::TxItems & txOrdered = pwallet->wtxOrdered;
@@ -2211,24 +2214,15 @@ UniValue listtransactions(const JSONRPCRequest& request)
         if (pacentry != 0)
             AcentryToJSON(*pacentry, strAccount, ret);
 
-        if ((int)ret.size() >= (nCount+nFrom)) break;
+        if (ret.size() >= limit) break;
     }
     // ret is newest to oldest
 
-    if (nFrom > (int)ret.size())
-        nFrom = ret.size();
-    if ((nFrom + nCount) > (int)ret.size())
-        nCount = ret.size() - nFrom;
-
     std::vector<UniValue> arrTmp = ret.getValues();
-
-    std::vector<UniValue>::iterator first = arrTmp.begin();
-    std::advance(first, nFrom);
-    std::vector<UniValue>::iterator last = arrTmp.begin();
-    std::advance(last, nFrom+nCount);
-
-    if (last != arrTmp.end()) arrTmp.erase(last, arrTmp.end());
-    if (first != arrTmp.begin()) arrTmp.erase(arrTmp.begin(), first);
+    const size_t from = std::min<size_t>(nFrom, arrTmp.size());
+    const size_t num = std::min<size_t>(nCount, arrTmp.size() - from);
+    arrTmp.erase(arrTmp.begin() + from + num, arrTmp.end());
+    arrTmp.erase(arrTmp.begin(), arrTmp.begin() + from);
 
     std::reverse(arrTmp.begin(), arrTmp.end()); // Return oldest to newest
 

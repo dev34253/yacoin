@@ -8,7 +8,8 @@
 - coinbase entries: 'immature', 'generate' at depth 6, 'orphan' once the
   block is invalidated (the entry stays 'orphan' after the chain moves on);
   listsinceblock lists the orphan in 'removed';
-- argument errors, count 0, an unknown account, paging with count and skip;
+- argument errors, count 0, an unknown account, paging with count and skip,
+  also with values up to the largest the two arguments take;
 - send and receive entries with their fields, unconfirmed and confirmed;
 - sendmany to the wallet itself: send and receive entries for one txid, and
   the account filter;
@@ -99,6 +100,15 @@ class ListTransactionsTest(BitcoinTestFramework):
         assert len(full) >= 5
         assert_equal(node0.listtransactions('*', 2, 1), full[-3:-1])
         assert_equal(node0.listtransactions(), full[-10:])
+
+        largest = 2**31 - 1
+        entries = len(full)
+        for count, skip in [(largest, 0), (largest - 1, 1), (1, largest), (0, largest), (largest, 1),
+                            (largest, entries - 1), (largest, entries), (largest, entries + 1), (largest, largest)]:
+            expected = full[max(0, entries - skip - count):max(0, entries - skip)]
+            assert_equal((count, skip, node0.listtransactions('*', count, skip)), (count, skip, expected))
+        assert_raises_rpc_error(-1, "JSON integer out of range", node0.listtransactions, '*', largest + 1)
+        assert_raises_rpc_error(-1, "JSON integer out of range", node0.listtransactions, '*', 1, largest + 1)
 
     def test_send_receive(self):
         self.log.info("Send and receive entries")
