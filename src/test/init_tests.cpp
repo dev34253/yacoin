@@ -22,6 +22,7 @@
 #include "test/test_bitcoin.h"
 
 #include <algorithm>
+#include <functional>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -520,8 +521,9 @@ std::string ExpectedHelp(HelpMessageMode mode)
 const int INIT_CHILD_TIMEOUT_SECONDS = 600;
 
 /** Runs AppInitMain and then Shutdown() as AppInit does, with these arguments; returns AppInitMain's
- *  result. For a child process, since it changes process-wide state. */
-bool InitMainAndShutdown(std::initializer_list<std::string> args)
+ *  result. before_shutdown is called between the two. For a child process, since it changes
+ *  process-wide state. */
+bool InitMainAndShutdown(std::initializer_list<std::string> args, const std::function<void()>& before_shutdown = [] {})
 {
     ClearDatadirCache();
     SetArgs(args);
@@ -529,10 +531,33 @@ bool InitMainAndShutdown(std::initializer_list<std::string> args)
     boost::thread_group threadGroup;
     CScheduler scheduler;
     const bool fRet = AppInitMain(threadGroup, scheduler);
+    before_shutdown();
     Interrupt(threadGroup);
     threadGroup.join_all();
     Shutdown();
     return fRet;
+}
+
+/** The names of the block database's, the coins' and the tokens' pointers that are null */
+std::string NullPointers()
+{
+    std::string names;
+    if (!pblocktree) names += " pblocktree";
+    if (!pcoinsdbview) names += " pcoinsdbview";
+    if (!pcoinscatcher) names += " pcoinscatcher";
+    if (!pcoinsTip) names += " pcoinsTip";
+    if (!ptokens) names += " ptokens";
+    if (!ptokensdb) names += " ptokensdb";
+    if (!ptokensCache) names += " ptokensCache";
+    return names;
+}
+
+/** Moves the directory at path away and puts an empty file in its place */
+void ReplaceByFile(const fs::path& path)
+{
+    fs::rename(path, path + ".old");
+    fs::ofstream file(path);
+    if (!file.good()) throw std::runtime_error("cannot create " + fs::PathToString(path));
 }
 
 /** A data directory for a case, removed at its end */
@@ -1239,6 +1264,74 @@ BOOST_AUTO_TEST_CASE(app_init_main_debug_log_is_a_directory)
     const ChildResult child = RunInChild(start, dir.path / "stderr", INIT_CHILD_TIMEOUT_SECONDS);
     BOOST_CHECK_EQUAL(child.status, "exit 0");
     BOOST_CHECK_EQUAL(child.err, "Error: Could not open debug log file " + fs::PathToString(log) + ": Is a directory\n");
+}
+
+/* The block database is loaded a second time after the question to rebuild it was answered with yes */
+BOOST_AUTO_TEST_CASE(app_init_main_second_pass_ends_early)
+{
+    SelectParams(CBaseChainParams::REGTEST);
+    // The clock is set before the genesis block, so the first pass ends with an error.
+    const std::string mocktime = strprintf("-mocktime=%d", Params().GenesisBlock().nTime - 3 * 60 * 60);
+    struct Case {
+        std::string ending;   // what ends the second pass: a shutdown request or the file in the place of this directory
+        std::string nulls;    // the pointers that are null after it
+        std::string messages; // the errors reported after the question
+    };
+    const std::vector<Case> cases{
+        // Before the coins database is opened again
+        {"shutdown request", " pcoinsdbview pcoinscatcher pcoinsTip", ""},
+        // The token pointers are still those of the first pass
+        {"blocks/index", " pblocktree pcoinsdbview pcoinscatcher pcoinsTip", "Error: Error opening block database\n"},
+        {"tokens", " pcoinsdbview pcoinscatcher pcoinsTip ptokens ptokensdb ptokensCache", "Error: Error opening block database\n"},
+    };
+    for (const Case& c : cases) {
+        const InitDataDir dir;
+        const fs::path chain_dir = dir.path / "regtest";
+        const std::string datadir = "-datadir=" + fs::PathToString(dir.path);
+
+        // A data directory with the genesis block
+        const auto first_start = [&] {
+            const bool fRet = InitMainAndShutdown(
+                {datadir, "-regtest", "-server=0", "-disablewallet", "-par=1", "-hashcalcthreads=1", "-discover=0", "-listenonion=0",
+                    "-whitebind=127.0.0.1"});
+            return fRet ? 1 : 0;
+        };
+        ChildResult child = RunInChild(first_start, dir.path / "stderr", INIT_CHILD_TIMEOUT_SECONDS);
+        BOOST_REQUIRE_MESSAGE(child.status == "exit 0", c.ending << ": " << child.status << ": " << child.err);
+        BOOST_REQUIRE_EQUAL(child.err, "Error: Need to specify a port with -whitebind: '127.0.0.1'\n");
+
+        const auto second_start = [&] {
+            int passes = 0;
+            uiInterface.InitMessage.connect([&](const std::string& message) {
+                if (message != "Loading block index...") return;
+                fprintf(stderr, "pass %d, reindex %d\n", ++passes, fReindex);
+                if (passes != 2) return;
+                if (c.ending == "shutdown request") {
+                    InitTestsStartShutdown();
+                } else {
+                    ReplaceByFile(chain_dir / fs::PathFromString(c.ending));
+                }
+            });
+            uiInterface.ThreadSafeQuestion.disconnect_all_slots();
+            uiInterface.ThreadSafeQuestion.connect([&](const std::string& message, const std::string&, const std::string&, unsigned int) {
+                fprintf(stderr, "question: %s\n", message.substr(0, message.find('.')).c_str());
+                fprintf(stderr, "null:%s\n", NullPointers().c_str());
+                return true;
+            });
+            const auto print_nulls = [] { fprintf(stderr, "null:%s\n", NullPointers().c_str()); };
+            const bool fRet = InitMainAndShutdown(
+                {datadir, "-regtest", "-server=0", "-disablewallet", "-par=1", "-hashcalcthreads=1", "-listen=0", mocktime}, print_nulls);
+            fprintf(stderr, "Shutdown() ended\n");
+            return fRet ? 1 : 0;
+        };
+        child = RunInChild(second_start, dir.path / "stderr", INIT_CHILD_TIMEOUT_SECONDS);
+        BOOST_CHECK_MESSAGE(child.status == "exit 0", c.ending << ": " << child.status);
+        BOOST_CHECK_EQUAL(child.err, "pass 1, reindex 0\n"
+                                     "question: The block database contains a block which appears to be from the future\n"
+                                     "null:\n"
+                                     "pass 2, reindex 1\n" +
+                                         c.messages + "null:" + c.nulls + "\nShutdown() ended\n");
+    }
 }
 #endif // WIN32
 
