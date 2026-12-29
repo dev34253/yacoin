@@ -24,6 +24,10 @@ the other checks on the framework's regtest node.
   in the config file).
 - -pid, -rpcbind without -rpcallowip, -rpcworkqueue/-rpcthreads below 1,
   -printtoconsole.
+- A first start without a configuration file, on main and on regtest: the
+  generated file has no port lines, and with -listen=0 the node has no
+  listening port; yacoin-cli reaches a regtest node started with it. An
+  existing file is kept. -testnet is refused.
 - -detachdb, -btcyacprovider and -usdbtcprovider, which no code reads: the
   node starts with them and answers RPC.
 - A trailing argument in the yacoin: URI form with a mixed-case scheme: the
@@ -38,13 +42,19 @@ the other checks on the framework's regtest node.
 
 import os
 import shutil
+import signal
+import subprocess
+import sys
 from contextlib import contextmanager
 
+from test_framework.authproxy import JSONRPCException
+from test_framework.netutil import get_bind_addrs
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.test_node import ErrorMatch
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.test_node import ErrorMatch, TestNodeCLI
+from test_framework.util import assert_equal, assert_raises_rpc_error, rpc_port, wait_until
 
 HTTP_START_ERROR = "Error: Unable to start HTTP server. See debug log for details."
+OFFLINE_ARGS = ['-connect=0', '-listen=0', '-dnsseed=0', '-listenonion=0']
 BROADCAST_DISABLED = "Error: Wallet transaction broadcasting is disabled with -walletbroadcast"
 
 
@@ -82,6 +92,8 @@ class ConfArgsTest(BitcoinTestFramework):
         self.test_init_errors()
         self.test_warnings()
         self.test_options()
+        self.test_first_start()
+        self.test_existing_config_file()
         self.test_config_files()
         self.test_non_ascii_datadir()
 
@@ -239,6 +251,100 @@ class ConfArgsTest(BitcoinTestFramework):
         with open(node.stdout.name, encoding='utf8') as f:
             assert 'Using data directory' in f.read()
         self.stop_node(0)
+
+    def new_datadir(self, name):
+        path = os.path.join(self.options.tmpdir, name)
+        os.mkdir(path)
+        return path
+
+    @contextmanager
+    def daemon(self, datadir, *args):
+        """Run yacoind on datadir with OFFLINE_ARGS and args only, without
+        the framework's yacoin.conf; stop it with SIGTERM at the end."""
+        with open(datadir + '.stderr', 'a', encoding='utf8') as stderr:
+            process = subprocess.Popen([self.options.bitcoind, '-datadir=' + datadir] + OFFLINE_ARGS + list(args),
+                                       stdout=subprocess.DEVNULL, stderr=stderr)
+        try:
+            yield process
+            self.stop_daemon(process)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
+    def stop_daemon(self, process):
+        if process.poll() is None:
+            process.send_signal(signal.SIGTERM)
+        assert_equal(process.wait(60), 0)
+
+    def wait_for_file(self, process, path, found):
+        """Wait until path exists and found(its content) is true."""
+        def file_ready():
+            assert process.poll() is None, "yacoind ended with exit status %s" % process.returncode
+            if not os.path.isfile(path):
+                return False
+            with open(path, encoding='utf8') as f:
+                return found(f.read())
+        wait_until(file_ready)
+
+    def wait_for_loading(self, process, chain_dir):
+        self.wait_for_file(process, os.path.join(chain_dir, 'debug.log'), lambda log: 'Done loading' in log)
+
+    def rpc_info(self, process, cli):
+        """The result of getrpcinfo through cli, once the node answers."""
+        info = {}
+
+        def answers():
+            assert process.poll() is None, "yacoind ended with exit status %s" % process.returncode
+            try:
+                info.update(cli.getrpcinfo())
+            except (JSONRPCException, subprocess.CalledProcessError):
+                return False
+            return True
+        wait_until(answers)
+        return info
+
+    def test_first_start(self):
+        self.log.info("First start without a configuration file: no port lines, and no listening port with -listen=0")
+        for chain, args in (('main', []), ('regtest', ['-regtest'])):
+            datadir = self.new_datadir('first-start-' + chain)
+            with self.daemon(datadir, *args) as process:
+                self.wait_for_loading(process, os.path.join(datadir, 'regtest') if args else datadir)
+                with open(os.path.join(datadir, 'yacoin.conf'), encoding='utf8') as f:
+                    names = [line.split('=')[0].strip() for line in f if '=' in line and not line.startswith('#')]
+                assert len(names) > 0
+                assert_equal([name for name in names if name in ('port', 'rpcport')], [])
+                if sys.platform.startswith('linux'):
+                    assert_equal(get_bind_addrs(process.pid), [])
+
+        if self.is_cli_compiled():
+            self.log.info("yacoin-cli -regtest without -rpcport reaches a regtest node started with the generated file")
+            # The RPC port is a test port, so that no default port is bound.
+            address = '127.0.0.1:%d' % rpc_port(1)
+            datadir = os.path.join(self.options.tmpdir, 'first-start-regtest')
+            cli = TestNodeCLI(self.options.bitcoincli, datadir)('-regtest', '-rpcconnect=' + address)
+            with self.daemon(datadir, '-regtest', '-server=1', '-rpcallowip=127.0.0.1', '-rpcbind=' + address) as process:
+                assert_equal(self.rpc_info(process, cli)['RPCport'], 17687)
+
+        self.log.info("-testnet is refused")
+        p = subprocess.run([self.options.bitcoind, '-datadir=' + self.new_datadir('first-start-testnet'), '-testnet'] + OFFLINE_ARGS,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+        assert_equal((p.returncode, p.stderr), (1, "Error: CreateChainParams: Unknown chain test.\n"))
+
+    def test_existing_config_file(self):
+        if not self.is_cli_compiled():
+            return
+        self.log.info("An existing configuration file is kept")
+        datadir = self.new_datadir('existing-file')
+        path = os.path.join(datadir, 'yacoin.conf')
+        content = b'port=7688\nrpcport=7687\n'
+        with open(path, 'wb') as f:
+            f.write(content)
+        cli = TestNodeCLI(self.options.bitcoincli, datadir)('-regtest', '-rpcport=%d' % rpc_port(1))
+        with self.daemon(datadir, '-regtest', '-server=1', '-rpcallowip=127.0.0.1', '-rpcbind=127.0.0.1:%d' % rpc_port(1)) as process:
+            assert_equal(self.rpc_info(process, cli)['RPCport'], 7687)
+        with open(path, 'rb') as f:
+            assert_equal(f.read(), content)
 
     def test_config_files(self):
         node = self.nodes[0]
