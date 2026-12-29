@@ -49,7 +49,20 @@ class uint256;
 extern unsigned int nWalletDBUpdated;
 
 bool DumpWallet(CWallet* pwallet, const std::string& strDest);
-bool ImportWallet(CWallet* pwallet, const std::string& strLocation);
+
+/** How a scan of the block chain for wallet transactions ended */
+enum class ScanResult {
+    SUCCESS,
+    FAILURE,    //!< a block could not be read
+    USER_ABORT, //!< stopped before the last block
+};
+
+struct ImportWalletResult {
+    bool m_all_added{false}; //!< whether every key and script of the file is in the wallet
+    ScanResult m_scan{ScanResult::SUCCESS};
+};
+
+ImportWalletResult ImportWallet(CWallet* pwallet, const std::string& strLocation);
 
 /** Error statuses for the wallet database */
 enum DBErrors
