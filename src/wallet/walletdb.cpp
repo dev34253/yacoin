@@ -990,8 +990,9 @@ ImportWalletResult ImportWallet(CWallet* pwallet, const string& strLocation)
            if (pwallet->HaveKey(keyid)) {
                if (readState == readP2SH && !pwallet->GetCScript(CScriptID(scriptP2SH), scriptP2SH))
                {
-                   pwallet->AddCScript(scriptP2SH);
-                   if (fLabel)
+                   if (!pwallet->AddCScript(scriptP2SH))
+                       fGood = false;
+                   else if (fLabel)
                        pwallet->SetAddressBook(CScriptID(scriptP2SH), strLabel, "receive");
                }
                LogPrintf("Skipping import of %s (key already present)\n", CBitcoinAddress(keyid).ToString());
@@ -1014,8 +1015,9 @@ ImportWalletResult ImportWallet(CWallet* pwallet, const string& strLocation)
            }
            else if (readState == readP2SH)
            {
-               pwallet->AddCScript(scriptP2SH);
-               if (fLabel)
+               if (!pwallet->AddCScript(scriptP2SH))
+                   fGood = false;
+               else if (fLabel)
                    pwallet->SetAddressBook(CScriptID(scriptP2SH), strLabel, "receive");
            }
        }

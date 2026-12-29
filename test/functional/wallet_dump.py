@@ -171,7 +171,7 @@ class WalletDumpTest(BitcoinTestFramework):
         missing_dir = os.path.join(self.options.tmpdir, 'nonexistent', 'wallet.dump')
         assert_raises_rpc_error(-4, "Error dumping wallet keys to file", node0.dumpwallet, missing_dir)
         # Misleading message for a missing file (W-B16)
-        assert_raises_rpc_error(-4, "Error adding some keys to wallet", node1.importwallet, missing_dir)
+        assert_raises_rpc_error(-4, "Error adding some keys/scripts to wallet", node1.importwallet, missing_dir)
         # A relative path is relative to the node's working directory (the test's tmpdir)
         result = node0.dumpwallet('relative.dump')
         assert_equal(result['filename'], os.path.join(self.options.tmpdir, 'relative.dump'))

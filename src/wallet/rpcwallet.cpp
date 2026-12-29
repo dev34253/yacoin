@@ -1700,6 +1700,13 @@ UniValue timelockcoins(const JSONRPCRequest& request)
     return result;
 }
 
+void EnsureRedeemScriptSize(const CScript& redeem_script)
+{
+    if (redeem_script.size() > MAX_SCRIPT_ELEMENT_SIZE)
+        throw JSONRPCError(RPC_INVALID_PARAMETER,
+            strprintf("redeemScript exceeds size limit: %d > %d", redeem_script.size(), MAX_SCRIPT_ELEMENT_SIZE));
+}
+
 UniValue addredeemscript(const JSONRPCRequest& request)
 {
     CWallet* const pwallet = GetWalletForJSONRPCRequest(request);
@@ -1711,7 +1718,8 @@ UniValue addredeemscript(const JSONRPCRequest& request)
     {
         std::string msg = "addredeemscript <redeemScript> [account]\n"
             "Add a P2SH address with a specified redeemScript to the wallet.\n"
-            "If [account] is specified, assign address to [account].";
+                          "If [account] is specified, assign address to [account].\n"
+                          "A redeemScript of more than 520 bytes is refused.";
         throw std::runtime_error(msg);
     }
 
@@ -1724,6 +1732,7 @@ UniValue addredeemscript(const JSONRPCRequest& request)
     // Construct using pay-to-script-hash:
     std::vector<unsigned char> innerData = ParseHexV(request.params[0], "redeemScript");
     CScript inner(innerData.begin(), innerData.end());
+    EnsureRedeemScriptSize(inner);
     CScriptID innerID(inner);
     pwallet->AddCScript(inner);
 

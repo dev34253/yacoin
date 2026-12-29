@@ -58,7 +58,7 @@ enum class ScanResult {
 };
 
 struct ImportWalletResult {
-    bool m_all_added{false}; //!< whether every key of the file is in the wallet
+    bool m_all_added{false}; //!< whether every key and script of the file is in the wallet
     ScanResult m_scan{ScanResult::SUCCESS};
 };
 

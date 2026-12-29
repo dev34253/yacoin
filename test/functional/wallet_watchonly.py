@@ -14,6 +14,8 @@ spends them).
   relabelling; abortrescan without a rescan;
 - importpubkey without and with a rescan;
 - a P2SH multisig script imported with the p2sh flag;
+- the size limit of redeem scripts in addredeemscript and importaddress, also
+  after a restart;
 - watch-only state after a restart;
 - removeaddress of an address, a script and its P2SH address, its errors,
   after a restart;
@@ -72,6 +74,7 @@ class WatchOnlyTest(BitcoinTestFramework):
         self.test_errors()
         self.test_importpubkey()
         self.test_script()
+        self.test_script_size()
         self.test_restart()
         self.test_removeaddress()
         self.test_importprivkey()
@@ -161,6 +164,41 @@ class WatchOnlyTest(BitcoinTestFramework):
         assert_equal([(u['spendable'], u['solvable'], u['redeemScript']) for u in unspent],
                      [(False, True, self.multisig['redeemScript'])])
         assert_equal(self.watched(), watched + 1)
+
+    def address_info(self, address):
+        """What node 1's wallet knows of address: own, watched, label (None without an address book entry)."""
+        info = self.nodes[1].validateaddress(address)
+        return info['ismine'], info['iswatchonly'], info.get('account')
+
+    def test_script_size(self):
+        self.log.info("Redeem scripts of 520 and 521 bytes")
+        node1 = self.nodes[1]
+        nop, true = '61', '51'
+        oversized = [nop * 521, nop * 520 + true]
+        largest = [nop * 520, nop * 519 + true]
+        p2sh = {script: node1.decodescript(script)['p2sh'] for script in oversized + largest}
+        error = "redeemScript exceeds size limit: 521 > 520"
+        for script in oversized:
+            assert_raises_rpc_error(-8, error, node1.addredeemscript, script, 'large')
+            assert_raises_rpc_error(-8, error, node1.importaddress, script, 'large', False, True)
+        assert_equal(node1.addredeemscript(largest[0], 'largest'), p2sh[largest[0]])
+        node1.importaddress(largest[1], 'largest', False, True)
+
+        def check():
+            entries = [e['address'] for e in node1.listreceivedbyaddress(0, True, True)]
+            for script in oversized:
+                # No address book entry; neither the address nor the script is watched
+                assert p2sh[script] not in entries
+                assert_equal(self.address_info(p2sh[script]), (False, False, None))
+                assert_raises_rpc_error(-4, "The wallet does not contain this address or script", node1.removeaddress, script)
+            assert_equal(self.address_info(p2sh[largest[0]]), (False, False, 'largest'))
+            assert_equal(self.address_info(p2sh[largest[1]]), (False, True, 'largest'))
+        check()
+        self.restart_node1()
+        check()
+        # An output script has no such limit
+        node1.importaddress(oversized[0], '', False)
+        node1.removeaddress(oversized[0])
 
     def test_restart(self):
         self.log.info("Watch-only state after a restart")

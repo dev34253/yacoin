@@ -174,6 +174,11 @@ Unreleased
   rescan the blockchain. Some transactions may be missing."); they used to answer as after a complete rescan. What was
   imported stays in the wallet, and a start with `-rescan` scans the block chain again. The message of the GUI's *Import
   Keys...* tells when the rescan did not cover every block.
+- `addredeemscript` and `importaddress` with `p2sh=true` refuse a redeem script of more than 520 bytes (code -8).
+  `importwallet` of a dump whose section lines start with `@` imports the key of a line with such a script, but not the
+  script and its label, and ends with the error "Error adding some keys/scripts to wallet" (code -4). This text replaces
+  "Error adding some keys to wallet" in every case.
+  `signrawtransaction` no longer signs with a redeem script of more than 520 bytes; the result was incomplete before too.
 
 ### Build changes
 

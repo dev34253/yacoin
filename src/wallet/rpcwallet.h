@@ -7,6 +7,7 @@
 #define YACOIN_WALLET_RPCWALLET_H
 
 class CRPCTable;
+class CScript;
 class JSONRPCRequest;
 
 void RegisterWalletRPCCommands(CRPCTable &t);
@@ -22,5 +23,8 @@ CWallet *GetWalletForJSONRPCRequest(const JSONRPCRequest& request);
 std::string HelpRequiringPassphrase(CWallet *);
 void EnsureWalletIsUnlocked(CWallet *);
 bool EnsureWalletIsAvailable(CWallet *, bool avoidException);
+
+/** Throws when a script is too large to be spent as a P2SH redeem script. */
+void EnsureRedeemScriptSize(const CScript& redeem_script);
 
 #endif //YACOIN_WALLET_RPCWALLET_H

@@ -550,6 +550,22 @@ BOOST_FIXTURE_TEST_CASE(import_rescan_stopped, RescanSetup)
     BOOST_CHECK_EQUAL(rescans, 7);
 }
 
+// importwallet reports a script it could not add; the error of a rescan that was stopped comes first
+BOOST_FIXTURE_TEST_CASE(importwallet_errors, RescanSetup)
+{
+    LOCK(cs_main);
+    const std::string path = DumpOf(NewWalletTestKey());
+    CScript oversized;
+    oversized.insert(oversized.end(), MAX_SCRIPT_ELEMENT_SIZE + 1, OP_NOP);
+    std::ofstream(path, std::ios::app) << "@\n@\n"
+                                       << CBitcoinSecret(NewWalletTestKey()).ToString() << " type=nonstandard redeemscript="
+                                       << HexStr(oversized.begin(), oversized.end()) << "\n";
+    BOOST_CHECK_EQUAL(Call(importwallet, path), "{\"code\":-4,\"message\":\"Error adding some keys/scripts to wallet\"}");
+    stop_at = 0;
+    BOOST_CHECK_EQUAL(Call(importwallet, path), RESCAN_STOPPED);
+    BOOST_CHECK_EQUAL(rescans, 2);
+}
+
 // importaddress and importpubkey give the wallet's transactions to the mempool also after a rescan that was stopped
 BOOST_FIXTURE_TEST_CASE(import_rescan_stopped_reaccepts, RescanSetup)
 {

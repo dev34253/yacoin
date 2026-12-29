@@ -1084,6 +1084,42 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_sections, TestChain100Setup)
     BOOST_CHECK(missing.m_scan == ScanResult::SUCCESS);
 }
 
+BOOST_FIXTURE_TEST_CASE(import_wallet_script_size, TestChain100Setup)
+{
+    // A redeem script of 521 bytes fails the import: the key of its line is imported, the script
+    // and its label are not, and the lines after it are.
+    LOCK(cs_main);
+    const CKey newKey = NewKey();
+    const CKey presentKey = NewKey();
+    CScript largest;
+    largest.insert(largest.end(), MAX_SCRIPT_ELEMENT_SIZE, OP_NOP);
+    CScript oversized = largest;
+    oversized << OP_NOP;
+    for (const bool fPresent : {false, true}) {
+        CWallet wallet;
+        LOCK(wallet.cs_wallet);
+        const CKey& key = fPresent ? presentKey : newKey;
+        if (fPresent)
+            BOOST_CHECK(wallet.AddKeyPubKey(key, key.GetPubKey()));
+        const fs::path path = pathTemp / "walletdb_import_script_size.txt";
+        {
+            std::ofstream file(fs::PathToString(path));
+            const std::string strWif = CBitcoinSecret(key).ToString();
+            file << "@\n@\n";
+            file << strWif << " type=nonstandard label=oversized redeemscript=" << HexStr(oversized.begin(), oversized.end()) << "\n";
+            file << strWif << " type=nonstandard label=largest redeemscript=" << HexStr(largest.begin(), largest.end()) << "\n";
+        }
+        const ImportWalletResult result = ImportWallet(&wallet, fs::PathToString(path));
+        BOOST_CHECK(!result.m_all_added);
+        BOOST_CHECK(result.m_scan == ScanResult::SUCCESS);
+        BOOST_CHECK(wallet.HaveKey(key.GetPubKey().GetID()));
+        BOOST_CHECK(!wallet.HaveCScript(CScriptID(oversized)));
+        BOOST_CHECK_EQUAL(LabelOf(wallet, CScriptID(oversized)), "(no entry)");
+        BOOST_CHECK(wallet.HaveCScript(CScriptID(largest)));
+        BOOST_CHECK_EQUAL(LabelOf(wallet, CScriptID(largest)), "largest");
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(import_wallet_locked, TestChain100Setup)
 {
     // A wallet that is encrypted and locked takes no key: the import fails.

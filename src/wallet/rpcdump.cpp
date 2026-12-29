@@ -147,6 +147,7 @@ UniValue abortrescan(const JSONRPCRequest& request)
 void ImportAddress(CWallet*, const CBitcoinAddress& address, const std::string& strLabel);
 void ImportScript(CWallet* const pwallet, const CScript& script, const std::string& strLabel, bool isRedeemScript)
 {
+    if (isRedeemScript) EnsureRedeemScriptSize(script);
     if (!isRedeemScript && ::IsMine(*pwallet, script) == ISMINE_SPENDABLE) {
         throw JSONRPCError(RPC_WALLET_ERROR, "The wallet already contains the private key for this address or script");
     }
@@ -194,7 +195,7 @@ UniValue importaddress(const JSONRPCRequest& request)
             "1. \"script\"           (string, required) The hex-encoded script (or address)\n"
             "2. \"label\"            (string, optional, default=\"\") An optional label\n"
             "3. rescan               (boolean, optional, default=true) Rescan the wallet for transactions\n"
-            "4. p2sh                 (boolean, optional, default=false) Add the P2SH version of the script as well\n"
+            "4. p2sh                 (boolean, optional, default=false) Add the P2SH version of the script as well; a script of more than 520 bytes is refused\n"
             "\nNote: This call can take minutes to complete if rescan is true.\n" +
             RESCAN_HELP +
             "If you have the full public key, you should call importpubkey instead of this.\n"
@@ -337,7 +338,7 @@ UniValue importwallet(const JSONRPCRequest& request)
     const ImportWalletResult result = ImportWallet(pwallet, request.params[0].get_str());
     EnsureScanned(result.m_scan);
     if (!result.m_all_added)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error adding some keys to wallet");
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error adding some keys/scripts to wallet");
 
     return NullUniValue;
 }
