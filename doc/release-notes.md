@@ -88,6 +88,8 @@ Unreleased
   their designers, with their files, license and where the license text is.
 - `listtransactions` returns the requested entries also when `count` plus `skip` is above 2147483647; before, such a
   call could end the node.
+- `gettransaction` has `txid` and `time` once. `time` is the wallet's time, which was the second of the two values; the
+  transaction's own time is in `hex`.
 
 ### Build changes
 

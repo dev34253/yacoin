@@ -2497,7 +2497,13 @@ UniValue gettransaction(const JSONRPCRequest& request)
         entry.push_back(Pair("amount", ValueFromAmount(nNet - nFee)));
         if (wtx.IsFromMe(filter))
             entry.push_back(Pair("fee", ValueFromAmount(nFee)));
-        TxToJSON(wtx, 0, entry);
+        // The txid and the wallet's time come from WalletTxToJSON
+        UniValue decoded(UniValue::VOBJ);
+        TxToJSON(wtx, 0, decoded);
+        for (size_t i = 0; i < decoded.size(); i++) {
+            const std::string& key = decoded.getKeys()[i];
+            if (key != "txid" && key != "time") entry.pushKV(key, decoded.getValues()[i]);
+        }
         WalletTxToJSON(wtx, entry);
 
         UniValue details(UniValue::VARR);
