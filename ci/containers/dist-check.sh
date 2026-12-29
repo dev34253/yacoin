@@ -15,8 +15,8 @@
 #      completes;
 #   2. make dist in an out-of-tree build: one tarball, whose
 #      src/clientversion.cpp is the one of git archive, which holds every
-#      doc/*.md of the tree, README.md and the licence files of the project
-#      and of the vendored code;
+#      doc/*.md of the tree, README.md, the licence files of the project
+#      and of the vendored code and the GUI test program's main source;
 #   3. the tarball unpacked where git finds no repository, configured with
 #      the depends prefix and with warnings as errors, yacoind, yacoin-cli
 #      and test_bitcoin built, and every unit test suite run
@@ -104,7 +104,8 @@ check "src/clientversion.cpp is the one of git archive" grep -qx '#define GIT_AR
 docs=$(git -C "$SRC" ls-files ':(glob)doc/*.md' ':(glob)doc/release-notes/*.md') || die "git ls-files failed in $SRC"
 [[ -n "$docs" ]] || die "git ls-files names no doc/*.md in $SRC"
 while IFS= read -r doc; do check "the tarball holds $doc" test -f "$tree/$doc"; done <<< "$docs"
-for file in README.md COPYING src/crypto/ctaes/COPYING src/leveldb/LICENSE src/secp256k1/COPYING src/univalue/COPYING; do
+for file in README.md COPYING src/crypto/ctaes/COPYING src/leveldb/LICENSE src/secp256k1/COPYING src/univalue/COPYING \
+            src/qt/test/test_yacoin-qt.cpp; do
     check "the tarball holds $file" test -f "$tree/$file"
 done
 (( ! failed )) || die "the tarball misses files"

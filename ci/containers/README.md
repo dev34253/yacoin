@@ -566,7 +566,8 @@ system the mode left in the tree (`docker run ... --entrypoint /src/ci/container
 `./dev.sh container warnings`). It configures, in parallel, with `--disable-lcov` and `--enable-lcov=no` (no coverage), with
 `--enable-lcov` (coverage), and, with a `db_cxx.h` of Berkeley DB 5.3 first on the include path, without an option and with
 `--without-incompatible-bdb` (configure stops) and with `--with-incompatible-bdb` (a warning). It then runs `make dist` out of tree and
-checks the tarball (`src/clientversion.cpp` from `git archive`, every `doc/*.md`, `README.md`, the project's and the vendored code's licence files), unpacks it
+checks the tarball (`src/clientversion.cpp` from `git archive`, every `doc/*.md`, `README.md`, the project's and the vendored code's licence files,
+the GUI test program's main source), unpacks it
 where git finds no repository, configures it with the depends prefix, builds `yacoind`, `yacoin-cli` and `test_bitcoin` and runs every
 unit test suite. Its files go to `/src/build/docker-<image>/dist`; the job uploads its logs only when it fails.
 
