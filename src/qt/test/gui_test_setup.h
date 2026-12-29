@@ -17,7 +17,8 @@
 class CWallet;
 extern CWallet* pwalletMain;
 
-/** The tests use no settings file on disk. */
+/** Sets the directory of the settings files; the destructor sets /dev/null again. There can be no file
+ * below /dev/null, so the settings stay in memory there. */
 class SettingsPath
 {
 public:
