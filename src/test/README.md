@@ -24,6 +24,13 @@ example, to run just the getarg_tests verbosely:
 
 Run `test_bitcoin --help` for the full list.
 
+### GUI tests
+
+Tests that open a dialog are in `src/qt/test/`, in the program `test_yacoin-qt`. It needs a build with the GUI, the wallet and the tests,
+and no display. The tests use no settings file on disk. `make` builds the program only when it is named
+(`make -C src qt/test/test_yacoin-qt`). A new test file goes to `qt_test_test_yacoin_qt_SOURCES` in `src/Makefile.test.include`; the fixture
+`GuiWalletTestingSetup` (`src/qt/test/gui_test_setup.h`) holds a wallet and what a dialog needs.
+
 ### Known defects
 
 A test that pins a known defect uses the known-failure checks of `known_failure.h` instead of asserting today's wrong value.
@@ -44,7 +51,7 @@ configure some other framework (we want as few impediments to creating
 unit tests as possible).
 
 The build system is setup to compile an executable called `test_bitcoin`
-that runs all of the unit tests.  The main source file is called
+that runs all of the unit tests but the GUI tests.  The main source file is called
 test_bitcoin.cpp. To add a new unit test file to our test suite you need 
 to add the file to `src/Makefile.test.include`. The pattern is to create 
 one test file for each class or source file for which you want to create 

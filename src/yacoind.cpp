@@ -101,9 +101,14 @@ bool AppInit(int argc, char* argv[])
 
     try
     {
-        if (!fs::is_directory(GetDataDir(false)))
-        {
-            fprintf(stderr, "Error: Specified data directory \"%s\" does not exist.\n", gArgs.GetArg("-datadir", "").c_str());
+        try {
+            if (!fs::is_directory(GetDataDir(false))) {
+                fprintf(stderr, "Error: Specified data directory \"%s\" does not exist.\n", gArgs.GetArg("-datadir", "").c_str());
+                return false;
+            }
+        } catch (const std::exception& e) {
+            // Nothing has been started yet, so there is nothing to shut down.
+            PrintExceptionContinue(&e, "AppInit()");
             return false;
         }
 
@@ -135,6 +140,10 @@ bool AppInit(int argc, char* argv[])
 
         if (fCommandLine)
         {
+            if (!SetupNetworking()) {
+                fprintf(stderr, "Error: Initializing networking failed\n");
+                return false;
+            }
             int ret = CommandLineRPC(argc, argv);
             exit(ret);
         }

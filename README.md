@@ -50,7 +50,7 @@ the `macos` image builds for x86_64 by default and, with the mode `build-arm64`,
 ./dev.sh container build-low-difficulty      # low-difficulty build, its unit tests and the functional tests listed in test/functional/regtest-excluded-scripts
 ./dev.sh container unit-tests-asan           # all unit test suites under ASan, LSan and UBSan in one build (CI runs one leg per sanitizer)
 ./dev.sh container unit-tests-tsan           # all unit test suites under ThreadSanitizer, as CI's unit-tests-tsan job
-./dev.sh container unit-tests-gcc15          # depends with Qt and the programs with gcc 15, yacoin-qt too, then all unit test suites, as CI's unit-tests-gcc15 job
+./dev.sh container unit-tests-gcc15          # depends with Qt and the programs with gcc 15, yacoin-qt too, then all unit test suites, as CI's unit-tests-gcc15 job does before the GUI tests
 ./dev.sh container unit-tests-clang19        # depends without Qt and the programs with clang 19, then all unit test suites, as CI's unit-tests-clang19 job
 ./dev.sh container functional-tests-asan     # the functional tests of functional-tests except those listed in test/sanitizer_suppressions/asan-excluded-scripts, under ASan, LSan and UBSan, as CI's functional-tests-asan job
 SANITIZE=address ./dev.sh container unit-tests-asan      # one leg of CI's unit-tests-asan (address: ASan and LSan; undefined: UBSan)
