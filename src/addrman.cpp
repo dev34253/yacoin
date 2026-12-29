@@ -483,22 +483,10 @@ void CAddrMan::GetAddr_(std::vector<CAddress>& vAddr)
 
 void CAddrMan::GetAddrInfo_(std::vector<CAddrInfo>& vAddr)
 {
-    unsigned int nNodes = vRandom.size();
-    if (nNodes > ADDRMAN_GETADDR_MAX)
-        nNodes = ADDRMAN_GETADDR_MAX;
-
-    // gather a list of random nodes, skipping those of low quality
-    for (unsigned int n = 0; n < vRandom.size(); n++) {
-        if (vAddr.size() >= nNodes)
-            break;
-
-        int nRndPos = RandomInt(vRandom.size() - n) + n;
-        SwapRandom(n, nRndPos);
-        assert(mapInfo.count(vRandom[n]) == 1);
-
-        const CAddrInfo& ai = mapInfo[vRandom[n]];
-        if (!ai.IsTerrible())
-            vAddr.push_back(ai);
+    // all nodes, skipping those of low quality
+    for (const auto& entry : mapInfo) {
+        if (!entry.second.IsTerrible())
+            vAddr.push_back(entry.second);
     }
 }
 

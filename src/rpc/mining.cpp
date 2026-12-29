@@ -21,13 +21,16 @@
 #include "rpc/blockchain.h"
 #include "rpc/mining.h"
 #include "rpc/server.h"
+#include "sync.h"
 #include "txmempool.h"
+#include "uint256.h"
 #include "util.h"
 #include "utilstrencodings.h"
 #include "validationinterface.h"
 #include "warnings.h"
 #include "wallet/rpcwallet.h"
 
+#include <algorithm>
 #include <memory>
 #include <stdint.h>
 
@@ -35,28 +38,51 @@
 
 extern uint64_t nHashesPerSec;
 
+/** The smoothed spacing of the proof-of-work blocks of a chain up to and including one block */
+struct WorkSpacing {
+    int m_height{-1}; //!< of that block, -1 for none
+    uint256 m_hash;   //!< of that block
+    int64_t m_spacing{30};
+    int64_t m_last_work_time{0}; //!< time of the last proof-of-work block
+};
+
 double GetPoWMHashPS()
 {
+    AssertLockHeld(cs_main);
+
     int nPoWInterval = 72;
-    int64_t nTargetSpacingWorkMin = 30, nTargetSpacingWork = 30;
+    int64_t nTargetSpacingWorkMin = 30;
 
-    CBlockIndex* pindex = chainActive.Genesis();
-    CBlockIndex* pindexPrevWork = chainActive.Genesis();
+    // The state kept between calls belongs to a block KEEP_DEPTH below the tip of an earlier call. A
+    // call continues from that block when it is on the active chain, otherwise from genesis.
+    static const int KEEP_DEPTH = 100;
+    static WorkSpacing kept;
 
-    while (pindex)
-    {
-        if (pindex->IsProofOfWork())
-        {
-            int64_t nActualSpacingWork = pindex->GetBlockTime() - pindexPrevWork->GetBlockTime();
-            nTargetSpacingWork = ((nPoWInterval - 1) * nTargetSpacingWork + nActualSpacingWork + nActualSpacingWork) / (nPoWInterval + 1);
-            nTargetSpacingWork = std::max(nTargetSpacingWork, nTargetSpacingWorkMin);
-            pindexPrevWork = pindex;
-        }
-
-        pindex = chainActive.Next(pindex);
+    WorkSpacing current;
+    const CBlockIndex* kept_block = chainActive[kept.m_height];
+    if (kept_block && kept_block->GetBlockHash() == kept.m_hash) {
+        current = kept;
+    } else if (chainActive.Genesis()) {
+        current.m_last_work_time = chainActive.Genesis()->GetBlockTime();
     }
 
-    return GetDifficulty() * 4294.967296 / nTargetSpacingWork;
+    while (const CBlockIndex* pindex = chainActive[current.m_height + 1]) {
+        if (pindex->IsProofOfWork())
+        {
+            int64_t nActualSpacingWork = pindex->GetBlockTime() - current.m_last_work_time;
+            current.m_spacing = ((nPoWInterval - 1) * current.m_spacing + nActualSpacingWork + nActualSpacingWork) / (nPoWInterval + 1);
+            current.m_spacing = std::max(current.m_spacing, nTargetSpacingWorkMin);
+            current.m_last_work_time = pindex->GetBlockTime();
+        }
+
+        ++current.m_height;
+        if (current.m_height == chainActive.Height() - KEEP_DEPTH) {
+            current.m_hash = pindex->GetBlockHash();
+            kept = current;
+        }
+    }
+
+    return GetDifficulty() * 4294.967296 / current.m_spacing;
 }
 
 UniValue gethashespersec(const JSONRPCRequest& request)

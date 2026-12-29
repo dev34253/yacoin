@@ -117,6 +117,12 @@ Unreleased
 - `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
   file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
   their designers, with their files, license and where the license text is.
+- `getaddrmaninfo` lists all entries of the address manager except those of low quality, no longer at most 2500 chosen at
+  random.
+- `getblockbynumber` gives the error "Block not found on disk" when the block cannot be read from disk.
+- `waitfornewblock`, `waitforblock` and `waitforblockheight` end when the client has closed the connection.
+- `setmocktime` works on regtest only; on the main network it gives an error.
+- `createrawtransaction` refuses a fourth argument.
 - `yacoin-cli`: with `-rpcclienttimeout=0` a call waits up to five years for its answer (the help says "0 for no timeout"); before, it
   ended after 50 seconds without an answer. A negative value now does the same as 0.
 - The generated configuration file has no `port` and `rpcport` lines any more; the ports are the network's defaults. An existing file is
