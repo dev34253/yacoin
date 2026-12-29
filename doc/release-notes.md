@@ -97,6 +97,8 @@ Unreleased
   name starts with it. `NAME*` lists those, as before.
 - `listmytokens` with a negative `start` that goes back beyond the first token starts at the first token; before, the
   list was empty.
+- `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
+  with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
 
 ### Build changes
 

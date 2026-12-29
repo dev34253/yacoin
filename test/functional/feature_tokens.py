@@ -8,10 +8,10 @@ Issue, transfer, transferfromaddress and reissue of YA, sub and unique tokens;
 gettokendata; listmytokens, listtokens, listaddressesbytoken and
 listtokenbalancesbyaddress with their paging arguments; listmytokens by exact
 name and by prefix; IPFS hashes in CIDv0 and CIDv1 form; parameter errors; the
-range of units; the change address of a reissue; the token RPCs before
-activation and when the tip moves back below the activation height; the fee
-lock output of an issue and when it can be spent; raw transfers of a held
-token, whose token outputs must equal its token inputs.
+range of units; the change address of a reissue; transfers of 0; the token
+RPCs before activation and when the tip moves back below the activation
+height; the fee lock output of an issue and when it can be spent; raw
+transfers of a held token, whose token outputs must equal its token inputs.
 """
 
 from decimal import Decimal
@@ -750,6 +750,16 @@ class TokenRPCTest(BitcoinTestFramework):
         for start in (-n - 1, -1000, -2147483648):
             assert_equal(sorted(n0.listmytokens("PAGE*", False, 2, start)), names[:2])
 
+    def zero_quantity_checks(self):
+        self.log.info("Checking transfers of 0 tokens...")
+        n0 = self.nodes[0]
+        to_address = self.nodes[1].getnewaddress()
+        holder = n0.listmytokens("PAGEA*", True)["PAGEA"]["outpoints"][0]["address"]
+        zero_error = "Token Transfer amounts must be greater than 0"
+        assert_raises_rpc_error(-25, zero_error, n0.transfer, "PAGEA", 0, to_address)
+        assert_raises_rpc_error(-25, zero_error, n0.transferfromaddress, "PAGEA", holder, 0, to_address)
+        assert_equal(n0.getrawmempool(), [])
+
     def units_checks(self):
         self.log.info("Checking the range of units in issue and reissue...")
         n0 = self.nodes[0]
@@ -953,6 +963,7 @@ class TokenRPCTest(BitcoinTestFramework):
         self.paging_checks()
         self.exact_name_checks()
         self.negative_start_checks()
+        self.zero_quantity_checks()
         self.units_checks()
         self.reissue_change_checks()
         self.cidv1_checks()

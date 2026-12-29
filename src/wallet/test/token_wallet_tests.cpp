@@ -1024,6 +1024,8 @@ BOOST_AUTO_TEST_CASE(rpc_argument_errors)
             "Unable to reissue token: unit must be between 6 and -1");
     CheckRPCError("reissue", RPCParams("TOKENC", 1, true, "", "notanaddress"), RPC_INVALID_ADDRESS_OR_KEY,
         "Invalid Change Address: Invalid Yacoin address: notanaddress");
+    CheckRPCError("transfer", RPCParams("TOKENA", 0, addrX), RPC_TRANSACTION_ERROR,
+        "Token Transfer amounts must be greater than 0");
     LOCK(wallet->cs_wallet);
     BOOST_CHECK_EQUAL(wallet->mapWallet.size(), transaction_count);
     BOOST_CHECK_EQUAL(wallet->mapAddressBook.size(), address_count);

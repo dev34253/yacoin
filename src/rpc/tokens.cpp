@@ -230,7 +230,7 @@ UniValue issue(const JSONRPCRequest& request)
 
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
     std::pair<int, std::string> error;
 
     CCoinControl crtl;
@@ -315,7 +315,7 @@ UniValue transfer(const JSONRPCRequest& request)
     vTransfers.emplace_back(std::make_pair(transfer, to_address));
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
 
     CCoinControl ctrl;
     ctrl.destChange = yac_change_dest;
@@ -408,7 +408,7 @@ UniValue transferfromaddress(const JSONRPCRequest& request)
     vTransfers.emplace_back(std::make_pair(CTokenTransfer(token_name, nAmount), address));
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
 
     CCoinControl ctrl;
     std::map<std::string, std::vector<COutput> > mapTokenCoins;
@@ -566,7 +566,7 @@ UniValue reissue(const JSONRPCRequest& request)
     std::pair<int, std::string> error;
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
 
     CCoinControl crtl;
     crtl.destChange = DecodeDestination(changeAddress);
