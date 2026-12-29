@@ -513,7 +513,8 @@ void CoinControlDialog::updateLabels(WalletModel *model, QDialog* dialog)
     // tool tips
     QString toolTipDust = tr("This label turns red if any recipient receives an amount smaller than the current dust threshold.");
 
-    QString toolTip4 = tr("Can vary +/- %1 satoshi(s) per input.").arg(*preview.m_fee_vary_per_input);
+    QString toolTip4;
+    if (preview.m_fee_vary_per_input) toolTip4 = tr("Can vary +/- %1 satoshi(s) per input.").arg(*preview.m_fee_vary_per_input);
 
     l3->setToolTip(toolTip4);
     l4->setToolTip(toolTip4);

@@ -7,8 +7,6 @@
 
 #include "amount.h"
 #include "policy/fees.h"
-#include "policy/policy.h"
-#include "wallet/wallet.h"
 
 #include <algorithm>
 #include <optional>
@@ -19,12 +17,13 @@ struct CoinControlPreview {
     CAmount m_fee{0};
     CAmount m_change{0};
     CAmount m_after_fee{0};
-    //! How many units the fee can vary per input whose size is estimated wrong
+    //! How many units the fee can vary per input, whose size is estimated; no value without a selection
     std::optional<double> m_fee_vary_per_input;
 };
 
 /**
- * Estimates fee and change for the selected coins.
+ * Estimates fee and change for the selected coins. The fee starts at the set fee and is raised to
+ * the fee for the estimated size, as the wallet does when it creates a transaction.
  *
  * @param[in] amount        value of the selected coins
  * @param[in] pay_amount    sum of the amounts to pay, 0 if none is entered yet
@@ -35,36 +34,27 @@ struct CoinControlPreview {
  */
 inline CoinControlPreview PreviewCoinControl(CAmount amount, CAmount pay_amount, unsigned int recipients, unsigned int bytes_inputs, bool subtract_fee, CAmount set_fee)
 {
+    const unsigned int OUTPUT_SIZE = 34;
+    const unsigned int FIXED_SIZE = 18; // version 4, time 8, lock time 4, two counts of 1 byte
+
     CoinControlPreview preview;
-    if (bytes_inputs > 0) {
-        // Bytes
-        preview.m_bytes = bytes_inputs + (std::max(recipients, 1u) + 1) * 34 + 10; // always assume +1 output for change here
+    if (bytes_inputs == 0) return preview;
 
-        // in the subtract fee from amount case, we can tell if zero change already and subtract the bytes, so that fee calculation afterwards is accurate
-        if (subtract_fee && amount - pay_amount == 0) preview.m_bytes -= 34;
-
-        // Fee
-        preview.m_fee = std::max<CAmount>(set_fee * (1 + int64_t(preview.m_bytes) / 1000), GetMinFee(preview.m_bytes));
-
-        if (pay_amount > 0) {
-            preview.m_change = amount - pay_amount;
-            if (!subtract_fee) preview.m_change -= preview.m_fee;
-
-            // Never create dust outputs; if we would, just add the dust to the fee.
-            if (preview.m_change > 0 && preview.m_change < MIN_CHANGE && IsDust(CTxOut(preview.m_change, CScript()))) {
-                preview.m_fee += preview.m_change;
-                preview.m_change = 0;
-                if (subtract_fee) preview.m_bytes -= 34; // we didn't detect lack of change above
-            }
-
-            if (preview.m_change == 0 && !subtract_fee) preview.m_bytes -= 34;
-        }
-
-        // after fee
-        preview.m_after_fee = std::max<CAmount>(amount - preview.m_fee, 0);
+    // The fee only rises and a change output can only go away, so this ends
+    preview.m_fee = set_fee;
+    while (true) {
+        if (pay_amount > 0) preview.m_change = amount - pay_amount - (subtract_fee ? 0 : preview.m_fee);
+        // The wallet makes a change output for any change above 0. Without an amount to pay, count one
+        const bool change_output = pay_amount == 0 || preview.m_change > 0;
+        preview.m_bytes = bytes_inputs + (std::max(recipients, 1u) + change_output) * OUTPUT_SIZE + FIXED_SIZE;
+        const CAmount needed_fee = std::max<CAmount>(preview.m_bytes * set_fee / 1000, GetMinFee(preview.m_bytes));
+        if (preview.m_fee >= needed_fee) break;
+        preview.m_fee = needed_fee;
     }
-    // how many satoshis the estimated fee can vary per byte we guess wrong
-    preview.m_fee_vary_per_input = double(preview.m_fee) / preview.m_bytes;
+    preview.m_after_fee = std::max<CAmount>(amount - preview.m_fee, 0);
+
+    // The size of a signature varies. That changes the fee only once it is above the set fee
+    preview.m_fee_vary_per_input = preview.m_fee > set_fee ? std::max(set_fee, MIN_TX_FEE) / 1000.0 : 0;
     return preview;
 }
 
