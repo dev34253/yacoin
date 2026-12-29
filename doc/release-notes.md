@@ -84,6 +84,8 @@ Unreleased
   send would be possible with such a coin, the error says so. The balances and `listunspent` still show these coins.
 - A token transaction without YAC change keeps the reserved key when one of its outputs pays to it. Before, the key went
   back to the key pool and could be used for a later address.
+- `sendtoaddress` and `sendmany` fail with `Transaction too large` when the transaction is too large for the wallet;
+  before, the error message was empty.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs

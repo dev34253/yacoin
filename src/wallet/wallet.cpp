@@ -3358,17 +3358,25 @@ bool CWallet::CreateTransactionAll(
     const CReissueToken& reissueToken, const ETokenType& tokenType, bool sign)
 {
     /** YAC_TOKEN START */
-    if (!AreTokensDeployed() && (fTransferToken || fNewToken || fReissueToken))
+    if (!AreTokensDeployed() && (fTransferToken || fNewToken || fReissueToken)) {
+        strFailReason = _("Token transactions are not active yet");
         return false;
+    }
 
-    if (fNewToken && (tokens.size() < 1 || !IsValidDestination(destination)))
+    if (fNewToken && (tokens.size() < 1 || !IsValidDestination(destination))) {
+        strFailReason = _("The new token is missing or its destination address is not valid");
         return error("%s : Tried creating a new token transaction and the token was null or the destination was invalid", __func__);
+    }
 
-    if ((fNewToken && fTransferToken) || (fReissueToken && fTransferToken) || (fReissueToken && fNewToken))
+    if ((fNewToken && fTransferToken) || (fReissueToken && fTransferToken) || (fReissueToken && fNewToken)) {
+        strFailReason = _("Only one type of token transaction is allowed per transaction");
         return error("%s : Only one type of token transaction allowed per transaction", __func__);
+    }
 
-    if (fReissueToken && (reissueToken.IsNull() || !IsValidDestination(destination)))
+    if (fReissueToken && (reissueToken.IsNull() || !IsValidDestination(destination))) {
+        strFailReason = _("The reissue data is missing or the destination address is not valid");
         return error("%s : Tried reissuing an token and the reissue data was null or the destination was invalid", __func__);
+    }
     /** YAC_TOKEN END */
 
     CAmount nValue = 0; // Contains YAC amount, not token amount
@@ -3701,8 +3709,10 @@ bool CWallet::CreateTransactionAll(
 
                 // Limit size
                 unsigned int nBytes = ::GetSerializeSize(txNew, SER_NETWORK, PROTOCOL_VERSION);
-                if (nBytes >= (2*GetMaxSize(MAX_BLOCK_SIZE_GEN)/3) )
+                if (nBytes >= (2 * GetMaxSize(MAX_BLOCK_SIZE_GEN) / 3)) {
+                    strFailReason = _("Transaction too large");
                     return false;
+                }
 
                 // Check that enough fee is included
                 // nPayFee is the min transaction fee is set by user. There are two methods to set nPayFee:

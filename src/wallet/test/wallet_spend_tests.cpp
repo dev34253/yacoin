@@ -193,16 +193,22 @@ BOOST_AUTO_TEST_CASE(create_transaction_failures)
     const CNewToken token;
     {
         ValueGuard<int32_t> notActive(nTokenSupportBlockNumber, chainActive.Height() + 10);
+        strFailReason.clear();
         BOOST_CHECK(!wallet->CreateTransactionWithTransferToken({CRecipient{other, COIN, false}}, wtx, reservekey, nFee,
                                                                 nChangePos, strFailReason, CCoinControl()));
+        BOOST_CHECK_EQUAL(strFailReason, "Token transactions are not active yet");
     }
+    strFailReason.clear();
     BOOST_CHECK(!wallet->CreateTransactionAll({CRecipient{other, COIN, false}}, wtx, reservekey, nFee, nChangePos,
                                               strFailReason, CCoinControl(), nullptr, false, false, token, dest, false,
                                               true, CReissueToken(), ETokenType::REISSUE));
+    BOOST_CHECK_EQUAL(strFailReason, "The reissue data is missing or the destination address is not valid");
 
     // Two token flags at once are refused: new and transfer, reissue and transfer, reissue and new
     const CReissueToken reissue("TOKEN", COIN, 0, 1, "");
+    const std::string onlyOneType = "Only one type of token transaction is allowed per transaction";
     const auto createWithFlags = [&](bool fNew, bool fTransfer, bool fReissue) {
+        strFailReason.clear();
         return wallet->CreateTransactionAll({CRecipient{other, COIN, false}}, wtx, reservekey, nFee, nChangePos,
                                             strFailReason, CCoinControl(), nullptr, false, fNew, token, dest, fTransfer,
                                             fReissue, reissue, ETokenType::REISSUE);
@@ -210,12 +216,15 @@ BOOST_AUTO_TEST_CASE(create_transaction_failures)
     bool created = true;
     BOOST_CHECK_NO_THROW(created = createWithFlags(true, true, false));
     BOOST_CHECK(!created);
+    BOOST_CHECK_EQUAL(strFailReason, onlyOneType);
     created = true;
     BOOST_CHECK_NO_THROW(created = createWithFlags(false, true, true));
     BOOST_CHECK(!created);
+    BOOST_CHECK_EQUAL(strFailReason, onlyOneType);
     created = true;
     BOOST_CHECK_NO_THROW(created = createWithFlags(true, false, true));
     BOOST_CHECK(!created);
+    BOOST_CHECK_EQUAL(strFailReason, onlyOneType);
 
     // Without a change address and with a locked wallet whose keypool is empty
     CWallet locked;
@@ -281,6 +290,19 @@ BOOST_AUTO_TEST_CASE(coins_later_than_the_transaction)
     r = Create(*wallet, tooMuch);
     BOOST_CHECK(!r.ok);
     BOOST_CHECK_EQUAL(r.strFailReason, "Insufficient funds");
+}
+
+BOOST_AUTO_TEST_CASE(transaction_too_large)
+{
+    // Many outputs: above the limit the transaction is refused, well below it it is created
+    Fund(100 * COIN);
+    const CRecipient recipient{GetScriptForDestination(NewWalletTestKey().GetPubKey().GetID()), COIN / 1000, false};
+    CreateResult r = Create(*wallet, std::vector<CRecipient>(5000, recipient));
+    BOOST_CHECK(!r.ok);
+    BOOST_CHECK_EQUAL(r.strFailReason, "Transaction too large");
+    r = Create(*wallet, std::vector<CRecipient>(1000, recipient));
+    BOOST_REQUIRE_MESSAGE(r.ok, r.strFailReason);
+    BOOST_CHECK_EQUAL(r.tx->vout.size(), 1001U); // and the change
 }
 
 BOOST_AUTO_TEST_CASE(send_money_rejected_by_mempool)
