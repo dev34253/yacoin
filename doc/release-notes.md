@@ -86,6 +86,13 @@ Unreleased
 - `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
   file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
   their designers, with their files, license and where the license text is.
+- `issue` refuses a `units` value outside 0 to 6, such as 256, with -8 ("Invalid parameter: units must be between
+  0-6."); before, another value was used for some of them, such as 0 for 256.
+- `reissue` refuses a `new_units` value outside -1 to 6, such as 258, with -8 ("Unable to reissue token: unit must be
+  between 6 and -1"); before, the error was -25 with a longer text, or, for some values such as 258, another value was
+  used.
+- `reissue` refuses an invalid `change_address` with -5; before, it was ignored and the change went to a new address of
+  the wallet.
 
 ### Build changes
 

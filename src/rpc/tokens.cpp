@@ -147,6 +147,9 @@ UniValue issue(const JSONRPCRequest& request)
     int units = 0;
     if (request.params.size() > 2)
         units = request.params[2].get_int();
+    if (units < MIN_UNIT || units > MAX_UNIT) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter: units must be between 0-6.");
+    }
 
     // reissuable
     bool reissuable = tokenType != ETokenType::UNIQUE;
@@ -494,6 +497,23 @@ UniValue reissue(const JSONRPCRequest& request)
         reissuable = request.params[2].get_bool();
     }
 
+    // change_address
+    std::string changeAddress = "";
+    if (request.params.size() > 4)
+        changeAddress = request.params[4].get_str();
+    if (!changeAddress.empty() && !IsValidDestination(DecodeDestination(changeAddress))) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Change Address: Invalid Yacoin address: " + changeAddress);
+    }
+
+    // new_units, where -1 keeps the token's units
+    int newUnits = -1;
+    if (request.params.size() > 5) {
+        newUnits = request.params[5].get_int();
+    }
+    if (newUnits < -1 || newUnits > MAX_UNIT) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unable to reissue token: unit must be between 6 and -1");
+    }
+
     // to_address
     std::string address = "";
     if (request.params.size() > 3)
@@ -522,17 +542,6 @@ UniValue reissue(const JSONRPCRequest& request)
         pwallet->SetAddressBook(keyID, strAccount, "receive");
 
         address = EncodeDestination(keyID);
-    }
-
-    // change_address
-    std::string changeAddress =  "";
-    if (request.params.size() > 4)
-        changeAddress = request.params[4].get_str();
-
-    // new_units
-    int newUnits = -1;
-    if (request.params.size() > 5) {
-        newUnits = request.params[5].get_int();
     }
 
     // new_ipfs

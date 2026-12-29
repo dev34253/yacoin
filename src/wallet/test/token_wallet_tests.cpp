@@ -4,8 +4,8 @@
 
 // Token transactions built by the wallet (CreateTokenTransaction,
 // CreateReissueTokenTransaction, CreateTransferTokenTransaction), mined on a
-// regtest chain, and the wallet's token balances and the token DB listings
-// that follow from them.
+// regtest chain, the wallet's token balances and the token DB listings that
+// follow from them, and the arguments of the token RPCs that use the wallet.
 
 #include "base58.h"
 #include "consensus/validation.h"
@@ -23,6 +23,7 @@
 #include "wallet/wallet.h"
 
 #include "test/known_failure.h"
+#include "test/rpc_test_util.h"
 #include "test/test_bitcoin.h"
 #include "test/token_test_util.h"
 
@@ -999,6 +1000,32 @@ BOOST_AUTO_TEST_CASE(select_token_coins)
             ++nSamePairs;
     }
     BOOST_CHECK_NE(nSamePairs, 5);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_argument_errors)
+{
+    Fund(std::vector<std::pair<CTxDestination, CAmount>>(16, {fundDest, 2 * L}));
+    for (const char* name : {"TOKENA", "TOKENB", "TOKENC"})
+        Issue({CNewToken(name, 10 * COIN, 0, 1, 0, "")}, tokenAddress);
+
+    size_t transaction_count, address_count;
+    {
+        LOCK(wallet->cs_wallet);
+        transaction_count = wallet->mapWallet.size();
+        address_count = wallet->mapAddressBook.size();
+    }
+    for (const int units : {-1, 7, 256, 262})
+        CheckRPCError("issue", RPCParams("UNITS", 1, units, true, false, "", tokenAddress), RPC_INVALID_PARAMETER,
+            "Invalid parameter: units must be between 0-6.");
+    for (const auto& reissue : {std::make_pair("TOKENA", -2), std::make_pair("TOKENA", 7), std::make_pair("TOKENA", 255),
+             std::make_pair("TOKENB", 258)})
+        CheckRPCError("reissue", RPCParams(reissue.first, 1, true, "", "", reissue.second), RPC_INVALID_PARAMETER,
+            "Unable to reissue token: unit must be between 6 and -1");
+    CheckRPCError("reissue", RPCParams("TOKENC", 1, true, "", "notanaddress"), RPC_INVALID_ADDRESS_OR_KEY,
+        "Invalid Change Address: Invalid Yacoin address: notanaddress");
+    LOCK(wallet->cs_wallet);
+    BOOST_CHECK_EQUAL(wallet->mapWallet.size(), transaction_count);
+    BOOST_CHECK_EQUAL(wallet->mapAddressBook.size(), address_count);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
