@@ -8,11 +8,13 @@ Test the following RPCs:
     - gettimechaininfo
     - getbestblockhash, getbestblockhashsha256
     - getblockhash
-    - getblock (verbosity, money supply), getblockbynumber
+    - getblock (verbosity, money supply), getblockbynumber (also of a block
+      that cannot be read from disk)
     - getblockheader (verbose and hex)
     - getdifficulty
     - gettxout (confirmed, spent in the mempool, mempool outputs)
-    - waitfornewblock, waitforblock, waitforblockheight
+    - waitfornewblock, waitforblock, waitforblockheight: answers, timeouts,
+      and a client that closes its connection
     - getchaintxstats (including two blocks with the same time)
     - calculatescrypthash, calculateblockhash
     - verifychain
@@ -26,6 +28,8 @@ Tests correspond to code in rpc/blockchain.cpp.
 
 from decimal import Decimal
 import json
+import os
+import socket
 import threading
 import time
 
@@ -35,12 +39,15 @@ from test_framework.util import (
     assert_raises_rpc_error,
     assert_is_hex_string,
     assert_is_hash_string,
+    get_auth_cookie,
     get_rpc_proxy,
     raw_rpc,
+    rpc_port,
     rpc_url,
+    str_to_b64str,
     wait_until,
 )
-from test_framework.blocktools import TIME_GENESIS_BLOCK
+from test_framework.blocktools import TIME_GENESIS_BLOCK, create_block_yac, solve_block
 from test_framework.messages import CBlock, CBlockHeader, FromHex, hash256, uint256_from_compact
 
 # The main network's chain transaction data (chainparams.cpp): time, transaction
@@ -48,6 +55,9 @@ from test_framework.messages import CBlock, CBlockHeader, FromHex, hash256, uint
 CHAIN_TX_TIME = 1749704574
 CHAIN_TX_COUNT = 2525586
 CHAIN_TX_RATE = 0.0005
+
+# Seconds the node has for its answer after a client closed its connection.
+ANSWER_TIMEOUT = 30
 
 
 class BlockchainTest(BitcoinTestFramework):
@@ -76,6 +86,7 @@ class BlockchainTest(BitcoinTestFramework):
         # These add blocks.
         self._test_gettxout()
         self._test_waitfor()
+        self._test_waitfor_client_disconnects()
         self._test_getchaintxstats_same_time()
         assert_equal(self.nodes[0].gettimechaininfo()['verificationprogress'], 1)
         self._test_verificationprogress_main()
@@ -277,6 +288,17 @@ class BlockchainTest(BitcoinTestFramework):
         for height in [-1, 41]:
             assert_raises_rpc_error(-1, "Block number out of range.", node.getblockbynumber, height)
 
+        self.log.info("getblockbynumber of a block that cannot be read from disk")
+        block = node.getblockbynumber(20)
+        block_file = node.chain_path('blocks', 'blk00000.dat')
+        os.rename(block_file, block_file + '.moved')
+        try:
+            for args in [(20,), (20, False), (20, True)]:
+                assert_raises_rpc_error(-1, "Block not found on disk", node.getblockbynumber, *args)
+        finally:
+            os.rename(block_file + '.moved', block_file)
+        assert_equal(node.getblockbynumber(20), block)
+
     def _test_calculatescrypthash(self):
         self.log.info("Test calculatescrypthash")
         node = self.nodes[0]
@@ -363,20 +385,79 @@ class BlockchainTest(BitcoinTestFramework):
         assert_equal(node.waitforblock(tip['hash'], 100), tip)
         assert_equal(node.waitforblock(tip['hash']), tip)
 
-        result = {}
+        results = {}
 
-        def wait():
+        def wait(method, *params):
             proxy = get_rpc_proxy(rpc_url(node.datadir, 0, node.chain, None), 0, timeout=90)
-            result['tip'] = proxy.waitfornewblock(60000)
-        thread = threading.Thread(target=wait)
-        thread.start()
-        wait_until(lambda: 'waitfornewblock' in [c['method'] for c in node.getrpcinfo()['active_commands']])
-        new_hash = self.mine_with_mocktime(node, 1)[0]
-        thread.join()
-        assert_equal(result['tip'], {'hash': new_hash, 'height': tip['height'] + 1})
+            start = time.monotonic()
+            answer = getattr(proxy, method)(*params)
+            results[method] = (answer, time.monotonic() - start)
+
+        def start_waiting(*calls):
+            results.clear()
+            threads = [threading.Thread(target=wait, args=call) for call in calls]
+            for thread in threads:
+                thread.start()
+            return threads
+
+        self.log.info("A timeout of more than a second ends on time")
+        for thread in start_waiting(('waitfornewblock', 2500), ('waitforblock', '00' * 32, 2500),
+                                    ('waitforblockheight', tip['height'] + 1, 2500)):
+            thread.join()
+        assert_equal(sorted(results), ['waitforblock', 'waitforblockheight', 'waitfornewblock'])
+        for answer, seconds in results.values():
+            assert_equal(answer, tip)
+            assert 2.5 <= seconds < 60, seconds
+
+        self.log.info("Clients that stay connected get their answer when a block comes")
+        self.set_mocktime(self.mocktime + 60)
+        block = solve_block(node, create_block_yac(node, prev=tip['hash'], ntime=self.mocktime))
+        threads = start_waiting(('waitfornewblock',), ('waitforblock', block.hash, 60000),
+                                ('waitforblockheight', tip['height'] + 1))
+        wait_until(lambda: len(node.getrpcinfo()['active_commands']) == 4)
+        time.sleep(2.5)
+        assert_equal(results, {})
+        assert_equal(node.submitblock(block.serialize().hex()), None)
+        tip = {'hash': block.hash, 'height': tip['height'] + 1}
+        for thread in threads:
+            thread.join()
+        assert_equal({method: answer for method, (answer, _) in results.items()},
+                     {'waitfornewblock': tip, 'waitforblock': tip, 'waitforblockheight': tip})
 
         self.restart_node(0)
-        assert_equal(node.waitfornewblock(100), {'hash': new_hash, 'height': tip['height'] + 1})
+        assert_equal(node.waitfornewblock(100), tip)
+
+    def _test_waitfor_client_disconnects(self):
+        self.log.info("waitfornewblock, waitforblock and waitforblockheight end when the client has closed the connection")
+        node = self.nodes[0]
+        # One thread for the RPC calls: the next call is answered once the
+        # one before it has ended.
+        self.restart_node(0, ['-rpcthreads=1', '-debug=rpc'])
+        height = node.getblockcount()
+        for method, params in [('waitfornewblock', []), ('waitforblock', ['00' * 32]), ('waitforblockheight', [height + 1000])]:
+            for timeout in [[], [600000]]:
+                self._send_and_close(method, params + timeout)
+                proxy = get_rpc_proxy(rpc_url(node.datadir, 0, node.chain, None), 0, timeout=ANSWER_TIMEOUT)
+                try:
+                    assert_equal(proxy.getblockcount(), height)
+                except Exception as e:
+                    # Stop the node without RPC.
+                    node.process.kill()
+                    node.wait_for_exit()
+                    raise AssertionError("no answer after the client of %s %s closed the connection: %r" % (method, params + timeout, e))
+        self.restart_node(0)
+
+    def _send_and_close(self, method, params):
+        """Send a call on a connection of its own and close the connection
+        while the node works on the call."""
+        node = self.nodes[0]
+        body = json.dumps({'method': method, 'params': params, 'id': 1}).encode('utf-8')
+        credentials = str_to_b64str('%s:%s' % get_auth_cookie(node.datadir, node.chain))
+        header = 'POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nContent-Length: %d\r\n\r\n' % (credentials, len(body))
+        with socket.create_connection(('127.0.0.1', rpc_port(0))) as connection:
+            with node.assert_debug_log(['ThreadRPCServer method=%s\n' % method], timeout=ANSWER_TIMEOUT):
+                connection.sendall(header.encode('utf-8') + body)
+            time.sleep(0.5)
 
     def _test_getchaintxstats_same_time(self):
         self.log.info("Test getchaintxstats for a block with its parent's time")

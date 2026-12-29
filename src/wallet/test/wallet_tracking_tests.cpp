@@ -550,6 +550,45 @@ BOOST_AUTO_TEST_CASE(stake_and_non_final_transactions)
     BOOST_CHECK_EQUAL(coin.ToString(), strprintf("COutput(%s, 1, 1) [%s]", stakeTx.GetHash().ToString(), FormatMoney(5 * COIN)));
 }
 
+BOOST_AUTO_TEST_CASE(immature_stake_credit)
+{
+    // An immature coinstake-shaped wallet transaction, in the wallet that has the key and in one
+    // that only watches its script
+    std::unique_ptr<CWallet> watcher = NewMockWallet("wallet_chain_watcher.dat");
+    BOOST_REQUIRE(watcher->AddWatchOnly(script, 1));
+    CTransaction stakeTx = PaymentTx({CTxOut(0, CScript()), CTxOut(5 * COIN, script)});
+    BOOST_REQUIRE(stakeTx.IsCoinStake());
+    for (CWallet* w : {wallet.get(), watcher.get()}) {
+        CWalletTx stake = WalletTx(*w, stakeTx);
+        stake.SetMerkleBranch(chainActive.Tip(), 1);
+        BOOST_REQUIRE(w->AddToWallet(stake));
+    }
+    auto ToMaturity = [&]() {
+        LOCK(cs_main);
+        return Wtx(stakeTx.GetHash()).GetBlocksToMaturity();
+    };
+    auto CheckImmature = [&](CAmount nExpected) {
+        LOCK2(cs_main, wallet->cs_wallet);
+        BOOST_CHECK_EQUAL(Wtx(stakeTx.GetHash()).GetImmatureCredit(), nExpected);
+        BOOST_CHECK_EQUAL(wallet->GetImmatureBalance(), nExpected);
+        BOOST_CHECK_EQUAL(wallet->GetImmatureWatchOnlyBalance(), 0);
+        LOCK(watcher->cs_wallet);
+        BOOST_CHECK_EQUAL(watcher->mapWallet.at(stakeTx.GetHash()).GetImmatureWatchOnlyCredit(), nExpected);
+        BOOST_CHECK_EQUAL(watcher->GetImmatureWatchOnlyBalance(), nExpected);
+        BOOST_CHECK_EQUAL(watcher->GetImmatureBalance(), 0);
+    };
+
+    // It counts until the last block before it is mature
+    BOOST_REQUIRE_GT(ToMaturity(), 1);
+    CheckImmature(5 * COIN);
+    while (ToMaturity() > 1)
+        Mine({});
+    CheckImmature(5 * COIN);
+    Mine({});
+    BOOST_REQUIRE_EQUAL(ToMaturity(), 0);
+    CheckImmature(0);
+}
+
 BOOST_AUTO_TEST_CASE(trust_of_unconfirmed_spends)
 {
     const CKey watchKey = NewWalletTestKey();

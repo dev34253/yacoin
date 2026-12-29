@@ -93,6 +93,16 @@ Unreleased
     refused, its permissions, so other users may be able to read the keys in it. Where that file belongs to another
     user and its folder has the sticky bit, as `/tmp` has, the backup fails instead.
   - A backup onto an existing target that is neither a regular file nor a directory fails.
+- A send leaves out coins whose transaction has a later time than the new transaction, which may not spend them. If the
+  send would be possible with such a coin, the error says so. The balances and `listunspent` still show these coins.
+- A token transaction without YAC change keeps the reserved key when one of its outputs pays to it. Before, the key went
+  back to the key pool and could be used for a later address.
+- `sendtoaddress` and `sendmany` fail with `Transaction too large` when the transaction is too large for the wallet;
+  before, the error message was empty.
+- The immature balance (`immature_balance` of `getwalletinfo`, and the GUI) also counts a stake that is not mature yet,
+  as it counts a coinbase.
+- `sendtoaddress`, `sendmany` and the GUI refuse to take the fee from an amount that is not larger than the part of the
+  fee it pays, with `The transaction amount is too small to pay the fee`. Such a send is no longer stored in the wallet.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
@@ -107,6 +117,12 @@ Unreleased
 - `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
   file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
   their designers, with their files, license and where the license text is.
+- `getaddrmaninfo` lists all entries of the address manager except those of low quality, no longer at most 2500 chosen at
+  random.
+- `getblockbynumber` gives the error "Block not found on disk" when the block cannot be read from disk.
+- `waitfornewblock`, `waitforblock` and `waitforblockheight` end when the client has closed the connection.
+- `setmocktime` works on regtest only; on the main network it gives an error.
+- `createrawtransaction` refuses a fourth argument.
 - `yacoin-cli`: with `-rpcclienttimeout=0` a call waits up to five years for its answer (the help says "0 for no timeout"); before, it
   ended after 50 seconds without an answer. A negative value now does the same as 0.
 - The generated configuration file has no `port` and `rpcport` lines any more; the ports are the network's defaults. An existing file is

@@ -8,6 +8,7 @@
 Tests correspond to code in rpc/net.cpp: getconnectioncount, getnettotals,
 getnetworkinfo, setnetworkactive, addnode, getaddednodeinfo, getpeerinfo,
 ping, disconnectnode and getaddrmaninfo, with the shapes of their results.
+getaddrmaninfo lists all entries, also with more than 2500 of them.
 
 The nodes run with -discover=0 (no machine-dependent local addresses),
 -listenonion=0 (no Tor control port changing the onion network) and
@@ -78,6 +79,7 @@ class NetTest(BitcoinTestFramework):
         self._test_ping()
         self._test_disconnectnode()
         self._test_getaddrmaninfo()
+        self._test_getaddrmaninfo_many_entries()
 
     def _test_connection_count(self):
         # connect_nodes connects each node to the other
@@ -276,6 +278,33 @@ class NetTest(BitcoinTestFramework):
         assert_raises_rpc_error(-1, "JSON value is not a string as expected", node.getaddrmaninfo, 5)
         assert_raises_rpc_error(-1, "getaddrmaninfo [networkType]", node.getaddrmaninfo, "ipv4", "ipv6")
         node.disconnect_p2ps()
+
+    def _test_getaddrmaninfo_many_entries(self):
+        node = self.nodes[0]
+        self.log.info('getaddrmaninfo lists all entries of the address manager')
+        peer = node.add_p2p_connection(P2PInterface())
+        for first in range(0, 6000, 1000):
+            msg = msg_addr()
+            for i in range(first, first + 1000):
+                addr = CAddress()
+                addr.time = self.mocktime - 100
+                addr.nServices = NODE_NETWORK
+                addr.ip = "%d.%d.7.1" % (30 + i // 200, i % 200)
+                addr.port = 7688
+                msg.addrs.append(addr)
+            peer.send_and_ping(msg)
+        node.disconnect_p2ps()
+
+        result = node.getaddrmaninfo()
+        size = result[-1]["size: "]
+        assert_greater_than(size, 2500)
+        addresses = sorted(entry['address'] for entry in result[:-1])
+        assert_equal(len(set(addresses)), size)
+        assert_equal(sorted(entry['address'] for entry in node.getaddrmaninfo()[:-1]), addresses)
+        # The node loads as many as it listed.
+        with node.assert_debug_log(["Loaded %d addresses from peers.dat" % size]):
+            self.restart_node(0)
+        assert_equal(node.getaddrmaninfo()[-1], {"size: ": size})
 
 
 if __name__ == '__main__':

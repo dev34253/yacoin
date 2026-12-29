@@ -14,6 +14,7 @@
 #include "miner.h"
 #include "net.h"
 #include "pow.h"
+#include "random.h"
 #include "rpc/blockchain.h"
 #include "rpc/mining.h"
 #include "rpc/protocol.h"
@@ -23,10 +24,12 @@
 #include "validation.h"
 #include "warnings.h"
 
+#include "test/consensus_test_util.h"
 #include "test/known_failure.h"
 #include "test/rpc_test_util.h"
 #include "test/test_bitcoin.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -131,12 +134,47 @@ struct CountingReserveScript : public CReserveScript {
     void KeepScript() override { ++nKept; }
 };
 
-/** Takes g_connman away while it lives */
-struct NoConnman {
-    std::unique_ptr<CConnman> saved;
-    NoConnman() { saved.swap(g_connman); }
-    ~NoConnman() { saved.swap(g_connman); }
-};
+/** The network hash rate from the smoothed spacing of the proof-of-work blocks, computed from genesis */
+double PoWMHashPSFromGenesis()
+{
+    LOCK(cs_main);
+    int64_t spacing = 30;
+    const CBlockIndex* previous_work = chainActive.Genesis();
+    for (const CBlockIndex* entry = previous_work; entry; entry = chainActive.Next(entry)) {
+        if (!entry->IsProofOfWork()) continue;
+        const int64_t actual_spacing = entry->GetBlockTime() - previous_work->GetBlockTime();
+        spacing = std::max<int64_t>((71 * spacing + 2 * actual_spacing) / 73, 30);
+        previous_work = entry;
+    }
+    return GetDifficulty() * 4294.967296 / spacing;
+}
+
+double PoWMHashPS()
+{
+    LOCK(cs_main);
+    return GetPoWMHashPS();
+}
+
+/** Appends count entries to tip, about half of them proof-of-stake entries, with random times.
+ * Their hashes are random, so no two entries of the process have the same one. */
+CBlockIndex* ExtendAtRandom(SyntheticChain& chain, CBlockIndex* tip, int count)
+{
+    static const std::vector<int> spacings{-50, 1, 30, 60, 600, 5000};
+    for (int i = 0; i < count; ++i) {
+        tip = chain.Add(tip, tip->GetBlockTime() + spacings[InsecureRandRange(spacings.size())], TEST_BITS);
+        if (InsecureRandBool()) tip->SetProofOfStake();
+        chain.Register(tip, GetRandHash());
+    }
+    return tip;
+}
+
+CBlockIndex* Ancestor(CBlockIndex* entry, int depth)
+{
+    for (; depth > 0; --depth) {
+        entry = entry->pprev;
+    }
+    return entry;
+}
 
 } // namespace
 
@@ -279,6 +317,100 @@ BOOST_AUTO_TEST_CASE(pow_mhash_per_second)
     BOOST_CHECK(fRate <= GetDifficulty() * 4294.967296 / 30);
     // Longer than 30 s here: genesis is far older than the blocks after it
     BOOST_CHECK(fRate < GetDifficulty() * 4294.967296 / 30);
+}
+
+/* The hash rate is the one computed from genesis, whatever the chain of the call before was */
+BOOST_FIXTURE_TEST_CASE(pow_mhash_per_second_is_the_value_from_genesis, TestingSetup)
+{
+    SyntheticChain chain;
+    int above_minimum_spacing = 0;
+    const auto check = [&](CBlockIndex* tip) {
+        chain.SetActiveTip(tip);
+        const double expected = PoWMHashPSFromGenesis();
+        BOOST_CHECK_EQUAL(PoWMHashPS(), expected);
+        // The second call finds the chain unchanged
+        BOOST_CHECK_EQUAL(PoWMHashPS(), expected);
+        if (expected < GetDifficulty() * 4294.967296 / 30) ++above_minimum_spacing;
+    };
+
+    // Every height up to 250, block by block
+    CBlockIndex* tip = chain.Genesis();
+    check(tip);
+    for (int height = 1; height <= 250; ++height) {
+        tip = ExtendAtRandom(chain, tip, 1);
+        check(tip);
+    }
+    // Many blocks at once, then reorganisations of several depths onto shorter, equal and longer chains
+    tip = ExtendAtRandom(chain, tip, 300);
+    check(tip);
+    for (const int depth : {1, 2, 99, 100, 101, 102, 250}) {
+        for (const int change : {-1, 0, 1, 120}) {
+            tip = ExtendAtRandom(chain, Ancestor(tip, depth), depth + change);
+            check(tip);
+        }
+    }
+    // Two chains of the same height without a common entry above genesis, in turn
+    CBlockIndex* const other = ExtendAtRandom(chain, chain.Genesis(), tip->nHeight);
+    for (int round = 0; round < 2; ++round) {
+        check(other);
+        check(tip);
+    }
+    // A chain that ends below the ones before
+    check(Ancestor(tip, tip->nHeight - 50));
+    check(chain.Genesis());
+    BOOST_CHECK(above_minimum_spacing > 100);
+
+    // An empty chain has the lowest difficulty and spacing
+    chain.SetActiveTip(nullptr);
+    BOOST_CHECK_EQUAL(PoWMHashPS(), 4294.967296 / 30);
+    check(tip);
+}
+
+/* A call continues from the block that the call before kept, 100 blocks below its tip, when that block
+ * is on the active chain, otherwise from genesis: it does not see a changed time of an entry below */
+BOOST_FIXTURE_TEST_CASE(pow_mhash_per_second_continues_from_the_kept_block, TestingSetup)
+{
+    SyntheticChain chain;
+    const auto extend = [&](CBlockIndex* tip, int count) {
+        for (int i = 0; i < count; ++i) {
+            tip = chain.Add(tip, tip->GetBlockTime() + 60, TEST_BITS);
+            chain.Register(tip, GetRandHash());
+        }
+        return tip;
+    };
+    CBlockIndex* const tip = extend(chain.Genesis(), 300);
+    CBlockIndex* const kept = Ancestor(tip, 100);
+    chain.SetActiveTip(tip);
+    const double before = PoWMHashPS();
+    BOOST_CHECK_EQUAL(before, PoWMHashPSFromGenesis());
+
+    // The block after an entry moved back in time has a long spacing. Only a walk from below it sees that.
+    CBlockIndex* const below = kept->pprev;
+    const int64_t saved_time = below->nTime;
+    const int64_t moved_time = saved_time - 1000000;
+    below->nTime = moved_time;
+    BOOST_CHECK(PoWMHashPSFromGenesis() < before);
+    BOOST_CHECK_EQUAL(PoWMHashPS(), before);
+
+    // The kept block stays on the active chain when the 100 blocks above it are replaced
+    const auto check_continues = [&](CBlockIndex* new_tip) {
+        chain.SetActiveTip(new_tip);
+        below->nTime = saved_time;
+        const double expected = PoWMHashPSFromGenesis();
+        below->nTime = moved_time;
+        BOOST_CHECK(PoWMHashPSFromGenesis() < expected);
+        BOOST_CHECK_EQUAL(PoWMHashPS(), expected);
+    };
+    check_continues(extend(Ancestor(tip, 1), 1));
+    check_continues(extend(kept, 100));
+    check_continues(kept);
+
+    // With the kept block replaced as well, the call starts from genesis
+    below->nTime = saved_time;
+    chain.SetActiveTip(extend(below, 101));
+    below->nTime = moved_time;
+    BOOST_CHECK(PoWMHashPS() < before);
+    BOOST_CHECK_EQUAL(PoWMHashPS(), PoWMHashPSFromGenesis());
 }
 
 /* getsubsidy: the next block's reward for the next target, or for the target given */
