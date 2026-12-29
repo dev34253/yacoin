@@ -184,6 +184,7 @@ Unreleased
   used to end with an error.
 - `importprivkey`, `importaddress`, `importpubkey` and `addredeemscript` keep the label of an address that has one when
   the call gives no label. They used to clear it. An empty label still clears it.
+- `importwallet` of a dump whose section lines start with `@` gives the address of an HD master key no address book entry.
 
 ### Build changes
 

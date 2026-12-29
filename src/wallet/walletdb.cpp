@@ -977,6 +977,8 @@ ImportWalletResult ImportWallet(CWallet* pwallet, const string& strLocation)
                    fLabel = false;
                if (vstr[nStr] == "reserve=1")
                    fLabel = false;
+               if (vstr[nStr] == "hdmaster=1" || vstr[nStr] == "inactivehdmaster=1")
+                   fLabel = false;
                if (StartsWith(vstr[nStr], "label=")) {
                    strLabel = DecodeDumpString(vstr[nStr].substr(6));
                    fLabel = true;

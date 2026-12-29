@@ -1084,6 +1084,31 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_sections, TestChain100Setup)
     BOOST_CHECK(missing.m_scan == ScanResult::SUCCESS);
 }
 
+BOOST_FIXTURE_TEST_CASE(import_wallet_master_keys, TestChain100Setup)
+{
+    // The active and an earlier HD master key are imported and get no address book entry
+    LOCK(cs_main);
+    CWallet wallet;
+    LOCK(wallet.cs_wallet);
+    const CKey master = NewKey();
+    const CKey earlierMaster = NewKey();
+    const CKey labelled = NewKey();
+    const fs::path path = pathTemp / "walletdb_import_master_keys.txt";
+    {
+        std::ofstream file(fs::PathToString(path));
+        file << "@\n";
+        file << CBitcoinSecret(master).ToString() << " 2017-07-14T02:40:00Z hdmaster=1 # addr=x hdkeypath=m\n";
+        file << CBitcoinSecret(earlierMaster).ToString() << " 2017-07-14T02:40:01Z inactivehdmaster=1 # addr=y hdkeypath=m\n";
+        file << CBitcoinSecret(labelled).ToString() << " 2017-07-14T02:40:02Z label=kept # addr=z\n";
+    }
+    BOOST_CHECK(ImportWallet(&wallet, fs::PathToString(path)).m_all_added);
+    for (const CKey& key : {master, earlierMaster, labelled})
+        BOOST_CHECK(wallet.HaveKey(key.GetPubKey().GetID()));
+    BOOST_CHECK_EQUAL(LabelOf(wallet, master.GetPubKey().GetID()), "(no entry)");
+    BOOST_CHECK_EQUAL(LabelOf(wallet, earlierMaster.GetPubKey().GetID()), "(no entry)");
+    BOOST_CHECK_EQUAL(LabelOf(wallet, labelled.GetPubKey().GetID()), "kept");
+}
+
 BOOST_FIXTURE_TEST_CASE(import_wallet_script_size, TestChain100Setup)
 {
     // A redeem script of 521 bytes fails the import: the key of its line is imported, the script

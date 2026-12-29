@@ -13,6 +13,9 @@
   directory.
 - importwallet of the dump on a second node restores the keys. Known
   failure W-B2: it restores no labels and no redeem scripts.
+- importwallet of a dump whose section lines start with '@' on a third node
+  restores the labels and the redeem scripts; the HD master keys, the active
+  and the earlier one, get no address book entry.
 - Known failure W-B1: dumpwallet aborts the node when the wallet holds a
   redeem script whose key it doesn't have (a multisig script, or a CLTV
   script of another wallet). Run last, on node 1.
@@ -95,8 +98,8 @@ def read_p2sh(file_name):
 
 class WalletDumpTest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 2
-        self.extra_args = [["-keypool=90"], []]
+        self.num_nodes = 3
+        self.extra_args = [["-keypool=90"], [], []]
         self.rpc_timeout = 120
 
     def skip_test_if_missing_module(self):
@@ -107,7 +110,7 @@ class WalletDumpTest(BitcoinTestFramework):
         self.start_nodes()
 
     def run_test(self):
-        node0, node1 = self.nodes
+        node0, node1 = self.nodes[:2]
         wallet_unenc_dump = os.path.join(node0.datadir, "wallet.unencrypted.dump")
         wallet_enc_dump = os.path.join(node0.datadir, "wallet.encrypted.dump")
 
@@ -228,7 +231,29 @@ class WalletDumpTest(BitcoinTestFramework):
         # An empty name is the node's current directory, which exists
         assert_raises_rpc_error(-8, "already exists", node0.dumpwallet, "")
 
+        self.test_import_sections(wallet_enc_dump, labelled, scripts, (hd_master_addr_unenc, hd_master_addr_enc))
         self.test_dump_keyless_scripts()
+
+    def test_import_sections(self, dump, labelled, scripts, hd_master_addrs):
+        self.log.info("Import a dump whose section lines start with '@'")
+        node2 = self.nodes[2]
+        with open(dump, encoding='utf8') as f:
+            text = f.read()
+        path = os.path.join(node2.datadir, 'sections.dump')
+        with open(path, 'w', encoding='utf8') as f:
+            f.write(re.sub('^# BELOW', '@ BELOW', text, flags=re.M))
+        assert_equal(node2.importwallet(path), None)
+        listed = {entry['address'] for entry in node2.listreceivedbyaddress(0, True)}
+        for address in hd_master_addrs:
+            info = node2.validateaddress(address)
+            assert_equal((info['ismine'], info.get('account')), (True, None))
+            assert address not in listed
+        for label, address in labelled.items():
+            assert_equal(node2.getaccount(address), label)
+            assert address in listed
+        for address, (_, label, redeem_script) in scripts.items():
+            info = node2.validateaddress(address)
+            assert_equal((info['ismine'], info['account'], info['hex']), (True, label, redeem_script))
 
     def test_dump_keyless_scripts(self):
         """W-B1: redeem scripts whose key the wallet doesn't have."""
@@ -236,7 +261,7 @@ class WalletDumpTest(BitcoinTestFramework):
         # A clean restart first, so the coverage data of node 1's earlier work
         # is written; an abort skips that.
         self.restart_node(1)
-        node0, node1 = self.nodes
+        node0, node1 = self.nodes[:2]
         multisig = node1.addmultisigaddress(1, [node1.getnewaddress()])
         foreign_cltv = node0.createcltvaddress(2000)
         node1.addredeemscript(foreign_cltv['redeemScript'])
