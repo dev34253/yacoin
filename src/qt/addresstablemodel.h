@@ -59,6 +59,11 @@ public:
     Qt::ItemFlags flags(const QModelIndex &index) const;
     /*@}*/
 
+    /* Change the label and the address of an entry; of a receiving address only the label.
+       Returns false and changes nothing if getEditStatus() is not OK afterwards, or if there is no such row.
+     */
+    bool editRow(int row, const QString& label, const QString& address);
+
     /* Add an address to the model.
        Returns the added address on success, and an empty string otherwise.
      */

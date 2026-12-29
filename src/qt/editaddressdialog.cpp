@@ -82,8 +82,7 @@ bool EditAddressDialog::saveCurrentRow()
         break;
     case EditReceivingAddress:
     case EditSendingAddress:
-        if(mapper->submit())
-        {
+        if (model->editRow(mapper->currentIndex(), ui->labelEdit->text(), ui->addressEdit->text()) || model->getEditStatus() == AddressTableModel::NO_CHANGES) {
             address = ui->addressEdit->text();
         }
         break;
