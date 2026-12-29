@@ -113,6 +113,8 @@ Unreleased
   back to the key pool and could be used for a later address.
 - `sendtoaddress` and `sendmany` fail with `Transaction too large` when the transaction is too large for the wallet;
   before, the error message was empty.
+- `encryptwallet` on an unencrypted wallet, and `walletpassphrase` and `walletpassphrasechange` on an encrypted one,
+  answer a passphrase of 262,144 bytes or more with error -1 (`std::bad_alloc`).
 - The immature balance (`immature_balance` of `getwalletinfo`, and the GUI) also counts a stake that is not mature yet,
   as it counts a coinbase.
 - `sendtoaddress`, `sendmany` and the GUI refuse to take the fee from an amount that is not larger than the part of the
