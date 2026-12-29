@@ -29,7 +29,7 @@ public:
 private:
     std::condition_variable cond;
     std::mutex mut;
-    std::atomic<bool> flag;
+    std::atomic<bool> flag{false};
 };
 
 #endif //YACOIN_THREADINTERRUPT_H
