@@ -139,6 +139,7 @@ BITCOIN_TESTS += \
   wallet/test/wallet_test_fixture.cpp \
   wallet/test/wallet_test_fixture.h \
   wallet/test/accounting_tests.cpp \
+  wallet/test/coincontrolpreview_tests.cpp \
   wallet/test/token_wallet_tests.cpp \
   wallet/test/wallet_chain_setup.h \
   wallet/test/wallet_encryption_tests.cpp \
@@ -173,6 +174,11 @@ EXTRA_PROGRAMS = qt/test/test_yacoin-qt
 qt_test_test_yacoin_qt_SOURCES = \
   qt/test/editaddressdialog_tests.cpp \
   qt/test/gui_test_setup.h \
+  qt/test/gui_test_util.cpp \
+  qt/test/gui_test_util.h \
+  qt/test/receivecoinsdialog_tests.cpp \
+  qt/test/sendcoinsdialog_tests.cpp \
+  qt/test/sendcoinsentry_tests.cpp \
   qt/test/test_yacoin-qt.cpp \
   test/test_bitcoin.cpp \
   test/test_bitcoin.h \

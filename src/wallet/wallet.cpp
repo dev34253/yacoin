@@ -33,6 +33,7 @@
 #include "utilmoneystr.h"
 #include "utilstrencodings.h"
 
+#include <algorithm>
 #include <assert.h>
 #include <optional>
 
@@ -1926,8 +1927,7 @@ CAmount CWalletTx::GetCredit(const isminefilter& filter) const
 
 CAmount CWalletTx::GetImmatureCredit(bool fUseCache) const
 {
-    if (IsCoinBase() && GetBlocksToMaturity() > 0 && IsInMainChain())
-    {
+    if ((IsCoinBase() || IsCoinStake()) && GetBlocksToMaturity() > 0 && IsInMainChain()) {
         if (fUseCache && fImmatureCreditCached)
             return nImmatureCreditCached;
         nImmatureCreditCached = pwallet->GetCredit(*this, ISMINE_SPENDABLE);
@@ -1992,8 +1992,7 @@ CAmount CWalletTx::GetAvailableCredit(bool fUseCache, bool fExcludeNotExpiredTim
 
 CAmount CWalletTx::GetImmatureWatchOnlyCredit(const bool& fUseCache) const
 {
-    if (IsCoinBase() && GetBlocksToMaturity() > 0 && IsInMainChain())
-    {
+    if ((IsCoinBase() || IsCoinStake()) && GetBlocksToMaturity() > 0 && IsInMainChain()) {
         if (fUseCache && fImmatureWatchCreditCached)
             return nImmatureWatchCreditCached;
         nImmatureWatchCreditCached = pwallet->GetCredit(*this, ISMINE_WATCH_ONLY);
@@ -3335,6 +3334,18 @@ bool CWallet::CreateTransactionAll(
         fTransferToken, fReissueToken, reissueToken, tokenType, sign);
 }
 
+/**
+ * Removes the coins whose transaction is later than tx_time. A new transaction with that time
+ * may not spend them. Returns whether one of the removed coins is spendable.
+ */
+static bool RemoveLaterCoins(std::vector<COutput>& coins, int64_t tx_time)
+{
+    const auto later = std::stable_partition(coins.begin(), coins.end(), [tx_time](const COutput& coin) { return coin.tx->tx->nTime <= tx_time; });
+    const bool spendable = std::any_of(later, coins.end(), [](const COutput& coin) { return coin.fSpendable; });
+    coins.erase(later, coins.end());
+    return spendable;
+}
+
 bool CWallet::CreateTransactionAll(
     const std::vector<CRecipient>& vecSend, CWalletTx& wtxNew,
     CReserveKey& reservekey, CAmount& nFeeRet, int& nChangePosInOut,
@@ -3345,17 +3356,25 @@ bool CWallet::CreateTransactionAll(
     const CReissueToken& reissueToken, const ETokenType& tokenType, bool sign)
 {
     /** YAC_TOKEN START */
-    if (!AreTokensDeployed() && (fTransferToken || fNewToken || fReissueToken))
+    if (!AreTokensDeployed() && (fTransferToken || fNewToken || fReissueToken)) {
+        strFailReason = _("Token transactions are not active yet");
         return false;
+    }
 
-    if (fNewToken && (tokens.size() < 1 || !IsValidDestination(destination)))
+    if (fNewToken && (tokens.size() < 1 || !IsValidDestination(destination))) {
+        strFailReason = _("The new token is missing or its destination address is not valid");
         return error("%s : Tried creating a new token transaction and the token was null or the destination was invalid", __func__);
+    }
 
-    if ((fNewToken && fTransferToken) || (fReissueToken && fTransferToken) || (fReissueToken && fNewToken))
+    if ((fNewToken && fTransferToken) || (fReissueToken && fTransferToken) || (fReissueToken && fNewToken)) {
+        strFailReason = _("Only one type of token transaction is allowed per transaction");
         return error("%s : Only one type of token transaction allowed per transaction", __func__);
+    }
 
-    if (fReissueToken && (reissueToken.IsNull() || !IsValidDestination(destination)))
+    if (fReissueToken && (reissueToken.IsNull() || !IsValidDestination(destination))) {
+        strFailReason = _("The reissue data is missing or the destination address is not valid");
         return error("%s : Tried reissuing an token and the reissue data was null or the destination was invalid", __func__);
+    }
     /** YAC_TOKEN END */
 
     CAmount nValue = 0; // Contains YAC amount, not token amount
@@ -3415,6 +3434,14 @@ bool CWallet::CreateTransactionAll(
                 AvailableCoinsWithTokens(vAvailableCoins, mapTokenCoins, true, &coinControl, fromScriptPubKey, useExpiredTimelockUTXO);
             else
                 AvailableCoins(vAvailableCoins, true, &coinControl, fromScriptPubKey, useExpiredTimelockUTXO);
+
+            // Leave out the coins whose transaction has a later time than the new one
+            const bool fLaterCoins = RemoveLaterCoins(vAvailableCoins, txNew.nTime);
+            std::set<std::string> setLaterTokens; // the tokens of which a spendable coin was left out
+            for (auto& tokenCoins : mapTokenCoins) {
+                if (RemoveLaterCoins(tokenCoins.second, txNew.nTime))
+                    setLaterTokens.insert(tokenCoins.first);
+            }
             /** YAC_TOKEN END */
 
             // Create change script that will be used if we need change
@@ -3422,6 +3449,7 @@ bool CWallet::CreateTransactionAll(
             // change transaction isn't always pay-to-bitcoin-address
             CScript scriptChange;
             CScript tokenScriptChange;
+            bool fKeyReserved = false; // whether scriptChange pays to a key reserved here
 
             // coin control: send change to custom address
             if (!boost::get<CNoDestination>(&coinControl.destChange))
@@ -3437,6 +3465,7 @@ bool CWallet::CreateTransactionAll(
                     return false;
 
                 scriptChange = GetScriptForDestination(keyID);
+                fKeyReserved = true;
             }
 
             /** YAC_TOKEN START */
@@ -3460,6 +3489,7 @@ bool CWallet::CreateTransactionAll(
                 txNew.vout.clear();
                 wtxNew.fFromMe = true;
                 bool fFirst = true;
+                bool fTokenChange = false;
 
                 CAmount nValueToSelect = nValue;
                 if (nSubtractFeeFromAmount == 0)
@@ -3478,6 +3508,11 @@ bool CWallet::CreateTransactionAll(
                             fFirst = false;
                             txout.nValue -= nFeeRet % nSubtractFeeFromAmount;
                         }
+
+                        if (txout.nValue <= 0) {
+                            strFailReason = _("The transaction amount is too small to pay the fee");
+                            return false;
+                        }
                     }
 
                     txNew.vout.push_back(txout);
@@ -3489,7 +3524,9 @@ bool CWallet::CreateTransactionAll(
                     setCoins.clear();
                     if (!SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, &coinControl))
                     {
-                        strFailReason = _("Insufficient funds");
+                        strFailReason = fLaterCoins ?
+                                            _("Insufficient funds: some coins have a later time than this transaction and cannot be spent yet") :
+                                            _("Insufficient funds");
                         return false;
                     }
                     /** YAC_TOKEN START */
@@ -3498,6 +3535,11 @@ bool CWallet::CreateTransactionAll(
                         mapTokensIn.clear();
                         if (!SelectTokens(mapTokenCoins, mapTokenValue, setTokens, mapTokensIn)) {
                             strFailReason = _("Insufficient token funds");
+                            // The token that is short is the one with a selected amount of 0
+                            for (const auto& tokenIn : mapTokensIn) {
+                                if (tokenIn.second == 0 && setLaterTokens.count(tokenIn.first))
+                                    strFailReason = _("Insufficient token funds: some coins of this token have a later time than this transaction and cannot be spent yet");
+                            }
                             return false;
                         }
                     }
@@ -3526,6 +3568,7 @@ bool CWallet::CreateTransactionAll(
                             CTxOut newTokenTxOut(0, scriptTokenChange);
 
                             txNew.vout.emplace_back(newTokenTxOut);
+                            fTokenChange = true;
                         }
                     }
                 }
@@ -3669,8 +3712,10 @@ bool CWallet::CreateTransactionAll(
 
                 // Limit size
                 unsigned int nBytes = ::GetSerializeSize(txNew, SER_NETWORK, PROTOCOL_VERSION);
-                if (nBytes >= (2*GetMaxSize(MAX_BLOCK_SIZE_GEN)/3) )
+                if (nBytes >= (2 * GetMaxSize(MAX_BLOCK_SIZE_GEN) / 3)) {
+                    strFailReason = _("Transaction too large");
                     return false;
+                }
 
                 // Check that enough fee is included
                 // nPayFee is the min transaction fee is set by user. There are two methods to set nPayFee:
@@ -3697,7 +3742,10 @@ bool CWallet::CreateTransactionAll(
                                                "nFeeRet = %ld\n",
                        nBytes, nValueIn, nValue, nChange, nValueIn - nValue - nChange, nFeeRet);
 
-                if (nChangePosInOut == -1) reservekey.ReturnKey(); // Return any reserved key if we don't have change
+                // Return the key reserved here if no output pays to it. A caller that reserved the
+                // key itself and gave its address as the change address decides about it.
+                const bool fTokenChangeToKey = fTokenChange && boost::get<CNoDestination>(&coinControl.tokenDestChange);
+                if (fKeyReserved && nChangePosInOut == -1 && !fTokenChangeToKey) reservekey.ReturnKey();
 
                 // Embed the constructed transaction data in wtxNew.
                 wtxNew.SetTx(MakeTransactionRef(std::move(txNew)));

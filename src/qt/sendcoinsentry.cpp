@@ -175,8 +175,11 @@ void SendCoinsEntry::setValue(const SendCoinsRecipient &value)
 
         ui->addAsLabel->clear();
         ui->payTo->setText(recipient.address); // this may set a label from addressbook
-        if (!recipient.label.isEmpty()) // if a label had been set from the addressbook, don't overwrite with an empty label
+        // if a label had been set from the addressbook, don't overwrite with an empty label
+        if (!recipient.label.isEmpty()) {
             ui->addAsLabel->setText(recipient.label);
+            filledLabel = ui->addAsLabel->text();
+        }
         ui->payAmount->setValue(recipient.amount);
     }
 }
@@ -216,8 +219,12 @@ bool SendCoinsEntry::updateLabel(const QString &address)
     if(!associatedLabel.isEmpty())
     {
         ui->addAsLabel->setText(associatedLabel);
+        filledLabel = ui->addAsLabel->text();
         return true;
     }
 
+    // A filled in label belongs to the old address; one the user typed or edited stays
+    if (ui->addAsLabel->text() == filledLabel) ui->addAsLabel->clear();
+    filledLabel.clear();
     return false;
 }

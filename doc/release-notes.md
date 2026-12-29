@@ -53,6 +53,19 @@ Unreleased
   a payment request file. Payment request entries already stored with wallet transactions stay in the wallet, and
   the GUI ignores them. Saved receive requests keep their stored format: requests saved by earlier versions are
   listed, and requests saved now are listed by earlier versions.
+- GUI, coin control: the preview computes the fee per byte with the set fee as the minimum, instead of in steps of
+  1000 bytes, and shows change below 0.01 YAC as change instead of adding it to the fee. It stays an estimate, since
+  the size of the transaction is estimated; the size shown counts 8 bytes more than before for the fixed part of a
+  transaction. The tooltip of the fee, after-fee and change fields gives the fee of one byte, or 0 while the fee is the
+  set fee; while no coin is selected, these fields have no tooltip.
+- GUI: the *Edit sending address* dialog shows a message when the address is changed to an invalid one, or to one that
+  is already in the address book, and leaves the entry as it was. A label and an address changed together are both
+  saved.
+- GUI: in a recipient entry, a label filled in from the address book or a `yacoin:` URI is cleared when the address
+  changes to one without a label in the address book. A label the user typed or edited stays in that case.
+- GUI: turning coin control off also unticks *Custom change address*; the address stays in the field.
+- GUI: when no new receiving address can be made, *Request payment* shows a message and keeps the form, instead of
+  opening a request window without an address.
 - UPnP support is removed, as Bitcoin Core 29.0 did: the node and the GUI no longer map the listening port with UPnP.
   The help no longer lists `-upnp`; a node started with `-upnp` (with any value, on the command line or in the
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
@@ -80,6 +93,16 @@ Unreleased
     refused, its permissions, so other users may be able to read the keys in it. Where that file belongs to another
     user and its folder has the sticky bit, as `/tmp` has, the backup fails instead.
   - A backup onto an existing target that is neither a regular file nor a directory fails.
+- A send leaves out coins whose transaction has a later time than the new transaction, which may not spend them. If the
+  send would be possible with such a coin, the error says so. The balances and `listunspent` still show these coins.
+- A token transaction without YAC change keeps the reserved key when one of its outputs pays to it. Before, the key went
+  back to the key pool and could be used for a later address.
+- `sendtoaddress` and `sendmany` fail with `Transaction too large` when the transaction is too large for the wallet;
+  before, the error message was empty.
+- The immature balance (`immature_balance` of `getwalletinfo`, and the GUI) also counts a stake that is not mature yet,
+  as it counts a coinbase.
+- `sendtoaddress`, `sendmany` and the GUI refuse to take the fee from an amount that is not larger than the part of the
+  fee it pays, with `The transaction amount is too small to pay the fee`. Such a send is no longer stored in the wallet.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
