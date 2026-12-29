@@ -66,6 +66,20 @@ Unreleased
 - GUI: turning coin control off also unticks *Custom change address*; the address stays in the field.
 - GUI: when no new receiving address can be made, *Request payment* shows a message and keeps the form, instead of
   opening a request window without an address.
+- GUI: an expired ban leaves the table of banned peers at the next regular check of the list; before, it could stay
+  until the list changed for another reason.
+- GUI: when the saved data directory cannot be checked, for example because it is below a directory the user may not
+  enter, the dialog for choosing a data directory opens at the start. Such a directory typed in that dialog shows
+  "Cannot create data directory here." Before, the program ended in both cases.
+- GUI: the window could hang when a connection to the handler of `yacoin:` URIs ended before it had sent one; it no
+  longer does.
+- Linux, *Start Yacoin Core on system login* on regtest: the autostart file is named `yacoin-regtest.desktop`; before,
+  it was `yacoin-regtest.lnk`, which desktops do not read. The option shows as off until it is turned on again. An old
+  `.lnk` file has no effect and can be deleted.
+- Linux, *Start Yacoin Core on system login*: the autostart file has the program's path in quotes, so a path with a
+  space is read as one path. An existing file is rewritten when *OK* is pressed in the options with the option on.
+- Windows, *Start Yacoin Core on system login*: the shortcut keeps characters of the program's path that are not in the
+  system code page. An existing shortcut is rewritten when *OK* is pressed in the options with the option on.
 - UPnP support is removed, as Bitcoin Core 29.0 did: the node and the GUI no longer map the listening port with UPnP.
   The help no longer lists `-upnp`; a node started with `-upnp` (with any value, on the command line or in the
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
