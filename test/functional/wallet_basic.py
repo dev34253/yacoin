@@ -13,6 +13,8 @@
 - lockunspent / listlockunspent, including errors and that locks don't
   survive a restart;
 - sendtoaddress and sendmany: fees, comments, errors;
+- a sendtoaddress that the node refuses: the error, and its coin can be
+  spent afterwards;
 - getrawchangeaddress;
 - -walletbroadcast=0 and resendwallettransactions;
 - getreceivedbyaddress, getunconfirmedbalance, gettransaction (also for
@@ -85,6 +87,7 @@ class WalletTest(BitcoinTestFramework):
         self.test_walletbroadcast()
         self.test_unconfirmed()
         self.test_gettransaction()
+        self.test_refused_send()
         self.test_spendzeroconfchange()
         self.test_maintenance()
 
@@ -330,6 +333,28 @@ class WalletTest(BitcoinTestFramework):
                      (node1.gettransaction(txid)['hex'], 1, node0.getbestblockhash()))
         assert_raises_rpc_error(-5, "No information available about transaction", node0.gettransaction, '00' * 32)
         assert_raises_rpc_error(-5, "No information available about transaction", node0.gettransaction, 'zz')
+
+    def test_refused_send(self):
+        self.log.info("sendtoaddress refused by the node")
+        node0, node2 = self.nodes[0], self.nodes[2]
+        node2.sendtoaddress(address=node0.getnewaddress(), amount=node2.getbalance(), subtractfeefromamount=True)
+        self.mine()
+        self.single_utxo_wallet(node0, node2, 10)
+        address = node0.getnewaddress()
+        # Each send spends the change of the one before; the node accepts 25 in a row
+        sent = [node2.sendtoaddress(address, Decimal('0.1')) for _ in range(25)]
+        coins = node2.listunspent(0)
+        assert_equal([c['txid'] for c in coins], sent[-1:])
+        assert_raises_rpc_error(-4, "Error: The transaction was rejected! Reason given: too-long-mempool-chain",
+                                node2.sendtoaddress, address, Decimal('0.1'))
+        assert_equal(sorted(node2.getrawmempool()), sorted(sent))
+
+        # The coin is still there, and can be spent after a block
+        assert_equal(node2.listunspent(0), coins)
+        self.mine()
+        vin = self.decoded(node2, node2.sendtoaddress(address, Decimal('0.1')))['vin']
+        assert_equal([(i['txid'], i['vout']) for i in vin], [(coins[0]['txid'], coins[0]['vout'])])
+        self.mine()
 
     def test_spendzeroconfchange(self):
         self.log.info("-spendzeroconfchange=0")
