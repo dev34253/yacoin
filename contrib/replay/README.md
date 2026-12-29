@@ -294,6 +294,7 @@ line is an error (exit status 2).
 | `reindex_finished`, `done_loading` | run: whether `debug.log` has these lines |
 | `replay_validation` | run: whether `debug.log` has the line `replayvalidation: mode report` |
 | `unread_failure_lines` | run: the number of `replayvalidation: failure` lines that do not have the expected form; they are not counted in `failures` and not in `failures.tsv` |
+| `hash_threads` | run: the number of hash threads the node logged (the first line `Using N threads for hash calculation` of `debug.log`), or null without such a line |
 | `failures`, `failure_blocks`, `failures_off_main_chain` | run: failure lines of `-replayvalidation`, the number of distinct blocks among them, and of failures whose block is not on the main chain at its height; a snapshot run's failures include those of the run the snapshot was made from |
 
 `heights.tsv.gz`: one row per height of the main chain: `height`, `hash`, `mint`, `moneysupply` (from the block index

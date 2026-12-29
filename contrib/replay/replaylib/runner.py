@@ -563,6 +563,7 @@ def run(binary, source, out, port=DEFAULT_PORT, rpcport=DEFAULT_RPCPORT, dbcache
         "done_loading": follower.scanner.done_loading,
         "replay_validation": follower.scanner.mode_report,
         "unread_failure_lines": follower.scanner.unread_failures,
+        "hash_threads": follower.scanner.hash_threads,
     })
     phases.update(marks)
     phases["node_seconds"] = round(node_seconds, 3)
@@ -652,7 +653,7 @@ def _not_started(out, rep, phases, reasons):
         "end_time": utc_now(), "exit_status": None, "exit_signal": None, "wall_seconds": None,
         "user_seconds": None, "system_seconds": None, "cpu_seconds": None, "peak_rss_kib": None,
         "reindex_finished": False, "done_loading": False, "phases": phases, "digest_error": None,
-        "replay_validation": False, "unread_failure_lines": 0,
+        "replay_validation": False, "unread_failure_lines": 0, "hash_threads": None,
         "failures": 0, "failure_blocks": 0, "failures_off_main_chain": 0, "block_file_check": None,
         "incomplete_reasons": list(reasons), "status": "incomplete",
     })
