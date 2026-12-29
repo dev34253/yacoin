@@ -96,6 +96,7 @@ Unreleased
   (Windows has no pid file.)
 - `yacoind` ends with an error message and exit status 1 when the data directory given with `-datadir` on the command line cannot be
   checked (for example because its name is too long) or the default data directory cannot be created.
+- Windows: `yacoind <command>` initialises Windows networking before it sends the command, as `yacoin-cli` does.
 
 ### Build changes
 

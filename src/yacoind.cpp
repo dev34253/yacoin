@@ -140,6 +140,10 @@ bool AppInit(int argc, char* argv[])
 
         if (fCommandLine)
         {
+            if (!SetupNetworking()) {
+                fprintf(stderr, "Error: Initializing networking failed\n");
+                return false;
+            }
             int ret = CommandLineRPC(argc, argv);
             exit(ret);
         }
