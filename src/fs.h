@@ -188,7 +188,6 @@ using std::ofstream;
 /** Bridge operations to C stdio */
 namespace fsbridge {
     FILE *fopen(const fs::path& p, const char *mode);
-    FILE *freopen(const fs::path& p, const char *mode, FILE *stream);
 #ifdef WIN32
     /** UTF-16 of a UTF-8 string; a string that is not valid UTF-8 is read in the system code page. */
     std::wstring Utf8OrAnsiToWide(const std::string& str);

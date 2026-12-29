@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <ctime>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -1639,6 +1640,58 @@ BOOST_FIXTURE_TEST_CASE(util_OpenDebugLog, UtilDataDirSetup)
     const std::string lines = "before the first try\nafter the first try\nafter the second try\n";
     const std::string content = ReadFile(log);
     BOOST_CHECK_MESSAGE(content.size() >= lines.size() && content.substr(content.size() - lines.size()) == lines, content);
+}
+
+/* debug.log cannot be opened again: the lines go on into the renamed file, with one line about the
+ * reason, and the next request opens a new file. In a child process, as above */
+BOOST_FIXTURE_TEST_CASE(util_LogPrintStr_reopen, UtilDataDirSetup)
+{
+    const fs::path log = pathTemp / "debug.log";
+    const fs::path renamed = pathTemp / "debug.log.1";
+    const std::string message = OpenDebugLogErrorText("Is a directory") + ". Logging goes on in the file opened before.\n";
+    for (const bool timestamps : {false, true}) {
+        const auto reopen = [&] {
+            fPrintToConsole = false;
+            fPrintToDebugLog = true;
+            fLogTimestamps = timestamps;
+            std::string error;
+            if (!OpenDebugLog(error)) return 1;
+            LogPrintStr("start\n");
+            fs::rename(log, renamed);
+            fs::create_directory(log);
+            fReopenDebugLog = true;
+            LogPrintStr("a finished line\n");
+            LogPrintStr("the next line\n");
+            // A text that does not end its line: the message still begins a line
+            fReopenDebugLog = true;
+            LogPrintStr("an unfinished line");
+            LogPrintStr("the last line\n");
+            fs::remove(log);
+            fReopenDebugLog = true;
+            LogPrintStr("in the new file\n");
+            return 0;
+        };
+        const ChildResult child = RunInChild(reopen, pathTemp / "stderr");
+        BOOST_REQUIRE_MESSAGE(child.status == "exit 0", child.status << ": " << child.err);
+
+        // Without the lines logged by earlier cases and without the timestamps "YYYY-mm-dd HH:MM:SS "
+        const auto lines = [&](const fs::path& file) {
+            std::istringstream in(ReadFile(file));
+            std::string line, result;
+            while (std::getline(in, line)) {
+                if (timestamps && line.size() > 20 && line[4] == '-' && line[10] == ' ' && line[19] == ' ') line = "@" + line.substr(20);
+                if (line == (timestamps ? "@start" : "start")) result.clear();
+                result += line + "\n";
+            }
+            return result;
+        };
+        const std::string stamp = timestamps ? "@" : "";
+        BOOST_CHECK_EQUAL(lines(renamed), stamp + "start\n" + stamp + "a finished line\n" + stamp + message + stamp + "the next line\n" +
+                                              stamp + "an unfinished line\n" + stamp + message + stamp + "the last line\n");
+        BOOST_CHECK_EQUAL(lines(log), stamp + "in the new file\n");
+        fs::remove(log);
+        fs::remove(renamed);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(util_CheckDebugLog, UtilDataDirSetup)

@@ -381,14 +381,22 @@ int LogPrintStr(const std::string &str)
         else
         {
             // reopen the log file, if requested
+            std::string error;
             if (fReopenDebugLog) {
                 fReopenDebugLog = false;
-                fs::path pathDebug = GetDataDir() / "debug.log";
-                if (fsbridge::freopen(pathDebug,"a",fileout) != nullptr)
-                    setbuf(fileout, nullptr); // unbuffered
+                if (FILE* new_fileout = OpenDebugLogFile(error)) {
+                    fclose(fileout);
+                    fileout = new_fileout;
+                }
             }
 
             ret = FileWriteStr(strTimestamped, fileout);
+            if (!error.empty()) {
+                // On a line of its own, also when str did not end its line
+                if (strTimestamped.empty() || strTimestamped.back() != '\n') FileWriteStr("\n", fileout);
+                fStartedNewLine = true;
+                FileWriteStr(LogTimestampStr(error + ". Logging goes on in the file opened before.\n", &fStartedNewLine), fileout);
+            }
         }
     }
     return ret;
