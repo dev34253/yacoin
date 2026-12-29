@@ -43,6 +43,8 @@ BITCOIN_TESTS =\
   test/chainparams_tests.cpp \
   test/checkpoints_tests.cpp \
   test/checkqueue_tests.cpp \
+  test/child_test_util.cpp \
+  test/child_test_util.h \
   test/coins_tests.cpp \
   test/compress_tests.cpp \
   test/activation_test_util.h \
