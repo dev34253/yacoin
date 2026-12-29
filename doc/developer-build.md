@@ -79,7 +79,7 @@ the first time) and runs one mode of it with this checkout mounted:
 ./dev.sh container functional-tests-asan     # the functional tests of functional-tests except those listed in test/sanitizer_suppressions/asan-excluded-scripts, under ASan/LSan/UBSan (see AddressSanitizer below)
 SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit-tests-asan: UBSan only (address: ASan and LSan only)
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
-./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
+./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites (the GUI tests need a second command, see GUI tests below)
 ./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
 ./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd (see Code intelligence below)
 ./dev.sh container static-analysis           # debian.13 image: clang-tidy and cppcheck, count lines per check; full reports in build/docker-debian.13/static-analysis/reports/
@@ -356,6 +356,20 @@ debugging, such as a log level, need `test_bitcoin` run directly with its
 options (see `src/test/README.md`). In `test_bitcoin`, a node shutdown request
 (`StartShutdown`, for example after a failed release-mode assertion) prints a
 message to stderr and ends the process with a failure status.
+
+### GUI tests
+
+`src/qt/test/test_yacoin-qt` holds the tests that open a dialog. `make` builds it only when it is named, and `make install` does not
+install it. It needs a build with the GUI, the wallet and the tests, and no display. These commands build and run it as CI's
+`unit-tests-gcc15` job does:
+
+```sh
+./dev.sh container unit-tests-gcc15
+docker run --rm --init -v "$PWD":/src --entrypoint /src/ci/containers/gui-tests.sh "$(ci/containers/run.sh --print-tag ubuntu.26.04)"
+```
+
+The second command can be repeated after a change, and takes suites to run as arguments (e.g. `editaddressdialog_tests`). The logs are in
+`build/docker-ubuntu.26.04/unit-tests-gcc15/gui-test-logs/`. The files it writes belong to root until the next `./dev.sh container` run.
 
 ### AddressSanitizer, LeakSanitizer and UBSan
 

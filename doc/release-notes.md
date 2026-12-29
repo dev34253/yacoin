@@ -143,7 +143,7 @@ Unreleased
 - `configure` no longer has the `--with-libressl` option and ignores it when it is given (it warns about it only with
   `--enable-option-checking`); the option ignored its value, and the check now always stops on an unsupported OpenSSL.
 - `configure` no longer has the `--disable-gui-tests` option and ignores it when it is given (it warns about it only
-  with `--enable-option-checking`); there are no GUI tests.
+  with `--enable-option-checking`); `make` builds the GUI test program only when it is named.
 - `configure` no longer has the `--disable-man` option and ignores it when it is given (it warns about it only with
   `--enable-option-checking`); `make install` installs no man pages.
 - `configure` no longer has the `--with-libs` option and ignores it when it is given (it warns about it only with
