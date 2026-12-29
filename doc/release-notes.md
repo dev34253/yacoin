@@ -90,6 +90,8 @@ Unreleased
   call could end the node.
 - `gettransaction` has `txid` and `time` once. `time` is the wallet's time, which was the second of the two values; the
   transaction's own time is in `hex`.
+- `listreceivedbyaccount` with `include_watchonly`: `involvesWatchonly` could be missing for an account with several
+  addresses; it is now set when any address counted in the amount is watch-only.
 
 ### Build changes
 

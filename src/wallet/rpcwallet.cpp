@@ -1818,7 +1818,7 @@ UniValue ListReceived(CWallet * const pwallet, const UniValue& params, bool fByA
             tallyitem& _item = mapAccountTally[strAccount];
             _item.nAmount += nAmount;
             _item.nConf = std::min(_item.nConf, nConf);
-            _item.fIsWatchonly = fIsWatchonly;
+            _item.fIsWatchonly = _item.fIsWatchonly || fIsWatchonly;
         }
         else
         {
