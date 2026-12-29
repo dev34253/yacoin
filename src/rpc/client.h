@@ -19,6 +19,10 @@ UniValue RPCConvertNamedValues(const std::string& strMethod, const std::vector<s
  */
 UniValue ParseNonRFCJSONValue(const std::string& strVal);
 
+/** The timeout in seconds of a call to the node, from -rpcclienttimeout. For 0 or a negative value it is
+ * five years, as libevent has no HTTP request without a timeout. */
+int GetHTTPClientTimeout();
+
 int AppInitRPC(int argc, char* argv[]);
 int CommandLineRPC(int argc, char *argv[]);
 

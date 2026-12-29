@@ -842,8 +842,6 @@ void createConf()
     pConf.open(GetConfigFile(gArgs.GetArg("-conf", YACOIN_CONF_FILENAME)));
     pConf << "rpcuser=user\nrpcpassword="
             + randomStrGen(15)
-            + "\nrpcport=7687"
-            + "\nport=7688"
             + "\n#(0=off, 1=on) daemon - run in the background as a daemon and accept commands"
             + "\ndaemon=0"
             + "\n#(0=off, 1=on) server - accept command line and JSON-RPC commands"
@@ -857,13 +855,7 @@ void createConf()
 fs::path GetPidFile()
 {
     fs::path pathPidFile = fs::PathFromString(gArgs.GetArg("-pid", YACOIN_PID_FILENAME));
-    if (!pathPidFile.is_absolute())
-    {
-        bool
-            fTest_or_Main_Net_is_decided = false;
-
-        pathPidFile = GetDataDir( fTest_or_Main_Net_is_decided ) / pathPidFile;
-    }
+    if (!pathPidFile.is_absolute()) pathPidFile = GetDataDir() / pathPidFile;
     return pathPidFile;
 }
 
