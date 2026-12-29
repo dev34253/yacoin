@@ -855,13 +855,7 @@ void createConf()
 fs::path GetPidFile()
 {
     fs::path pathPidFile = fs::PathFromString(gArgs.GetArg("-pid", YACOIN_PID_FILENAME));
-    if (!pathPidFile.is_absolute())
-    {
-        bool
-            fTest_or_Main_Net_is_decided = false;
-
-        pathPidFile = GetDataDir( fTest_or_Main_Net_is_decided ) / pathPidFile;
-    }
+    if (!pathPidFile.is_absolute()) pathPidFile = GetDataDir() / pathPidFile;
     return pathPidFile;
 }
 
