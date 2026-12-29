@@ -33,6 +33,8 @@
 
 #include <boost/thread/thread.hpp> // boost::thread::interrupt
 
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <condition_variable>
 
@@ -218,6 +220,31 @@ void RPCNotifyBlockChange(bool ibd, const CBlockIndex * pindex)
     cond_blockchange.notify_all();
 }
 
+/** Waits until reached() is true, RPC stops or timeout milliseconds are over (0: no limit). About
+ * once a second it looks whether the client has closed the connection, and then ends with an error.
+ * The caller holds cs_blockchange, and reached() is called while it is held. */
+template <typename Predicate>
+static void WaitForBlockChange(const JSONRPCRequest& request, std::unique_lock<std::mutex>& lock, int timeout, Predicate reached)
+{
+    const auto done = [&reached] { return reached() || !IsRPCRunning(); };
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
+    while (!done()) {
+        std::chrono::steady_clock::duration interval = std::chrono::seconds(1);
+        if (timeout != 0) {
+            const auto remaining = deadline - std::chrono::steady_clock::now();
+            if (remaining <= std::chrono::steady_clock::duration::zero()) return;
+            interval = std::min(interval, remaining);
+        }
+
+        lock.unlock();
+        if (!request.IsClientConnected())
+            throw JSONRPCError(RPC_CLIENT_NOT_CONNECTED, "Client disconnected");
+        lock.lock();
+
+        cond_blockchange.wait_for(lock, interval, done);
+    }
+}
+
 UniValue waitfornewblock(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() > 1)
@@ -244,10 +271,7 @@ UniValue waitfornewblock(const JSONRPCRequest& request)
     {
         std::unique_lock<std::mutex> lock(cs_blockchange);
         block = latestblock;
-        if(timeout)
-            cond_blockchange.wait_for(lock, std::chrono::milliseconds(timeout), [&block]{return latestblock.height != block.height || latestblock.hash != block.hash || !IsRPCRunning(); });
-        else
-            cond_blockchange.wait(lock, [&block]{return latestblock.height != block.height || latestblock.hash != block.hash || !IsRPCRunning(); });
+        WaitForBlockChange(request, lock, timeout, [&block] { return latestblock.height != block.height || latestblock.hash != block.hash; });
         block = latestblock;
     }
     UniValue ret(UniValue::VOBJ);
@@ -285,10 +309,7 @@ UniValue waitforblock(const JSONRPCRequest& request)
     CUpdatedBlock block;
     {
         std::unique_lock<std::mutex> lock(cs_blockchange);
-        if(timeout)
-            cond_blockchange.wait_for(lock, std::chrono::milliseconds(timeout), [&hash]{return latestblock.hash == hash || !IsRPCRunning();});
-        else
-            cond_blockchange.wait(lock, [&hash]{return latestblock.hash == hash || !IsRPCRunning(); });
+        WaitForBlockChange(request, lock, timeout, [&hash] { return latestblock.hash == hash; });
         block = latestblock;
     }
 
@@ -328,10 +349,7 @@ UniValue waitforblockheight(const JSONRPCRequest& request)
     CUpdatedBlock block;
     {
         std::unique_lock<std::mutex> lock(cs_blockchange);
-        if(timeout)
-            cond_blockchange.wait_for(lock, std::chrono::milliseconds(timeout), [&height]{return latestblock.height >= height || !IsRPCRunning();});
-        else
-            cond_blockchange.wait(lock, [&height]{return latestblock.height >= height || !IsRPCRunning(); });
+        WaitForBlockChange(request, lock, timeout, [&height] { return latestblock.height >= height; });
         block = latestblock;
     }
     UniValue ret(UniValue::VOBJ);
@@ -1189,7 +1207,8 @@ UniValue getblockbynumber(const JSONRPCRequest& request)
     uint256 hash = *pblockindex->phashBlock;
 
     pblockindex = mapBlockIndex[hash];
-    ReadBlockFromDisk(block, pblockindex, Params().GetConsensus());
+    if (!ReadBlockFromDisk(block, pblockindex, Params().GetConsensus()))
+        throw JSONRPCError(RPC_MISC_ERROR, "Block not found on disk");
 
     return blockToJSON(block, pblockindex, request.params.size() > 1 ? request.params[1].get_bool() : false);
 }

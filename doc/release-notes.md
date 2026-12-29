@@ -88,6 +88,8 @@ Unreleased
   their designers, with their files, license and where the license text is.
 - `getaddrmaninfo` lists all entries of the address manager except those of low quality, no longer at most 2500 chosen at
   random.
+- `getblockbynumber` gives the error "Block not found on disk" when the block cannot be read from disk.
+- `waitfornewblock`, `waitforblock` and `waitforblockheight` end when the client has closed the connection.
 
 ### Build changes
 
