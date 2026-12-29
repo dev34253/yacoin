@@ -55,8 +55,9 @@ Unreleased
   listed, and requests saved now are listed by earlier versions.
 - GUI, coin control: the preview computes the fee per byte with the set fee as the minimum, instead of in steps of
   1000 bytes, and shows change below 0.01 YAC as change instead of adding it to the fee. It stays an estimate, since
-  the size of the transaction is estimated. The tooltip of the fee, after-fee and change fields gives the fee of one
-  byte, or 0 while the fee is the set fee; while no coin is selected, these fields have no tooltip.
+  the size of the transaction is estimated; the size shown counts 8 bytes more than before for the fixed part of a
+  transaction. The tooltip of the fee, after-fee and change fields gives the fee of one byte, or 0 while the fee is the
+  set fee; while no coin is selected, these fields have no tooltip.
 - GUI: the *Edit sending address* dialog shows a message when the address is changed to an invalid one, or to one that
   is already in the address book, and leaves the entry as it was. A label and an address changed together are both
   saved.
