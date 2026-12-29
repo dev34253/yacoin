@@ -215,6 +215,7 @@ BITCOIN_QT_H = \
   qt/callback.h \
   qt/clientmodel.h \
   qt/coincontroldialog.h \
+  qt/coincontrolpreview.h \
   qt/coincontroltreewidget.h \
   qt/csvmodelwriter.h \
   qt/editaddressdialog.h \

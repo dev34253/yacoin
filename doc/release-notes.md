@@ -53,6 +53,19 @@ Unreleased
   a payment request file. Payment request entries already stored with wallet transactions stay in the wallet, and
   the GUI ignores them. Saved receive requests keep their stored format: requests saved by earlier versions are
   listed, and requests saved now are listed by earlier versions.
+- GUI, coin control: the preview computes the fee per byte with the set fee as the minimum, instead of in steps of
+  1000 bytes, and shows change below 0.01 YAC as change instead of adding it to the fee. It stays an estimate, since
+  the size of the transaction is estimated; the size shown counts 8 bytes more than before for the fixed part of a
+  transaction. The tooltip of the fee, after-fee and change fields gives the fee of one byte, or 0 while the fee is the
+  set fee; while no coin is selected, these fields have no tooltip.
+- GUI: the *Edit sending address* dialog shows a message when the address is changed to an invalid one, or to one that
+  is already in the address book, and leaves the entry as it was. A label and an address changed together are both
+  saved.
+- GUI: in a recipient entry, a label filled in from the address book or a `yacoin:` URI is cleared when the address
+  changes to one without a label in the address book. A label the user typed or edited stays in that case.
+- GUI: turning coin control off also unticks *Custom change address*; the address stays in the field.
+- GUI: when no new receiving address can be made, *Request payment* shows a message and keeps the form, instead of
+  opening a request window without an address.
 - UPnP support is removed, as Bitcoin Core 29.0 did: the node and the GUI no longer map the listening port with UPnP.
   The help no longer lists `-upnp`; a node started with `-upnp` (with any value, on the command line or in the
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
@@ -128,6 +141,19 @@ Unreleased
 - A sent entry of `gettransaction`'s `token_details` has the operation (`transfer_token`) in the new key
   `token_operation` and the token's type (for example `YA-token`) in `token_type`, as a received entry does; before,
   `token_type` held the operation.
+- `issue` refuses a `units` value outside 0 to 6, such as 256, with -8 ("Invalid parameter: units must be between
+  0-6."); before, another value was used for some of them, such as 0 for 256.
+- `reissue` refuses a `new_units` value outside -1 to 6, such as 258, with -8 ("Unable to reissue token: unit must be
+  between 6 and -1"); before, the error was -25 with a longer text, or, for some values such as 258, another value was
+  used.
+- `reissue` refuses an invalid `change_address` with -5; before, it was ignored and the change went to a new address of
+  the wallet.
+- `listmytokens` with a token name without `*` lists only the token with that name; before, it listed every token whose
+  name starts with it. `NAME*` lists those, as before.
+- `listmytokens` with a negative `start` that goes back beyond the first token starts at the first token; before, the
+  list was empty.
+- `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
+  with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
 
 ### Build changes
 

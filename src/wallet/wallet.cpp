@@ -4995,7 +4995,7 @@ bool CMerkleTx::AcceptToMemoryPool(CValidationState& state)
 string CWallet::SendMoney(CScript scriptPubKey, int64_t nValue, CWalletTx& wtxNew, bool fAskFee, const CScript* fromScriptPubKey, bool useExpiredTimelockUTXO)
 {
     CReserveKey reservekey(this);
-    int64_t nFeeRequired;
+    int64_t nFeeRequired = 0;
 
     if (IsLocked())
     {
