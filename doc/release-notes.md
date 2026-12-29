@@ -179,6 +179,9 @@ Unreleased
   script and its label, and ends with the error "Error adding some keys/scripts to wallet" (code -4). This text replaces
   "Error adding some keys to wallet" in every case.
   `signrawtransaction` no longer signs with a redeem script of more than 520 bytes; the result was incomplete before too.
+- `importaddress` with `p2sh=true` takes the redeem script of a timelock address whose key is in the wallet, or of a
+  multisig address whose keys are all in the wallet: the address becomes the wallet's own and gets the label. The call
+  used to end with an error.
 
 ### Build changes
 

@@ -148,13 +148,17 @@ void ImportAddress(CWallet*, const CBitcoinAddress& address, const std::string& 
 void ImportScript(CWallet* const pwallet, const CScript& script, const std::string& strLabel, bool isRedeemScript)
 {
     if (isRedeemScript) EnsureRedeemScriptSize(script);
-    if (!isRedeemScript && ::IsMine(*pwallet, script) == ISMINE_SPENDABLE) {
+    const bool own_script = ::IsMine(*pwallet, script) == ISMINE_SPENDABLE;
+    // An own P2SH script is refused as the output script it is, also when the call gives it as a redeem script
+    const bool check_p2sh_address = isRedeemScript && !script.IsPayToScriptHash();
+    if (check_p2sh_address ? ::IsMine(*pwallet, CTxDestination(CScriptID(script))) == ISMINE_SPENDABLE : own_script) {
         throw JSONRPCError(RPC_WALLET_ERROR, "The wallet already contains the private key for this address or script");
     }
 
     pwallet->MarkDirty();
 
-    if (!pwallet->HaveWatchOnly(script) && !pwallet->AddWatchOnly(script, 0 /* nCreateTime */)) {
+    // With every key of a redeem script the wallet owns the P2SH address: there is nothing to watch
+    if (!own_script && !pwallet->HaveWatchOnly(script) && !pwallet->AddWatchOnly(script, 0 /* nCreateTime */)) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Error adding address to wallet");
     }
 
@@ -162,7 +166,11 @@ void ImportScript(CWallet* const pwallet, const CScript& script, const std::stri
         if (!pwallet->HaveCScript(script) && !pwallet->AddCScript(script)) {
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding p2sh redeemScript to wallet");
         }
-        ImportAddress(pwallet, CBitcoinAddress(CScriptID(script)), strLabel);
+        if (own_script) {
+            pwallet->SetAddressBook(CScriptID(script), strLabel, "receive");
+        } else {
+            ImportAddress(pwallet, CBitcoinAddress(CScriptID(script)), strLabel);
+        }
     } else {
         CTxDestination destination;
         if (ExtractDestination(script, destination)) {
@@ -195,7 +203,8 @@ UniValue importaddress(const JSONRPCRequest& request)
             "1. \"script\"           (string, required) The hex-encoded script (or address)\n"
             "2. \"label\"            (string, optional, default=\"\") An optional label\n"
             "3. rescan               (boolean, optional, default=true) Rescan the wallet for transactions\n"
-            "4. p2sh                 (boolean, optional, default=false) Add the P2SH version of the script as well; a script of more than 520 bytes is refused\n"
+            "4. p2sh                 (boolean, optional, default=false) Add the P2SH version of the script as well; a script of more than 520 bytes is refused.\n"
+            "                       With every key of the script in the wallet, the P2SH address becomes the wallet's own and is not watched\n"
             "\nNote: This call can take minutes to complete if rescan is true.\n" +
             RESCAN_HELP +
             "If you have the full public key, you should call importpubkey instead of this.\n"

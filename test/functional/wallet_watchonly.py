@@ -14,6 +14,8 @@ spends them).
   relabelling; abortrescan without a rescan;
 - importpubkey without and with a rescan;
 - a P2SH multisig script imported with the p2sh flag;
+- redeem scripts imported with the p2sh flag whose keys the wallet has, all of
+  them (timelock and multisig scripts) or not all, also after a restart;
 - the size limit of redeem scripts in addredeemscript and importaddress, also
   after a restart;
 - watch-only state after a restart;
@@ -25,6 +27,7 @@ spends them).
 """
 from decimal import Decimal
 
+from test_framework.address import script_to_p2sh
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -74,6 +77,7 @@ class WatchOnlyTest(BitcoinTestFramework):
         self.test_errors()
         self.test_importpubkey()
         self.test_script()
+        self.test_own_script()
         self.test_script_size()
         self.test_restart()
         self.test_removeaddress()
@@ -169,6 +173,59 @@ class WatchOnlyTest(BitcoinTestFramework):
         """What node 1's wallet knows of address: own, watched, label (None without an address book entry)."""
         info = self.nodes[1].validateaddress(address)
         return info['ismine'], info['iswatchonly'], info.get('account')
+
+    def test_own_script(self):
+        self.log.info("Redeem scripts of the wallet's own keys")
+        node0, node1 = self.nodes
+        height = node0.getblockcount()
+        cltv = node0.createcltvaddress(height + 1000)
+        csv = node0.createcsvaddress(1000, True)
+        own_pubkey = node1.validateaddress(node1.getnewaddress())['pubkey']
+        other_pubkeys = [node0.validateaddress(node0.getnewaddress())['pubkey'] for _ in range(2)]
+        multisig = node1.createmultisig(1, [own_pubkey])
+        already = "The wallet already contains the private key for this address or script"
+        own = {}
+        for label, address, script in (('cltv', cltv['cltv address'], cltv['redeemScript']),
+                                       ('csv', csv['csv address'], csv['redeemScript']),
+                                       ('multisig', multisig['address'], multisig['redeemScript'])):
+            if label != 'multisig':
+                node1.importprivkey(node0.dumpprivkey(address)['private_key'], '', False)
+            assert_equal(node1.importaddress(script, label, False, True), None)
+            own[address] = label
+            assert_equal(self.address_info(address), (True, False, label))
+            # The address is the wallet's own, and refused as every such address
+            assert_raises_rpc_error(-4, already, node1.importaddress, script, 'again', False, True)
+            assert_raises_rpc_error(-4, already, node1.importaddress, address, 'again', False)
+
+        # A coin on a timelock address counts at once
+        for address in (cltv['cltv address'], csv['csv address']):
+            balance = node1.getbalance()
+            self.fund(address, 6)
+            assert_equal(node1.getbalance(), balance + 6)
+            assert_equal(node1.getbalance(own[address]), 6)
+            assert_equal(node1.getreceivedbyaddress(address), 6)
+
+        # Without every key of a multisig script the wallet watches its address
+        watched = {}
+        for label, pubkeys in (('no key', other_pubkeys[:1]), ('one key of two', [own_pubkey, other_pubkeys[1]])):
+            foreign = node1.createmultisig(1, pubkeys)
+            node1.importaddress(foreign['redeemScript'], label, False, True)
+            watched[foreign['address']] = label
+
+        # The output script of an own P2SH address is no redeem script
+        p2sh_script = node1.validateaddress(multisig['address'])['scriptPubKey']
+        nested = script_to_p2sh(p2sh_script)
+        assert_raises_rpc_error(-4, already, node1.importaddress, p2sh_script, 'nested', False, True)
+
+        def check():
+            for address, label in own.items():
+                assert_equal(self.address_info(address), (True, False, label))
+            for address, label in watched.items():
+                assert_equal(self.address_info(address), (False, True, label))
+            assert_equal(self.address_info(nested), (False, False, None))
+        check()
+        self.restart_node1()
+        check()
 
     def test_script_size(self):
         self.log.info("Redeem scripts of 520 and 521 bytes")
