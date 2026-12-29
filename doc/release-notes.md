@@ -93,6 +93,10 @@ Unreleased
   used.
 - `reissue` refuses an invalid `change_address` with -5; before, it was ignored and the change went to a new address of
   the wallet.
+- `listmytokens` with a token name without `*` lists only the token with that name; before, it listed every token whose
+  name starts with it. `NAME*` lists those, as before.
+- `listmytokens` with a negative `start` that goes back beyond the first token starts at the first token; before, the
+  list was empty.
 
 ### Build changes
 

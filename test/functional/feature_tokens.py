@@ -6,12 +6,12 @@
 
 Issue, transfer, transferfromaddress and reissue of YA, sub and unique tokens;
 gettokendata; listmytokens, listtokens, listaddressesbytoken and
-listtokenbalancesbyaddress with their paging arguments; IPFS hashes in CIDv0
-and CIDv1 form; parameter errors; the range of units; the change address of a
-reissue; the token RPCs before activation and when the tip moves back below
-the activation height; the fee lock output of an issue and when it can be
-spent; raw transfers of a held token, whose token outputs must equal its token
-inputs.
+listtokenbalancesbyaddress with their paging arguments; listmytokens by exact
+name and by prefix; IPFS hashes in CIDv0 and CIDv1 form; parameter errors; the
+range of units; the change address of a reissue; the token RPCs before
+activation and when the tip moves back below the activation height; the fee
+lock output of an issue and when it can be spent; raw transfers of a held
+token, whose token outputs must equal its token inputs.
 """
 
 from decimal import Decimal
@@ -718,6 +718,38 @@ class TokenRPCTest(BitcoinTestFramework):
                           (n0.listtokenbalancesbyaddress, [ap, False])]:
             assert_raises_rpc_error(-8, "count must be greater than 1.", rpc, *args, 0)
 
+    def exact_name_checks(self):
+        self.log.info("Checking listmytokens by exact name and by prefix...")
+        n0 = self.nodes[0]
+        # PAGEA is also the start of another token's name.
+        n0.issue(token_name="PAGEAB", qty=1, units=0, reissuable=True, has_ipfs=False, to_address=n0.getnewaddress())
+        self.mine_with_mocktime(n0, 1)
+
+        for name, expected in [("PAGEA", ["PAGEA"]), ("pagea", ["PAGEA"]), ("PAGEA!", ["PAGEA!"]),
+                               ("PAGEA*", ["PAGEA", "PAGEA!", "PAGEAB", "PAGEAB!"]),
+                               ("PAGE", []), ("PAGED", [])]:
+            assert_equal(n0.listmytokens(name), {token: "1" for token in expected})
+            listed = n0.listmytokens(name, True)
+            assert_equal(sorted(listed), expected)
+            assert_equal([len(listed[token]["outpoints"]) for token in expected], [1] * len(expected))
+
+        # count and start apply to the one token that is listed.
+        assert_equal(n0.listmytokens("PAGEA", False, 1, 0), {"PAGEA": "1"})
+        assert_equal(n0.listmytokens("PAGEA", False, 1, 1), {})
+        assert_equal(n0.listmytokens("PAGEA", False, 1, -1), {"PAGEA": "1"})
+
+    def negative_start_checks(self):
+        self.log.info("Checking negative start values of listmytokens...")
+        n0 = self.nodes[0]
+        names = sorted(n0.listmytokens("PAGE*"))
+        n = len(names)
+        assert_equal(n, 8)
+        for start, expected in [(-n + 1, names[1:]), (-n, names), (-n - 1, names), (-1000, names),
+                                (-2147483648, names), (n, [])]:
+            assert_equal(sorted(n0.listmytokens("PAGE*", False, 100, start)), expected)
+        for start in (-n - 1, -1000, -2147483648):
+            assert_equal(sorted(n0.listmytokens("PAGE*", False, 2, start)), names[:2])
+
     def units_checks(self):
         self.log.info("Checking the range of units in issue and reissue...")
         n0 = self.nodes[0]
@@ -919,6 +951,8 @@ class TokenRPCTest(BitcoinTestFramework):
         self.token_data_checks()
         self.transferfromaddress_checks()
         self.paging_checks()
+        self.exact_name_checks()
+        self.negative_start_checks()
         self.units_checks()
         self.reissue_change_checks()
         self.cidv1_checks()

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 
 #include <boost/test/unit_test.hpp>
 
@@ -1026,6 +1027,32 @@ BOOST_AUTO_TEST_CASE(rpc_argument_errors)
     LOCK(wallet->cs_wallet);
     BOOST_CHECK_EQUAL(wallet->mapWallet.size(), transaction_count);
     BOOST_CHECK_EQUAL(wallet->mapAddressBook.size(), address_count);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_listmytokens)
+{
+    Fund({{fundDest, 2 * L + COIN}});
+    Issue({TokenA()}, tokenAddress);
+    Issue({CNewToken("TOKENAB", 5 * COIN, 0, 1, 0, "")}, tokenAddress);
+    const auto Listed = [](const UniValue& params) { return CallRPCHandler("listmytokens", params).getKeys(); };
+    const std::vector<std::string> all = {"TOKENA", "TOKENA!", "TOKENAB", "TOKENAB!"};
+
+    // The token with that name, or every token whose name starts with the text before the '*'
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA")), {"TOKENA"});
+    TOKEN_CHECK_LIST(Listed(RPCParams("tokena", true)), {"TOKENA"});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA!")), {"TOKENA!"});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKEN")), {});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA*")), all);
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA", false, 1, 1)), {});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA", false, 1, -1)), {"TOKENA"});
+
+    // A negative start counts back from the end, at most to the first token
+    TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 100, -3)), {"TOKENA!", "TOKENAB", "TOKENAB!"});
+    for (const int start : {-4, -5, std::numeric_limits<int>::min()}) {
+        TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 100, start)), all);
+        TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 2, start)), {"TOKENA", "TOKENA!"});
+    }
+    TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 100, std::numeric_limits<int>::max())), {});
 }
 
 BOOST_AUTO_TEST_SUITE_END()

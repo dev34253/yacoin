@@ -29,6 +29,7 @@
 #include "wallet/wallet.h"
 #include "wallet/rpcwallet.h"
 
+#include <algorithm>
 #include <map>
 
 std::string TokenValueFromAmountString(const CAmount& amount, const int8_t units)
@@ -690,14 +691,19 @@ UniValue listmytokens(const JSONRPCRequest &request)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid token name.");
         if (!GetAllMyTokenBalances(outputs, balances, confs, filter))
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't get token balances. For all tokens");
+        // GetAllMyTokenBalances matches prefixes: keep only the token with this name
+        std::map<std::string, CAmount> named;
+        const auto it = balances.find(filter);
+        if (it != balances.end()) named.insert(*it);
+        balances.swap(named);
     }
 
     // pagination setup
     auto bal = balances.begin();
-    if (start >= 0)
-        safe_advance(bal, balances.end(), (size_t)start);
-    else
-        safe_advance(bal, balances.end(), balances.size() + start);
+    // A negative start counts back from the end, at most to the first token
+    int64_t skip = start;
+    if (start < 0) skip = std::max<int64_t>(0, int64_t(balances.size()) + start);
+    safe_advance(bal, balances.end(), size_t(skip));
     auto end = bal;
     safe_advance(end, balances.end(), count);
 
