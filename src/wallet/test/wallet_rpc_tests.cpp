@@ -3,8 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // What the wallet's listing calls report about its transactions, called through
-// their RPC handlers: the category of received entries and the sums per address
-// and account.
+// their RPC handlers: the category of received entries, the sums per address and
+// account, and the token entries of gettransaction.
 
 #include "amount.h"
 #include "base58.h"
@@ -15,6 +15,7 @@
 #include "rpc/server.h"
 #include "script/script.h"
 #include "sync.h"
+#include "tokens/tokentypes.h"
 #include "uint256.h"
 #include "validation.h"
 #include "wallet/rpcwallet.h"
@@ -25,6 +26,7 @@
 #include "test/token_test_util.h"
 #include "wallet/test/wallet_chain_setup.h"
 
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -180,6 +182,45 @@ BOOST_AUTO_TEST_CASE(received_sums)
     BOOST_CHECK_EQUAL(AmountFromValue(find_value(by_address, "amount")), 3 * COIN);
     const UniValue by_account = EntryWith(CallRPCHandler("listreceivedbyaccount"), "account", ACCOUNT);
     BOOST_CHECK_EQUAL(AmountFromValue(find_value(by_account, "amount")), 3 * COIN);
+}
+
+/* token_type is the type of the entry's name, `Invalid` for a name that is not valid */
+BOOST_AUTO_TEST_CASE(token_details_type_of_a_name)
+{
+    BOOST_REQUIRE(AreTokensDeployed());
+    const std::vector<std::pair<std::string, std::string>> names{
+        {"AB", "Invalid"}, {std::string(41, 'A'), "Invalid"}, {"TOKENA", "YA-token"}};
+    std::vector<CTxOut> outs{CTxOut(2 * COIN, script)};
+    for (const auto& [name, type] : names) {
+        CScript token_script = script;
+        CTokenTransfer(name, COIN).ConstructTransaction(token_script);
+        outs.push_back(CTxOut(0, token_script));
+    }
+    const CTransaction tx = SpendOf(COutPoint(InsecureRand256(), 0), outs);
+    AddTx(tx);
+
+    const UniValue reply = CallRPCHandler("gettransaction", RPCParams(tx.GetHash().GetHex()));
+    const UniValue details = find_value(reply, "token_details");
+    BOOST_REQUIRE_EQUAL(details.size(), names.size());
+    for (size_t i = 0; i < names.size(); i++) {
+        BOOST_CHECK_EQUAL(find_value(details[i], "token_operation").get_str(), "transfer_token");
+        BOOST_CHECK_EQUAL(find_value(details[i], "token_name").get_str(), names[i].first);
+        BOOST_CHECK_EQUAL(find_value(details[i], "token_type").get_str(), names[i].second);
+        BOOST_CHECK_EQUAL(find_value(details[i], "amount").get_str(), "1.000000");
+        BOOST_CHECK_EQUAL(find_value(details[i], "address").get_str(), m_address);
+        BOOST_CHECK_EQUAL(find_value(details[i], "category").get_str(), "receive");
+        BOOST_CHECK_EQUAL(find_value(details[i], "vout").get_int(), int(i) + 1);
+    }
+
+    // The listing calls return the transaction's YAC entry
+    const UniValue listed = CallRPCHandler("listtransactions");
+    const UniValue since = find_value(CallRPCHandler("listsinceblock"), "transactions");
+    for (const UniValue& entries : {listed, since}) {
+        BOOST_REQUIRE_EQUAL(entries.size(), 1U);
+        BOOST_CHECK_EQUAL(find_value(entries[0], "txid").get_str(), tx.GetHash().GetHex());
+        BOOST_CHECK_EQUAL(find_value(entries[0], "vout").get_int(), 0);
+        BOOST_CHECK_EQUAL(AmountFromValue(find_value(entries[0], "amount")), 2 * COIN);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

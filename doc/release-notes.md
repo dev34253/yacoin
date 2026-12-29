@@ -96,6 +96,9 @@ Unreleased
   `immature` or `orphan`, as for a coinbase; before, it was `receive`.
 - `getreceivedbyaccount` no longer counts stake outputs, like `getreceivedbyaddress` and the `listreceivedby*` calls;
   before, they were in its sum.
+- A sent entry of `gettransaction`'s `token_details` has the operation (`transfer_token`) in the new key
+  `token_operation` and the token's type (for example `YA-token`) in `token_type`, as a received entry does; before,
+  `token_type` held the operation.
 
 ### Build changes
 

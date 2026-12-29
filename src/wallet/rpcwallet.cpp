@@ -1953,7 +1953,16 @@ static void MaybePushAddress(UniValue & entry, const CTxDestination &dest)
         entry.push_back(Pair("address", addr.ToString()));
 }
 
-void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, UniValue& retTokens, const isminefilter& filter)
+/** The type of the token name as a word, "Invalid" for a name that is not valid */
+static std::string TokenTypeOfName(const std::string& name)
+{
+    ETokenType type = ETokenType::INVALID;
+    IsTokenNameValid(name, type);
+    return ETokenTypeToString(type);
+}
+
+/** Appends the YAC entries of wtx to ret and its token entries to retTokens, unless that is nullptr */
+void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, UniValue* retTokens, const isminefilter& filter)
 {
     CAmount nFee;
     std::string strSentAccount;
@@ -2032,7 +2041,7 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
     }
 
     /** YAC_TOKEN START */
-    if (AreTokensDeployed()) {
+    if (retTokens && AreTokensDeployed()) {
         if (listTokensReceived.size() > 0 && wtx.GetDepthInMainChain() >= nMinDepth) {
             for (const CTokenOutputEntry &data : listTokensReceived){
                 UniValue entry(UniValue::VOBJ);
@@ -2041,23 +2050,15 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
                     entry.push_back(Pair("involvesWatchonly", true));
                 }
 
-                ETokenType tokenType;
-                std::string tokenError = "";
-                if (!IsTokenNameValid(data.tokenName, tokenType, tokenError)) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, std::string("Invalid token name: ") + data.tokenName + std::string("\nError: ") + tokenError);
-                }
-
                 entry.push_back(Pair("token_operation", GetTxnOutputType(data.type)));
                 entry.push_back(Pair("token_name", data.tokenName));
-                entry.push_back(Pair("token_type", ETokenTypeToString(tokenType)));
+                entry.push_back(Pair("token_type", TokenTypeOfName(data.tokenName)));
                 entry.push_back(Pair("amount", TokenValueFromAmount(data.nAmount, data.tokenName)));
                 MaybePushAddress(entry, data.destination);
                 entry.push_back(Pair("vout", data.vout));
                 entry.push_back(Pair("category", "receive"));
-                if (fLong)
-                    WalletTxToJSON(wtx, entry);
                 entry.push_back(Pair("abandoned", wtx.isAbandoned()));
-                retTokens.push_back(entry);
+                retTokens->push_back(entry);
             }
         }
 
@@ -2069,16 +2070,15 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
                     entry.push_back(Pair("involvesWatchonly", true));
                 }
 
-                entry.push_back(Pair("token_type", GetTxnOutputType(data.type)));
+                entry.push_back(Pair("token_operation", GetTxnOutputType(data.type)));
                 entry.push_back(Pair("token_name", data.tokenName));
+                entry.push_back(Pair("token_type", TokenTypeOfName(data.tokenName)));
                 entry.push_back(Pair("amount", TokenValueFromAmount(data.nAmount, data.tokenName)));
                 MaybePushAddress(entry, data.destination);
                 entry.push_back(Pair("vout", data.vout));
                 entry.push_back(Pair("category", "send"));
-                if (fLong)
-                    WalletTxToJSON(wtx, entry);
                 entry.push_back(Pair("abandoned", wtx.isAbandoned()));
-                retTokens.push_back(entry);
+                retTokens->push_back(entry);
             }
         }
     }
@@ -2087,8 +2087,7 @@ void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::s
 
 void ListTransactions(CWallet* const pwallet, const CWalletTx& wtx, const std::string& strAccount, int nMinDepth, bool fLong, UniValue& ret, const isminefilter& filter)
 {
-    UniValue tokenDetails(UniValue::VARR);
-    ListTransactions(pwallet, wtx, strAccount, nMinDepth, fLong, ret, tokenDetails, filter);
+    ListTransactions(pwallet, wtx, strAccount, nMinDepth, fLong, ret, nullptr, filter);
 }
 
 void AcentryToJSON(const CAccountingEntry& acentry, const std::string& strAccount, UniValue& ret)
@@ -2119,6 +2118,7 @@ UniValue listtransactions(const JSONRPCRequest& request)
         throw std::runtime_error(
             "listtransactions ( \"account\" count skip include_watchonly)\n"
             "\nReturns up to 'count' most recent transactions skipping the first 'from' transactions for account 'account'.\n"
+            "Token amounts are not listed; gettransaction shows a transaction's token entries in \"token_details\".\n"
             "\nArguments:\n"
             "1. \"account\"    (string, optional) DEPRECATED. The account name. Should be \"*\".\n"
             "2. count          (numeric, optional, default=10) The number of transactions to return\n"
@@ -2333,6 +2333,7 @@ UniValue listsinceblock(const JSONRPCRequest& request)
             "\nGet all transactions in blocks since block [blockhash], or all transactions if omitted.\n"
             "If \"blockhash\" is no longer a part of the main chain, transactions from the fork point onward are included.\n"
             "Additionally, if include_removed is set, transactions affecting the wallet which were removed are returned in the \"removed\" array.\n"
+            "Token amounts are not listed; gettransaction shows a transaction's token entries in \"token_details\".\n"
             "\nArguments:\n"
             "1. \"blockhash\"            (string, optional) The block hash to list transactions since\n"
             "2. target_confirmations:    (numeric, optional, default=1) Return the nth block hash from the main chain. e.g. 1 would mean the best block hash. Note: this is not used as a filter, but only affects [lastblock] in the return value\n"
@@ -2513,7 +2514,7 @@ UniValue gettransaction(const JSONRPCRequest& request)
 
         UniValue details(UniValue::VARR);
         UniValue tokenDetails(UniValue::VARR);
-        ListTransactions(pwallet, wtx, "*", 0, false, details, tokenDetails, filter);
+        ListTransactions(pwallet, wtx, "*", 0, false, details, &tokenDetails, filter);
         entry.push_back(Pair("details", details));
         entry.push_back(Pair("token_details", tokenDetails));
     }

@@ -280,7 +280,7 @@ public:
 /** YAC_TOKEN START */
 struct CTokenOutputEntry
 {
-    txnouttype type;
+    txnouttype type = TX_NONSTANDARD;
     std::string tokenName;
     CTxDestination destination;
     CAmount nAmount = 0;
