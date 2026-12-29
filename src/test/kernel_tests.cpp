@@ -22,6 +22,7 @@
 #include "validation.h"
 
 #include "test/consensus_test_util.h"
+#include "test/log_test_util.h"
 #include "test/stake_test_util.h"
 #include "test/test_bitcoin.h"
 
@@ -113,6 +114,10 @@ KernelResult CheckKernel(const RealKernel& real, CBlockIndex* pindexPrev, unsign
                                         fPrintProofOfStake);
     return result;
 }
+
+/** KernelSetup with the log on stdout, for LogCapture */
+struct LoggedKernelSetup : public ConsoleLogging, public KernelSetup {
+};
 
 // Stake modifiers of a chain given by block hashes and times, from the genesis block on.
 // A row is 36 bytes: the hash in its internal byte order, then the time as 4 bytes, little-endian.
@@ -711,6 +716,47 @@ BOOST_AUTO_TEST_CASE(real_kernel_weight_cap)
     BOOST_CHECK(!CheckKernel(real, k.pindexPrev, BITS_82204, nTimeTx - 1).fPass);
 }
 
+/* The hash takes the block's time and the transaction's time. Here the coin's transaction is 10
+ * days earlier than its block; the weight counts from the transaction, so the target is 982 times
+ * that of nBits (98.02 coins for 10 days and 2095 s). The coinstake time is the first one from
+ * 82204's on that passes, found with the same Python hash as above. */
+BOOST_AUTO_TEST_CASE(kernel_transaction_before_block)
+{
+    RealKernel real;
+    SyntheticChain chain;
+    KernelChain k = BuildKernelChain(chain, real.blockFrom, BLOCK_82203_TIME);
+    real.blockFrom.vtx[0].nTime = real.blockFrom.GetBlockTime() - 10 * DAY;
+    const ::uint32_t nTimeTx = real.coinstake().nTime + 649;
+    KernelResult result = CheckKernel(real, k.pindexPrev, BITS_82204, nTimeTx);
+    BOOST_CHECK(result.fPass);
+    BOOST_CHECK_EQUAL(result.hashProof.GetHex(), "00240018512b31e32d6229455182b557fd0a4aaab1d7bfdda3e7ce4dcdc90c00");
+    BOOST_CHECK_EQUAL(result.target.GetHex(), "003d5ffc2a000000000000000000000000000000000000000000000000000000");
+    BOOST_CHECK(!CheckKernel(real, k.pindexPrev, BITS_82204, nTimeTx - 1).fPass);
+}
+
+/* The two checks of the coinstake time come before the hash; each logs its reason */
+BOOST_FIXTURE_TEST_CASE(kernel_time_checks, LoggedKernelSetup)
+{
+    RealKernel real;
+    SyntheticChain chain;
+    KernelChain k = BuildKernelChain(chain, real.blockFrom, BLOCK_82203_TIME);
+    const ::int64_t nTimeFrom = real.blockFrom.GetBlockTime();
+
+    auto checkRefused = [&](::int64_t nTimeTxPrev, ::uint32_t nTimeTx, const std::string& strReason) {
+        real.blockFrom.vtx[0].nTime = nTimeTxPrev;
+        LogCapture capture(pathTemp / "kernel.log");
+        const KernelResult result = CheckKernel(real, k.pindexPrev, BITS_82204, nTimeTx);
+        const std::string log = capture.Stop();
+        BOOST_CHECK(!result.fPass);
+        BOOST_CHECK(result.hashProof.IsNull());
+        BOOST_CHECK_EQUAL(LogValue(log, "CheckStakeKernelHash () : "), strReason);
+    };
+    // The coinstake is earlier than the coin's transaction
+    checkRefused(nTimeFrom + 40 * DAY + 1, nTimeFrom + 40 * DAY, "nTime violation");
+    // One second before 30 days after the coin's block
+    checkRefused(nTimeFrom - 10 * DAY, nTimeFrom + 30 * DAY - 1, "min age violation");
+}
+
 /* Kernels that fail */
 BOOST_AUTO_TEST_CASE(real_kernel_fails)
 {
@@ -720,13 +766,10 @@ BOOST_AUTO_TEST_CASE(real_kernel_fails)
     const ::uint32_t nTimeTx = real.coinstake().nTime;
     const ::uint32_t nTimeFrom = real.blockFrom.GetBlockTime();
 
-    // Coinstake time before the coin's transaction time
-    BOOST_CHECK(!CheckKernel(real, k.pindexPrev, BITS_82204, real.txPrev().nTime - 1).fPass);
-    // The coin is younger than 30 days (measured from its block's time)
-    BOOST_CHECK(!CheckKernel(real, k.pindexPrev, BITS_82204, nTimeFrom + 30 * DAY - 1).fPass);
-    // At exactly 30 days the weight is 0, so the target is 0
+    // At exactly 30 days the weight is 0, so the target is 0: the hash is computed but above it
     KernelResult result = CheckKernel(real, k.pindexPrev, BITS_82204, nTimeFrom + 30 * DAY);
     BOOST_CHECK(!result.fPass);
+    BOOST_CHECK(!result.hashProof.IsNull());
     // A harder target: the hash is computed but above it
     result = CheckKernel(real, k.pindexPrev, 0x1d00ffff, nTimeTx);
     BOOST_CHECK(!result.fPass);

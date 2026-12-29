@@ -10,7 +10,8 @@ an "Entering test case" line for each of its cases that no
 --run_test=!<selector>/<case> option leaves out, as Boost 1.92 applies such
 disabling filters after the selector; when that leaves none of its cases,
 it prints Boost 1.92's setup error on stderr and exits 200. Every call also
-records the BOOST_TEST_* variables it was started with.
+records the BOOST_TEST_* variables and the TEST_BITCOIN_PROGRAM it was
+started with.
 
 Run: python3 -I -m unittest discover -s contrib/devtools/test
 """
@@ -43,6 +44,9 @@ SETUP_ERROR = "Test setup error: no test cases matching filter or all test cases
 # default, then its description, if any)
 CASES_LISTING = "a_tests*\n    case_one*\n    case_two*: the second case\n    case_three*\n" \
                 "b_tests*\n    b_case*\n    nested_tests*\n        inner_case*\n"
+# Suites that are off by default (no "*"), as Boost.Test lists them
+OFF_LISTING = "off_tests \n    off_case \n    other_case : a description\n" \
+              "c_tests*\n    c_case*\n    off_nested \n        inner_case \n"
 
 
 def passing(stdout="", stderr=NO_ERRORS):
@@ -59,6 +63,8 @@ class RunUnitSuitesTest(unittest.TestCase):
         os.mkdir(self.argsdir)
         self.envdir = os.path.join(self.tmp, "env")
         os.mkdir(self.envdir)
+        self.programdir = os.path.join(self.tmp, "program")
+        os.mkdir(self.programdir)
 
     def write_bin(self, suites, listing=None, listing_status=0):
         """suites: selector -> {"stdout", "stderr", "status"} and optionally
@@ -77,6 +83,8 @@ class RunUnitSuitesTest(unittest.TestCase):
             'printf "%s\\n" "$@" > "$(mktemp ' + shlex.quote(self.argsdir) + '/call.XXXXXX)"',
             # and the Boost.Test variables in its environment
             'env | grep "^BOOST_TEST_" > "$(mktemp ' + shlex.quote(self.envdir) + '/call.XXXXXX)"',
+            # and the program the runner names
+            'printf "%s\\n" "${TEST_BITCOIN_PROGRAM-unset}" > "$(mktemp ' + shlex.quote(self.programdir) + '/call.XXXXXX)"',
             'case "$1" in',
             "--list_content) printf %s " + shlex.quote(listing) + " >&2; exit %d ;;" % listing_status,
         ]
@@ -276,6 +284,22 @@ class RunUnitSuitesTest(unittest.TestCase):
             with open(os.path.join(self.envdir, name)) as f:
                 self.assertEqual(f.read(), "", name)
 
+    def test_the_program_is_named_in_the_environment(self):
+        # A wrapper script is named as the runner was given it.
+        self.write_bin({"a_tests": passing(), "b_tests": passing()})
+        for selectors, env in (((), {}), (("a_tests", "b_tests"), {"TEST_BITCOIN_PROGRAM": "/other/program"})):
+            with self.subTest(selectors=selectors):
+                shutil.rmtree(self.programdir); os.mkdir(self.programdir)
+                shutil.rmtree(self.argsdir); os.mkdir(self.argsdir)
+                result = self.run_runner(*selectors, env=env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(self.run_calls()), 2)
+                calls = os.listdir(self.programdir)
+                self.assertEqual(len(calls), len(os.listdir(self.argsdir)))
+                for name in calls:
+                    with open(os.path.join(self.programdir, name)) as f:
+                        self.assertEqual(f.read(), self.bin + "\n")
+
     def test_xml_summary_does_not_count(self):
         self.write_bin({"a_tests": {"stdout": ENTERING.format("a_tests"),
                                     "stderr": XML_REPORT, "status": 0}})
@@ -385,6 +409,40 @@ class RunUnitSuitesTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                     self.assertIn(entry, result.stderr)
                     self.assertEqual(self.run_calls(), [])
+
+    def write_off_bin(self):
+        self.write_bin({
+            "a_tests": dict(passing(), cases=["case_one", "case_two", "case_three"]),
+            "b_tests": dict(passing(), cases=["b_case", "nested_tests/inner_case"]),
+            "c_tests": dict(passing(), cases=["c_case"]),
+        }, listing=CASES_LISTING + OFF_LISTING)
+
+    def test_suite_that_is_off_by_default_is_not_run(self):
+        self.write_off_bin()
+        result = self.run_runner(exclude=self.write_list("a_tests/case_two\n"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.summary(), ["PASS a_tests", "PASS b_tests", "PASS c_tests"])
+
+    def test_listed_case_of_a_suite_that_is_off_by_default_fails(self):
+        self.write_off_bin()
+        for entry, suite in (("off_tests/off_case", "off_tests"), ("off_tests/other_case", "off_tests"),
+                             ("c_tests/off_nested/inner_case", "c_tests/off_nested")):
+            for selectors in ((), ("a_tests",)):
+                with self.subTest(entry=entry, selectors=selectors):
+                    shutil.rmtree(self.argsdir); os.mkdir(self.argsdir)
+                    result = self.run_runner(*selectors, exclude=self.write_list("a_tests/case_two\n" + entry + "\n"))
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("'%s' cannot be listed: the suite '%s' is off by default" % (entry, suite), result.stderr)
+                    self.assertNotIn("a_tests/case_two", result.stderr)
+                    self.assertEqual(self.run_calls(), [])
+
+    def test_unknown_case_is_reported_before_a_suite_that_is_off_by_default(self):
+        self.write_off_bin()
+        result = self.run_runner(exclude=self.write_list("off_tests/off_case\noff_tests/no_such_case\n"))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("'off_tests/no_such_case' is not a test case of", result.stderr)
+        self.assertNotIn("off by default", result.stderr)
+        self.assertEqual(self.run_calls(), [])
 
     def test_malformed_entry_fails(self):
         self.write_cases_bin()

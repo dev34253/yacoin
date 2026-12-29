@@ -2,8 +2,11 @@
 # Copyright (c) 2026 The Yacoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test token holdings in the wallet.
+"""Test token holdings and token entries in the wallet.
 
+- gettransaction's token_details of a transfer, sent and received, for a
+  token, a sub-token and a unique token; listtransactions and listsinceblock
+  don't list token amounts.
 - Restoring an older wallet backup, -rescan, and dumpwallet/importwallet into
   an empty wallet all give the current token holdings, including transfers
   received and sent after the backup.
@@ -64,11 +67,31 @@ class WalletTokensTest(BitcoinTestFramework):
         n0.issue(token_name="WTK/SUB", qty=5)
         n0.issue(token_name="WTK#U1")
         self.mine_with_mocktime(n0, 1)
-        n0.transfer("WTK", 100, n1.getnewaddress())
-        n0.transfer("WTK#U1", 1, n1.getnewaddress())
-        n0.transfer("WTK/SUB", 2, n1.getnewaddress())
+        transfers = []
+        for name, qty, token_type, amount in [("WTK", 100, "YA-token", "100.00"), ("WTK#U1", 1, "Unique-token", "1"),
+                                              ("WTK/SUB", 2, "Sub-token", "2")]:
+            address = n1.getnewaddress()
+            transfers.append((n0.transfer(name, qty, address), name, token_type, amount, address))
         self.mine_with_mocktime(n0, 1)
         assert_equal(n1.listmytokens(), {"WTK": "100.00", "WTK#U1": "1", "WTK/SUB": "2"})
+
+        self.log.info("token_details of the transfers")
+        for txid, name, token_type, amount, address in transfers:
+            for node, category in [(n0, "send"), (n1, "receive")]:
+                entries = [e for e in node.gettransaction(txid)["token_details"]
+                           if (e["address"], e["category"]) == (address, category)]
+                assert_equal(len(entries), 1)
+                entry = entries[0]
+                del entry["vout"]
+                assert_equal(entry, {"token_operation": "transfer_token", "token_name": name, "token_type": token_type,
+                                     "amount": amount, "address": address, "category": category,
+                                     "abandoned": False})
+            # The transaction pays node 1 no YAC
+            assert_equal(n1.gettransaction(txid)["details"], [])
+            assert txid not in [e["txid"] for e in n1.listtransactions("*", 1000)]
+            assert txid not in [e["txid"] for e in n1.listsinceblock()["transactions"]]
+        for method in ("listtransactions", "listsinceblock"):
+            assert "token_details" in n1.help(method), method
 
         self.log.info("A token transfer needs YAC for the fee")
         assert_raises_rpc_error(-6, "This wallet doesn't contain any YAC, transfering an token requires a network fee",

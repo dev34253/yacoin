@@ -12,7 +12,8 @@
   (coinbases aren't tallied);
 - the account totals and getreceivedbyaccount;
 - argument errors;
-- watch-only: entries need include_watchonly and carry involvesWatchonly;
+- watch-only: entries need include_watchonly and carry involvesWatchonly, an
+  account's entry when any address counted in its amount is watch-only;
   getreceivedby* count watch-only payments.
 """
 from decimal import Decimal
@@ -129,6 +130,25 @@ class ReceivedByTest(BitcoinTestFramework):
         assert 'w' not in [e['account'] for e in node1.listreceivedbyaccount(0, False, False)]
         assert_equal(node1.getreceivedbyaddress(watched), 1)
         assert_equal(node1.getreceivedbyaccount('w'), 1)
+
+        self.log.info("An account with a watch-only and an own address")
+        # The address book lists pay-to-script-hash addresses after the others,
+        # so the own address comes after the watch-only one
+        watched = node0.getnewaddress()
+        node1.importaddress(watched, 'mixed', False)
+        own = node1.addmultisigaddress(1, [node1.validateaddress(node1.getnewaddress('key'))['pubkey']], 'mixed')
+        assert_equal(node1.validateaddress(own)['ismine'], True)
+        node0.sendtoaddress(watched, 1)
+        node0.sendtoaddress(own, 2)
+        self.sync_mempools()
+        self.mine()
+        by_account = {e['account']: e for e in node1.listreceivedbyaccount(1, False, True)}
+        assert_equal(by_account['mixed'], {'involvesWatchonly': True, 'account': 'mixed', 'amount': Decimal('3'),
+                                           'confirmations': 1})
+        assert 'involvesWatchonly' not in by_account['r']
+        # Without include_watchonly only the own address counts
+        by_account = {e['account']: e for e in node1.listreceivedbyaccount(1)}
+        assert_equal(by_account['mixed'], {'account': 'mixed', 'amount': Decimal('2'), 'confirmations': 1})
 
 
 if __name__ == '__main__':
