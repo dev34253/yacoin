@@ -1054,7 +1054,7 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_sections, TestChain100Setup)
         file << Wif(labelled) << " type=CSV_P2SH_timelock label=second redeemscript=" << Hex(csvScript) << "\n";
         file << Wif(labelled) << " type=CSV_P2SH_timelock label=third redeemscript=" << Hex(csvScript) << "\n";
     }
-    BOOST_CHECK(ImportWallet(&wallet, fs::PathToString(path)));
+    BOOST_CHECK(ImportWallet(&wallet, fs::PathToString(path)).m_all_added);
 
     // P2PKH section: keys with their birth times; a label unless the line says change=1 or
     // reserve=1; a line without a tag gets an empty label. A key that is present is skipped.
@@ -1079,7 +1079,9 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_sections, TestChain100Setup)
     BOOST_CHECK_EQUAL(LabelOf(wallet, CScriptID(csvScript)), "second");
 
     // A file that cannot be opened.
-    BOOST_CHECK(!ImportWallet(&wallet, fs::PathToString(pathTemp / "walletdb_missing.txt")));
+    const ImportWalletResult missing = ImportWallet(&wallet, fs::PathToString(pathTemp / "walletdb_missing.txt"));
+    BOOST_CHECK(!missing.m_all_added);
+    BOOST_CHECK(missing.m_scan == ScanResult::SUCCESS);
 }
 
 BOOST_FIXTURE_TEST_CASE(import_wallet_locked, TestChain100Setup)
@@ -1096,7 +1098,7 @@ BOOST_FIXTURE_TEST_CASE(import_wallet_locked, TestChain100Setup)
         std::ofstream file(fs::PathToString(path));
         file << "@\n" << CBitcoinSecret(key).ToString() << " 2017-07-14T02:40:00Z label=x\n";
     }
-    BOOST_CHECK(!ImportWallet(&wallet, fs::PathToString(path)));
+    BOOST_CHECK(!ImportWallet(&wallet, fs::PathToString(path)).m_all_added);
     BOOST_CHECK(!wallet.HaveKey(key.GetPubKey().GetID()));
     BOOST_CHECK_EQUAL(LabelOf(wallet, key.GetPubKey().GetID()), "(no entry)");
 }
@@ -1120,7 +1122,7 @@ BOOST_FIXTURE_TEST_CASE(dump_import_round_trip, TestChain100Setup)
 
     CWallet restored;
     LOCK(restored.cs_wallet);
-    BOOST_CHECK(ImportWallet(&restored, fs::PathToString(path)));
+    BOOST_CHECK(ImportWallet(&restored, fs::PathToString(path)).m_all_added);
     CKey keyOut;
     BOOST_CHECK(restored.GetKey(key.GetPubKey().GetID(), keyOut));
     BOOST_CHECK(keyOut == key);

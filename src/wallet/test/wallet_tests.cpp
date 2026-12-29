@@ -4,16 +4,21 @@
 
 #include "wallet/wallet.h"
 
+#include <fstream>
+#include <functional>
 #include <set>
 #include <stdint.h>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "base58.h"
 #include "consensus/validation.h"
 #include "rpc/server.h"
 #include "test/test_bitcoin.h"
 #include "validation.h"
 #include "wallet/coincontrol.h"
+#include "wallet/test/wallet_chain_setup.h"
 #include "wallet/test/wallet_test_fixture.h"
 
 #include <boost/test/unit_test.hpp>
@@ -24,6 +29,9 @@ extern CWallet* pwalletMain;
 extern UniValue importmulti(const JSONRPCRequest& request);
 extern UniValue dumpwallet(const JSONRPCRequest& request);
 extern UniValue importwallet(const JSONRPCRequest& request);
+extern UniValue importprivkey(const JSONRPCRequest& request);
+extern UniValue importaddress(const JSONRPCRequest& request);
+extern UniValue importpubkey(const JSONRPCRequest& request);
 
 // how many times to run all the tests to have a chance to catch errors that only show up with particular random shuffles
 #define RUN_TESTS 100
@@ -375,7 +383,6 @@ BOOST_FIXTURE_TEST_CASE(rescan, TestChain100Setup)
     LOCK(cs_main);
 
     // Cap last block file size, and mine new block in a new block file.
-    CBlockIndex* const nullBlock = nullptr;
     CBlockIndex* oldTip = chainActive.Tip();
     GetBlockFileInfo(oldTip->GetBlockPos().nFile)->nSize = MAX_BLOCKFILE_SIZE;
     CreateAndProcessBlock({}, GetScriptForRawPubKey(coinbaseKey.GetPubKey()));
@@ -385,7 +392,7 @@ BOOST_FIXTURE_TEST_CASE(rescan, TestChain100Setup)
     {
         CWallet wallet;
         AddKey(wallet, coinbaseKey);
-        BOOST_CHECK_EQUAL(nullBlock, wallet.ScanForWalletTransactions(oldTip));
+        BOOST_CHECK(wallet.ScanForWalletTransactions(oldTip) == ScanResult::SUCCESS);
         BOOST_CHECK_EQUAL(wallet.GetImmatureBalance(), 7605140);
     }
 }
@@ -447,6 +454,139 @@ BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup)
 
     SetMockTime(0);
     vpwallets.erase(vpwallets.begin());
+}
+
+/** A chain and the first wallet of the RPC calls; its rescans can be stopped */
+struct RescanSetup : public WalletChainSetup {
+    int rescans{0};
+    int stop_at{-1}; //!< the progress at which a rescan is stopped: 0 before the first block, 100 after the last one
+
+    RescanSetup()
+    {
+        wallet->ShowProgress.connect([this](const std::string& title, int progress) {
+            if (title != "Rescanning...") return;
+            if (progress == 0) ++rescans;
+            if (progress == stop_at) wallet->AbortRescan();
+        });
+        vpwallets.insert(vpwallets.begin(), wallet.get());
+    }
+    ~RescanSetup() { vpwallets.erase(vpwallets.begin()); }
+
+    /** The answer of the call, or its error */
+    static std::string Call(UniValue (*method)(const JSONRPCRequest&), const std::string& param)
+    {
+        JSONRPCRequest request;
+        request.params.setArray();
+        request.params.push_back(param);
+        try {
+            return method(request).write();
+        } catch (const UniValue& error) {
+            return error.write();
+        }
+    }
+
+    /** A wallet dump with a line for the key */
+    std::string DumpOf(const CKey& key)
+    {
+        const std::string path = fs::PathToString(pathTemp / "wallet_tests_rescan.txt");
+        std::ofstream file(path);
+        file << CBitcoinSecret(key).ToString() << " 2017-07-14T02:40:00Z change=1\n";
+        return path;
+    }
+
+    static std::string AddressOf(const CKey& key) { return CBitcoinAddress(CTxDestination(key.GetPubKey().GetID())).ToString(); }
+};
+
+static const std::string RESCAN_STOPPED = "{\"code\":-1,\"message\":\"Rescan aborted by user.\"}";
+static const std::string RESCAN_FAILED = "{\"code\":-4,\"message\":\"Rescan was unable to fully rescan the blockchain. Some transactions may be missing.\"}";
+
+// A rescan that is stopped is an error of the call; what the call imported stays in the wallet
+BOOST_FIXTURE_TEST_CASE(import_rescan_stopped, RescanSetup)
+{
+    LOCK(cs_main);
+    const CKey new_key = NewWalletTestKey();
+    const CKey address_key = NewWalletTestKey();
+    const CKey pubkey_key = NewWalletTestKey();
+    const CKey dump_key = NewWalletTestKey();
+    const CKey gui_key = NewWalletTestKey();
+    stop_at = 0;
+    BOOST_CHECK_EQUAL(Call(importprivkey, CBitcoinSecret(new_key).ToString()), RESCAN_STOPPED);
+    BOOST_CHECK(wallet->HaveKey(new_key.GetPubKey().GetID()));
+    BOOST_CHECK_EQUAL(Call(importaddress, AddressOf(address_key)), RESCAN_STOPPED);
+    BOOST_CHECK(wallet->HaveWatchOnly(GetScriptForDestination(address_key.GetPubKey().GetID())));
+    const CPubKey pubkey = pubkey_key.GetPubKey();
+    BOOST_CHECK_EQUAL(Call(importpubkey, HexStr(pubkey.begin(), pubkey.end())), RESCAN_STOPPED);
+    BOOST_CHECK(wallet->HaveWatchOnly(GetScriptForRawPubKey(pubkey)));
+    BOOST_CHECK_EQUAL(Call(importwallet, DumpOf(dump_key)), RESCAN_STOPPED);
+    BOOST_CHECK(wallet->HaveKey(dump_key.GetPubKey().GetID()));
+    BOOST_CHECK_EQUAL(rescans, 4);
+    {
+        LOCK(wallet->cs_wallet);
+        const ImportWalletResult result = wallet->ImportWallet(DumpOf(gui_key));
+        BOOST_CHECK(result.m_all_added);
+        BOOST_CHECK(result.m_scan == ScanResult::USER_ABORT);
+    }
+    BOOST_CHECK(wallet->HaveKey(gui_key.GetPubKey().GetID()));
+    BOOST_CHECK_EQUAL(rescans, 5);
+    BOOST_CHECK(wallet->mapWallet.empty());
+
+    // A key that is in the wallet is not scanned for again
+    BOOST_CHECK_EQUAL(Call(importprivkey, CBitcoinSecret(new_key).ToString()), "null");
+    BOOST_CHECK_EQUAL(rescans, 5);
+
+    // The stopped rescans do not matter to the next one, and neither does a stop while its last block is scanned
+    stop_at = -1;
+    boost::signals2::scoped_connection connection(
+        wallet->NotifyTransactionChanged.connect([this](CWallet*, const uint256& hash, ChangeType) {
+            if (hash == coinbaseTxns.back().GetHash()) wallet->AbortRescan();
+        }));
+    BOOST_CHECK_EQUAL(Call(importprivkey, CBitcoinSecret(coinbaseKey).ToString()), "null");
+    BOOST_CHECK_EQUAL(rescans, 6);
+    BOOST_CHECK_EQUAL(wallet->mapWallet.size(), coinbaseTxns.size());
+
+    // A stop after the last block does not matter either
+    stop_at = 100;
+    BOOST_CHECK_EQUAL(Call(importprivkey, CBitcoinSecret(NewWalletTestKey()).ToString()), "null");
+    BOOST_CHECK_EQUAL(rescans, 7);
+}
+
+// importaddress and importpubkey give the wallet's transactions to the mempool also after a rescan that was stopped
+BOOST_FIXTURE_TEST_CASE(import_rescan_stopped_reaccepts, RescanSetup)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    wallet->SetBroadcastTransactions(true);
+    stop_at = 0;
+    const CPubKey pubkey = NewWalletTestKey().GetPubKey();
+    for (const bool by_address : {true, false}) {
+        Step();
+        const CTransaction tx = FundingTx({CTxOut(COIN, script)});
+        BOOST_REQUIRE(wallet->AddToWallet(CWalletTx(wallet.get(), MakeTransactionRef(tx))));
+        BOOST_CHECK(!mempool.exists(tx.GetHash()));
+        BOOST_CHECK_EQUAL(by_address ? Call(importaddress, AddressOf(NewWalletTestKey())) :
+                                       Call(importpubkey, HexStr(pubkey.begin(), pubkey.end())),
+            RESCAN_STOPPED);
+        BOOST_CHECK(mempool.exists(tx.GetHash()));
+    }
+}
+
+// A rescan that cannot read a block goes on and is an error of the call
+BOOST_FIXTURE_TEST_CASE(import_rescan_unread_block, RescanSetup)
+{
+    LOCK2(cs_main, wallet->cs_wallet);
+    CBlockIndex* const unread = chainActive[1];
+    const int file = unread->nFile;
+    unread->nFile = 1000; // there is no such block file
+    BOOST_CHECK_EQUAL(Call(importprivkey, CBitcoinSecret(coinbaseKey).ToString()), RESCAN_FAILED);
+    BOOST_CHECK_EQUAL(wallet->mapWallet.size(), coinbaseTxns.size() - 1);
+    const ImportWalletResult result = wallet->ImportWallet(DumpOf(NewWalletTestKey()));
+    BOOST_CHECK(result.m_all_added);
+    BOOST_CHECK(result.m_scan == ScanResult::FAILURE);
+
+    // Stopped at the first transaction it finds, in the block after the unread one
+    boost::signals2::scoped_connection connection(
+        wallet->NotifyTransactionChanged.connect([this](CWallet*, const uint256&, ChangeType) { wallet->AbortRescan(); }));
+    BOOST_CHECK(wallet->RescanFromTime(0, true /* update */) == ScanResult::USER_ABORT);
+    unread->nFile = file;
 }
 
 // Check that GetImmatureCredit() returns a newly calculated value instead of

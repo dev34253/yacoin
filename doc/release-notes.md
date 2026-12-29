@@ -169,6 +169,11 @@ Unreleased
 - `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
   with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
 - An address or a private key whose text holds a NUL byte is refused. The text from the NUL byte on used to be ignored.
+- `importprivkey`, `importaddress`, `importpubkey` and `importwallet` end with an error when their rescan was stopped
+  (code -1, "Rescan aborted by user.") or came to a block that could not be read (code -4, "Rescan was unable to fully
+  rescan the blockchain. Some transactions may be missing."); they used to answer as after a complete rescan. What was
+  imported stays in the wallet, and a start with `-rescan` scans the block chain again. The message of the GUI's *Import
+  Keys...* tells when the rescan did not cover every block.
 
 ### Build changes
 

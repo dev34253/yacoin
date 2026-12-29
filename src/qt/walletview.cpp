@@ -23,6 +23,7 @@
 #include "walletmodel.h"
 
 #include "ui_interface.h"
+#include "wallet/walletdb.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -332,14 +333,20 @@ void WalletView::importWallet()
     if (filename.isEmpty())
         return;
 
-    if (!walletModel->importWallet(filename)) {
+    const ImportWalletResult result = walletModel->importWallet(filename);
+    QString not_scanned;
+    if (result.m_scan != ScanResult::SUCCESS)
+        not_scanned = "\n\n" + tr("The rescan did not cover every block. Some transactions may be missing.");
+    if (!result.m_all_added) {
         Q_EMIT message(tr("Import Failed"), tr("An error happened while trying to import the keys.\n"
-                "Some or all keys from:\n %1,\n were not imported into your wallet.").arg(filename),
+                                               "Some or all keys from:\n %1,\n were not imported into your wallet.")
+                                                    .arg(filename) +
+                                                not_scanned,
             CClientUIInterface::MSG_ERROR);
     }
     else {
-        Q_EMIT message(tr("Import Successful"), tr("All keys from:\n %1,\n were imported into your wallet.").arg(filename),
-            CClientUIInterface::MSG_INFORMATION);
+        Q_EMIT message(tr("Import Successful"), tr("All keys from:\n %1,\n were imported into your wallet.").arg(filename) + not_scanned,
+            not_scanned.isEmpty() ? CClientUIInterface::MSG_INFORMATION : CClientUIInterface::MSG_WARNING);
     }
 }
 

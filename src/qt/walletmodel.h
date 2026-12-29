@@ -35,6 +35,7 @@ class COutput;
 class CPubKey;
 class CWallet;
 class uint256;
+struct ImportWalletResult;
 
 QT_BEGIN_NAMESPACE
 class QTimer;
@@ -155,7 +156,7 @@ public:
     // Wallet dump
     bool dumpWallet(const QString &filename);
     // Import Wallet
-    bool importWallet(const QString &filename);
+    ImportWalletResult importWallet(const QString& filename);
 
     // RAI object for unlocking wallet, returned by requestUnlock()
     class UnlockContext

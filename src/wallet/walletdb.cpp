@@ -915,7 +915,7 @@ bool DumpWallet(CWallet* pwallet, const string& strDest)
 }
 
 
-bool ImportWallet(CWallet *pwallet, const string& strLocation)
+ImportWalletResult ImportWallet(CWallet* pwallet, const string& strLocation)
 {
    while (!fShutdown)
    {
@@ -923,7 +923,7 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
        std::ifstream file;
        file.open(fs::PathFromString(strLocation), std::ios::in | std::ios::ate);
        if (!file.is_open())
-           return false;
+           return {};
 
        int64_t nTimeBegin = chainActive.Tip()->GetBlockTime();
 
@@ -1029,13 +1029,13 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
 
        LogPrintf("Rescanning last %i blocks\n", chainActive.Tip()->nHeight - pindex->nHeight + 1);
        pwallet->UpdateTimeFirstKey(nTimeBegin);
-       pwallet->RescanFromTime(nTimeBegin, false /* update */);
+       const ScanResult scan = pwallet->RescanFromTime(nTimeBegin, false /* update */);
        pwallet->MarkDirty();
 
-       return fGood;
+       return {fGood, scan};
   }
 
-  return false;
+  return {};
 
 }
 
