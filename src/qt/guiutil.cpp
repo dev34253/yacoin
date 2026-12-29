@@ -32,6 +32,7 @@
 
 #include <map>
 #include <memory>
+#include <type_traits>
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -768,11 +769,23 @@ bool SetStartOnSystemStartup(bool fAutoStart)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreServices/CoreServices.h>
 
-LSSharedFileListItemRef findStartupItemInList(LSSharedFileListRef list, CFURLRef findUrl);
-LSSharedFileListItemRef findStartupItemInList(LSSharedFileListRef list, CFURLRef findUrl)
+/** Releases a Core Foundation object. std::unique_ptr calls it only for one that is not null. */
+struct CFReleaser {
+    void operator()(CFTypeRef object) const { CFRelease(object); }
+};
+template <typename T>
+using CFHolder = std::unique_ptr<std::remove_pointer_t<T>, CFReleaser>;
+
+static CFHolder<CFURLRef> CopyAppUrl()
+{
+    CFBundleRef bundle = CFBundleGetMainBundle();
+    return CFHolder<CFURLRef>(bundle ? CFBundleCopyBundleURL(bundle) : nullptr);
+}
+
+/** The item with the given URL, or null. It belongs to the snapshot. */
+static LSSharedFileListItemRef findStartupItemInList(CFArrayRef listSnapshot, CFURLRef findUrl)
 {
     // loop through the list of startup items and try to find the bitcoin app
-    CFArrayRef listSnapshot = LSSharedFileListCopySnapshot(list, nullptr);
     for(int i = 0; i < CFArrayGetCount(listSnapshot); i++) {
         LSSharedFileListItemRef item = (LSSharedFileListItemRef)CFArrayGetValueAtIndex(listSnapshot, i);
         UInt32 resolutionFlags = kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes;
@@ -803,25 +816,28 @@ LSSharedFileListItemRef findStartupItemInList(LSSharedFileListRef list, CFURLRef
 
 bool GetStartOnSystemStartup()
 {
-    CFURLRef bitcoinAppUrl = CFBundleCopyBundleURL(CFBundleGetMainBundle());
-    LSSharedFileListRef loginItems = LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr);
-    LSSharedFileListItemRef foundItem = findStartupItemInList(loginItems, bitcoinAppUrl);
-    return !!foundItem; // return boolified object
+    const CFHolder<CFURLRef> app_url = CopyAppUrl();
+    const CFHolder<LSSharedFileListRef> login_items(LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr));
+    const CFHolder<CFArrayRef> snapshot(login_items ? LSSharedFileListCopySnapshot(login_items.get(), nullptr) : nullptr);
+    return app_url && snapshot && findStartupItemInList(snapshot.get(), app_url.get());
 }
 
 bool SetStartOnSystemStartup(bool fAutoStart)
 {
-    CFURLRef bitcoinAppUrl = CFBundleCopyBundleURL(CFBundleGetMainBundle());
-    LSSharedFileListRef loginItems = LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr);
-    LSSharedFileListItemRef foundItem = findStartupItemInList(loginItems, bitcoinAppUrl);
+    const CFHolder<CFURLRef> app_url = CopyAppUrl();
+    const CFHolder<LSSharedFileListRef> login_items(LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr));
+    const CFHolder<CFArrayRef> snapshot(login_items ? LSSharedFileListCopySnapshot(login_items.get(), nullptr) : nullptr);
+    if (!app_url || !snapshot) return false;
 
+    LSSharedFileListItemRef foundItem = findStartupItemInList(snapshot.get(), app_url.get());
     if(fAutoStart && !foundItem) {
         // add bitcoin app to startup item list
-        LSSharedFileListInsertItemURL(loginItems, kLSSharedFileListItemBeforeFirst, nullptr, nullptr, bitcoinAppUrl, nullptr, nullptr);
+        const CFHolder<LSSharedFileListItemRef> added(LSSharedFileListInsertItemURL(login_items.get(), kLSSharedFileListItemBeforeFirst, nullptr, nullptr, app_url.get(), nullptr, nullptr));
+        return added != nullptr;
     }
     else if(!fAutoStart && foundItem) {
         // remove item
-        LSSharedFileListItemRemove(loginItems, foundItem);
+        LSSharedFileListItemRemove(login_items.get(), foundItem);
     }
     return true;
 }
