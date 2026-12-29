@@ -24,6 +24,10 @@ the block cache of CHAIN only.
 A selection that ends without a script fails the run; an empty shard does
 not.
 
+A Python file in the scripts' directory that is in none of the runner's lists
+fails a run before it starts a script, with or without --ci. --ci sets a time
+limit of 40 minutes for each script.
+
 The block the runner prints for a failed script states its exit code
 (and the name of the signal that ended it) and names its test directory. The
 runner starts every script with --nocleanup and removes the test directory of
@@ -1138,6 +1142,129 @@ class FunctionalRunnerRelativeSanitizerLogsTests(unittest.TestCase):
         status, out = self.run_all(["a_clean.py"], "logs")
         self.assertEqual(status, 1)
         self.assertIn("The sanitizer log directory %s is not empty." % os.path.join(self.cwd, "logs"), out)
+
+
+class FunctionalRunnerScriptListTests(unittest.TestCase):
+    """A Python file next to the runner that is in none of its lists ends a run
+    that would start a script, before the run's directory is created; --ci
+    makes no difference to that and gives every script a time limit.
+
+    main() runs on a tree of its own, as in FunctionalRunnerExcludeFileTests,
+    with a file for every script and for every name of NON_SCRIPTS."""
+
+    EXTENDED = ["feature_x.py"]
+    BASE = ["wallet_a.py", "wallet_b.py", "wallet_b.py --opt", "mining_c.py"]
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="test_functional_runner.")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.src = os.path.join(self.dir, "src")
+        self.tests_dir = os.path.join(self.src, "test", "functional")
+        os.makedirs(self.tests_dir)
+        for name in self.EXTENDED + self.BASE + test_runner.NON_SCRIPTS:
+            self.write(name.split()[0])
+        self.write_config("true")
+        self.list = os.path.join(self.dir, "list")
+        with open(self.list, "w") as f:
+            f.write("wallet_a.py\n")
+        # The selections: those of the CI modes, then scripts by name and none.
+        self.selections = [
+            ["--extended", "--chain=regtest", "--exclude-file=%s" % self.list],
+            ["--extended", "--chain=regtest", "--exclude-file=%s" % self.list, "--shard=1/2"],
+            ["--include-file=%s" % self.list],
+            ["wallet_a.py", "mining_c.py"],
+            [],
+        ]
+        self.ran = []
+        patches = {"__file__": os.path.join(self.tests_dir, "test_runner.py"),
+                   "EXTENDED_SCRIPTS": self.EXTENDED, "BASE_SCRIPTS": self.BASE,
+                   "ALL_SCRIPTS": self.EXTENDED + self.BASE,
+                   "run_tests": lambda **kwargs: self.ran.append(kwargs)}
+        self.run_tests = test_runner.run_tests
+        for name, value in patches.items():
+            self.addCleanup(setattr, test_runner, name, getattr(test_runner, name))
+            setattr(test_runner, name, value)
+
+    def write(self, name):
+        with open(os.path.join(self.tests_dir, name), "w") as f:
+            f.write("# a file\n")
+
+    def write_config(self, enable_bitcoind):
+        with open(os.path.join(self.src, "test", "config.ini"), "w") as f:
+            f.write("[environment]\nSRCDIR=%s\nBUILDDIR=%s\n[components]\nENABLE_BITCOIND=%s\n"
+                    % (self.src, self.dir, enable_bitcoind))
+
+    def main(self, *args):
+        """Run main() with args; return (exit status or None, output). The
+        --tmpdirprefix it gives is a new directory, kept in self.prefix."""
+        self.prefix = tempfile.mkdtemp(dir=self.dir)
+        self.ran.clear()
+        argv = ["test_runner.py", "--tmpdirprefix=%s" % self.prefix] + list(args)
+        out = io.StringIO()
+        status = None
+        with unittest.mock.patch("sys.argv", argv), contextlib.redirect_stdout(out):
+            try:
+                test_runner.main()
+            except SystemExit as e:
+                status = e.code
+        return status, re.sub(r"\x1b\[[0-9;]*m", "", out.getvalue())
+
+    def assert_stops(self, names):
+        for ci in ([], ["--ci"]):
+            for selection in self.selections:
+                with self.subTest(args=ci + selection):
+                    status, out = self.main(*ci, *selection)
+                    self.assertEqual(status, 1, out)
+                    errors = [line for line in out.splitlines() if "ERROR!" in line]
+                    self.assertEqual(errors, ["ERROR! In none of the script lists of test_runner.py: %s" % names])
+                    self.assertEqual(self.ran, [])
+                    self.assertEqual(os.listdir(self.prefix), [])
+
+    def test_an_unlisted_script_ends_the_run_before_any_script(self):
+        self.write("wallet_new.py")
+        self.assert_stops("wallet_new.py")
+
+    def test_every_unlisted_script_is_named_in_sorted_order(self):
+        for name in ("wallet_new.py", "feature_new.py", "mining_new.py"):
+            self.write(name)
+        self.assert_stops("feature_new.py, mining_new.py, wallet_new.py")
+
+    def test_listed_scripts_and_files_that_are_no_scripts_start_the_run(self):
+        os.makedirs(os.path.join(self.tests_dir, "test_framework"))
+        self.write("excluded-scripts")
+        self.write("wallet_new.py.orig")
+        for ci in ([], ["--ci"]):
+            for selection in self.selections:
+                with self.subTest(args=ci + selection):
+                    status, out = self.main(*ci, *selection)
+                    self.assertIsNone(status, out)
+                    self.assertNotIn("ERROR!", out)
+                    self.assertEqual(len(self.ran), 1)
+
+    def test_a_call_that_starts_no_script_does_not_look_at_the_files(self):
+        self.write("wallet_new.py")
+        with unittest.mock.patch.object(test_runner.subprocess, "check_call"):
+            self.assertEqual(self.main("--help")[0], 0)
+        self.assertEqual(self.main("wallet_a.py", "--shard=1/2")[0], 0)
+        self.write_config("false")
+        self.assertEqual(self.main()[0], 0)
+
+    def test_ci_sets_the_time_limit_of_a_script(self):
+        class Stop(Exception):
+            pass
+
+        for args, limit in (([], float("inf")), (["--ci"], 40 * 60)):
+            with self.subTest(args=args):
+                self.assertIsNone(self.main("wallet_a.py", *args)[0])
+                with unittest.mock.patch.object(test_runner, "TestHandler", side_effect=Stop) as handler, \
+                        contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Stop):
+                    self.run_tests(**self.ran[0])
+                self.assertEqual(handler.call_args[1]["timeout_duration"], limit)
+
+    def test_the_help_of_ci_names_the_time_limit_only(self):
+        with unittest.mock.patch.object(test_runner.subprocess, "check_call"):
+            _, out = self.main("--help")
+        self.assertRegex(out, r"(?m)^  --ci +interrupt a script that runs longer than 40 minutes$")
 
 
 class TreeExcludedScriptsTests(unittest.TestCase):

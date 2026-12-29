@@ -163,6 +163,31 @@ test_test_bitcoin_LDFLAGS = $(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) -s
 
 #
 
+# GUI test program: make does not build it, "make qt/test/test_yacoin-qt" does #
+if ENABLE_QT
+if ENABLE_WALLET
+EXTRA_PROGRAMS = qt/test/test_yacoin-qt
+qt_test_test_yacoin_qt_SOURCES = \
+  qt/test/editaddressdialog_tests.cpp \
+  qt/test/gui_test_setup.h \
+  qt/test/test_yacoin-qt.cpp \
+  test/test_bitcoin.cpp \
+  test/test_bitcoin.h \
+  wallet/test/wallet_test_fixture.cpp \
+  wallet/test/wallet_test_fixture.h
+qt_test_test_yacoin_qt_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(BITCOIN_QT_INCLUDES) $(QT_INCLUDES) $(TESTDEFS)
+qt_test_test_yacoin_qt_CXXFLAGS = $(AM_CXXFLAGS) $(QT_PIE_FLAGS)
+# The libraries of yacoin-qt; with a static Qt (configure links -lqminimal) the
+# offscreen platform plugin too, before the Qt libraries it needs
+qt_test_test_yacoin_qt_LDADD = $(patsubst %qminimal,%qoffscreen,$(filter -lqminimal,$(QT_LIBS))) $(qt_yacoin_qt_LDADD) \
+  $(BOOST_UNIT_TEST_FRAMEWORK_LIB)
+# Set here because automake would cut the -l words out of the function calls
+qt_test_test_yacoin_qt_DEPENDENCIES = $(qt_yacoin_qt_DEPENDENCIES)
+qt_test_test_yacoin_qt_LDFLAGS = $(qt_yacoin_qt_LDFLAGS)
+CLEANFILES += $(EXTRA_PROGRAMS) qt/test/*.gcda qt/test/*.gcno
+endif
+endif
+
 # fuzz binary (configure --enable-fuzz): the fuzz targets, run by libFuzzer #
 test_fuzz_fuzz_SOURCES = \
   test/activation_test_util.h \

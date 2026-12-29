@@ -130,11 +130,17 @@ static inline path operator/(path p1, T p2) = delete;
 template <typename T>
 static inline path operator+(path p1, T p2) = delete;
 
+// Disallow copy_file: it changes the target's permissions, which some mounts refuse, and on Windows it
+// does not replace a file.
+bool copy_file(const path& from, const path& to, copy_options options) = delete;
+
 /**
- * Copies a file, as std::filesystem::copy_file; with copy_options::overwrite_existing
- * an existing target is replaced on Windows too.
+ * Copies a file; an existing target is replaced, a symbolic link to it stays. Throws filesystem_error.
+ * On POSIX the copy is a new file that only the user can read, written beside the target and renamed, so a
+ * failure leaves an existing target as it was. Where the folder refuses that, the target is written in
+ * place, and a failure can leave it incomplete.
  */
-bool copy_file(const path& from, const path& to, copy_options options);
+void CopyFileOver(const path& from, const path& to);
 
 /**
  * Convert path object to a byte string. On POSIX, paths natively are byte

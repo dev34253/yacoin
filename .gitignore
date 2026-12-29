@@ -15,6 +15,7 @@ src/yacoin
 src/yacoind
 src/yacoin-cli
 src/test/test_bitcoin
+src/qt/test/test_yacoin-qt
 src/test/fuzz/fuzz
 src/bench/bench_yacoin
 src/build.h

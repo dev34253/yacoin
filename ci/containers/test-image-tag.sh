@@ -33,7 +33,9 @@
 #     fuzz-corpus, functional-tests-asan), with ccache off; the warnings job
 #     runs its mode with ccache on; a job runs the no-wallet mode; the
 #     compiler jobs unit-tests-gcc15 and unit-tests-clang19 each run their
-#     mode in one docker run with ccache on and upload only when they fail;
+#     mode in their first docker run, with ccache on, and upload only when
+#     they fail; unit-tests-gcc15 has one more, the step of the GUI tests,
+#     written as here, and unit-tests-clang19 none;
 #   - static-analysis runs only on a push to master or to a scratch/ branch
 #     (its if: is all-jobs-passed's ANALYSIS_PUSH), on ubuntu-latest with a
 #     timeout of 90 minutes; it runs the static-analysis mode in one docker
@@ -1611,20 +1613,41 @@ image_step_checks() {
                   END { for (i = 1; i <= n; i++) if (r[order[i]] + s[order[i]]) print order[i] "\t" r[order[i]] + 0 "\t" s[order[i]] + 0 }' "$1")
 }
 
-# compiler_job_checks <workflow>: each compiler job runs its mode in its one
-# docker run, with ccache on, and uploads only when it fails.
+# compiler_job_checks <workflow>: each compiler job's first docker run is of
+# its mode, with ccache on; unit-tests-gcc15 has one more, in the step
+# gui_step, which is written as here, and unit-tests-clang19 has none; each
+# job uploads only when it fails. A docker run counts wherever it is in a line
+# that is no comment.
+gui_step='      - name: build and run the GUI tests
+        # In the build directory of the step before; no display.
+        timeout-minutes: 10
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          docker run --rm --init --name gui-tests -v "$GITHUB_WORKSPACE":/src -v "$GCC_CACHE":/cache \
+            -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=250M \
+            --entrypoint /src/ci/containers/gui-tests.sh "$IMAGE_TAG"'
+docker_run='docker([[:space:]]+container)?[[:space:]]+run([[:space:]]|$)'
+gui_run="unit-tests-gcc15: one more docker run, in the step of the GUI tests, which is written as expected"
 compiler_job_checks() {
-    local job text joined runs ok conds
+    local job text joined runs first ok conds
     for job in "${compiler_jobs[@]}"; do
         text=$(job_text_of "$1" "$job")
-        joined=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' <<< "$text")
-        runs=$(grep -E '^[[:space:]]*docker run ' <<< "$joined") || runs=""
+        joined=$(sed '/^[[:space:]]*#/d' <<< "$text" | sed -e ':a' -e '/\\$/N; s/\\\n//; ta')
+        first=$(grep -m 1 -E "$docker_run" <<< "$joined") || first=""
+        runs=$(grep -oE "$docker_run" <<< "$joined" | wc -l) || runs=0
         ok=0
-        if [[ -n "$runs" && "$runs" != *$'\n'* && "$runs" =~ \"\$IMAGE_TAG\"[[:space:]]+${job}[[:space:]]*$ &&
-              "$runs" != *CCACHE_DISABLE* ]]; then
+        if [[ "$first" =~ ^[[:space:]]*docker\ run\ .*\"\$IMAGE_TAG\"[[:space:]]+${job}[[:space:]]*$ &&
+              "$first" != *CCACHE_DISABLE* ]]; then
             ok=1
         fi
-        check "$job: one docker run, of the $job mode with ccache on" test "$ok" = 1
+        check "$job: the first docker run is of the $job mode with ccache on" test "$ok" = 1
+        if [[ $job == unit-tests-gcc15 ]]; then
+            check "$gui_run" test "$runs|$(awk '
+                /^      - / { on = ($0 == "      - name: build and run the GUI tests") } on' <<< "$text")" = "2|$gui_step"
+        else
+            check "$job: no other docker run" test "$runs" = 1
+        fi
         # The if: of each upload step (none: "none").
         conds=$(awk '/^      - / { if (on) print c; on = 0 }
                      /^      - uses: actions\/upload-artifact@/ { on = 1; c = "none" }
@@ -1891,10 +1914,28 @@ plant "unit-tests-clang19: the ccache key holds the image tag and the commit" un
     "s/unit-tests-clang19-ccache-/unit-tests-ccache-/"
 plant "prune-caches needs every job that saves a cache and nothing else" prune-caches "/^    needs: /s/, unit-tests-clang19//"
 plant "all-jobs-passed needs every other job and nothing else" all-jobs-passed "/^      - unit-tests-gcc15$/d"
-plant "unit-tests-clang19: one docker run, of the unit-tests-clang19 mode with ccache on" unit-tests-clang19 \
+plant "unit-tests-clang19: the first docker run is of the unit-tests-clang19 mode with ccache on" unit-tests-clang19 \
     "s/\"\$IMAGE_TAG\" unit-tests-clang19$/\"\$IMAGE_TAG\" unit-tests-gcc15/"
-plant "unit-tests-gcc15: one docker run, of the unit-tests-gcc15 mode with ccache on" unit-tests-gcc15 \
+plant "unit-tests-gcc15: the first docker run is of the unit-tests-gcc15 mode with ccache on" unit-tests-gcc15 \
     "s/-e CCACHE_MAXSIZE=250M /&-e CCACHE_DISABLE=1 /"
+gui_name="build and run the GUI tests"
+# The step left out; a third docker run, also as a step's one-line run:, on the
+# mode's line, after a comment that ends in a backslash and of the same command;
+# another command, a result that is not used, a condition; a docker run before
+# the mode's; a docker run of the GUI tests in the other compiler job.
+plant "$gui_run" unit-tests-gcc15 "/^      - name: $gui_name$/,/gui-tests\.sh/d"
+plant "$gui_run" unit-tests-gcc15 's|^          docker rm -f unit-tests-gcc15 |          docker run "$IMAGE_TAG" x\n&|'
+plant "$gui_run" unit-tests-gcc15 "/^      - name: $gui_name$/i\\      - run: docker run \"\$IMAGE_TAG\" x"
+plant "$gui_run" unit-tests-gcc15 's|docker run --rm --init --name unit-tests-gcc15 |docker container run "$IMAGE_TAG" x; &|'
+plant "$gui_run" unit-tests-gcc15 's|^          docker rm -f unit-tests-gcc15 |          # x \\\n          docker run "$IMAGE_TAG" x\n&|'
+plant "$gui_run" unit-tests-gcc15 "/^      - name: $gui_name$/,/gui-tests\.sh/{H;/gui-tests\.sh/{G;s/\n\n/\n/}}"
+plant "$gui_run" unit-tests-gcc15 's|--entrypoint /src/ci/containers/gui-tests\.sh |--entrypoint /bin/true |'
+plant "$gui_run" unit-tests-gcc15 's|gui-tests\.sh "\$IMAGE_TAG"$|& \|\| true|'
+plant "$gui_run" unit-tests-gcc15 "/^      - name: $gui_name$/a\        if: \${{ github.event_name == 'push' }}"
+plant "unit-tests-gcc15: the first docker run is of the unit-tests-gcc15 mode with ccache on" unit-tests-gcc15 \
+    's|^          mkdir -p "\$GCC_CACHE"$|&\n          docker run --name gui-tests "$IMAGE_TAG"|'
+plant "unit-tests-clang19: no other docker run" unit-tests-clang19 \
+    's|"\$IMAGE_TAG" unit-tests-clang19$|&\n          docker run --rm --entrypoint /src/ci/containers/gui-tests.sh "$IMAGE_TAG"|'
 plant "unit-tests-gcc15: uploads only when it fails" unit-tests-gcc15 "/^        if: failure()$/d"
 
 analysis_job_checks "$wf"
