@@ -86,6 +86,8 @@ Unreleased
   back to the key pool and could be used for a later address.
 - `sendtoaddress` and `sendmany` fail with `Transaction too large` when the transaction is too large for the wallet;
   before, the error message was empty.
+- The immature balance (`immature_balance` of `getwalletinfo`, and the GUI) also counts a stake that is not mature yet,
+  as it counts a coinbase.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
