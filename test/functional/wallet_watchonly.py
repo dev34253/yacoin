@@ -16,6 +16,8 @@ spends them).
 - a P2SH multisig script imported with the p2sh flag;
 - redeem scripts imported with the p2sh flag whose keys the wallet has, all of
   them (timelock and multisig scripts) or not all, also after a restart;
+- the label of an address that is imported again without a label, with an
+  empty one and with another one;
 - the size limit of redeem scripts in addredeemscript and importaddress, also
   after a restart;
 - watch-only state after a restart;
@@ -78,6 +80,7 @@ class WatchOnlyTest(BitcoinTestFramework):
         self.test_importpubkey()
         self.test_script()
         self.test_own_script()
+        self.test_labels()
         self.test_script_size()
         self.test_restart()
         self.test_removeaddress()
@@ -226,6 +229,44 @@ class WatchOnlyTest(BitcoinTestFramework):
         check()
         self.restart_node1()
         check()
+
+    def test_labels(self):
+        self.log.info("Labels of addresses that are imported again")
+        node0, node1 = self.nodes
+        known, watched, address, pub_address = [node0.getnewaddress() for _ in range(4)]
+        known_key, watched_key = [node0.dumpprivkey(a)['private_key'] for a in (known, watched)]
+        pubkey = node0.validateaddress(pub_address)['pubkey']
+        multisig, own_script = [node0.createmultisig(1, [node0.validateaddress(node0.getnewaddress())['pubkey']]) for _ in range(2)]
+
+        def check(address, call, *args, after=()):
+            """call(*args) keeps the label unless a label is given; after: the arguments after the label."""
+            call(*args, None, *after)
+            # A new address without a label gets an empty one
+            assert_equal(self.address_info(address)[2], '')
+            for label in ('first', None, 'second', None, '', None):
+                before = self.address_info(address)[2]
+                call(*args, label, *after)
+                assert_equal(self.address_info(address)[2], before if label is None else label)
+            # The call without the argument
+            call(*args, 'last', *after)
+            call(*args)
+            assert_equal(self.address_info(address)[2], 'last')
+
+        check(known, node1.importprivkey, known_key, after=(False,))
+        check(address, node1.importaddress, address, after=(False,))
+        check(pub_address, node1.importpubkey, pubkey, after=(False,))
+        check(multisig['address'], node1.importaddress, multisig['redeemScript'], after=(False, True))
+
+        # The key of a watched address
+        node1.importaddress(watched, 'watched', False)
+        node1.importprivkey(watched_key, None, False)
+        assert_equal(self.address_info(watched), (True, False, 'watched'))
+
+        # addredeemscript has no argument after the account
+        script, address = own_script['redeemScript'], own_script['address']
+        for args, label in (((), ''), (('first',), 'first'), ((), 'first'), (('',), ''), (('last',), 'last'), ((), 'last')):
+            assert_equal(node1.addredeemscript(script, *args), address)
+            assert_equal(self.address_info(address)[2], label)
 
     def test_script_size(self):
         self.log.info("Redeem scripts of 520 and 521 bytes")

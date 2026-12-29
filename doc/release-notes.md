@@ -182,6 +182,8 @@ Unreleased
 - `importaddress` with `p2sh=true` takes the redeem script of a timelock address whose key is in the wallet, or of a
   multisig address whose keys are all in the wallet: the address becomes the wallet's own and gets the label. The call
   used to end with an error.
+- `importprivkey`, `importaddress`, `importpubkey` and `addredeemscript` keep the label of an address that has one when
+  the call gives no label. They used to clear it. An empty label still clears it.
 
 ### Build changes
 

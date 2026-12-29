@@ -19,6 +19,7 @@
 #include "rpcwallet.h"
 
 #include <fstream>
+#include <optional>
 #include <stdint.h>
 
 #include <univalue.h>
@@ -32,6 +33,16 @@ static void EnsureScanned(ScanResult scan)
         throw JSONRPCError(RPC_WALLET_ERROR, "Rescan was unable to fully rescan the blockchain. Some transactions may be missing.");
     }
 }
+
+/** The label a call gives, if it gives one. */
+static std::optional<std::string> LabelFromValue(const UniValue& value)
+{
+    if (value.isNull()) return {};
+    return value.get_str();
+}
+
+static const std::string LABEL_HELP =
+    "2. \"label\"            (string, optional, default=\"\") A label. Without it an address that already has a label keeps it; \"\" clears the label\n";
 
 static const std::string RESCAN_HELP =
     "The call ends with an error when the rescan is stopped or cannot read a block. What was imported stays in the wallet;\n"
@@ -49,8 +60,8 @@ UniValue importprivkey(const JSONRPCRequest& request)
             "importprivkey \"privkey\" ( \"label\" ) ( rescan )\n"
             "\nAdds a private key (as returned by dumpprivkey) to your wallet. Requires a new wallet backup.\n"
             "\nArguments:\n"
-            "1. \"privkey\"          (string, required) The private key (see dumpprivkey)\n"
-            "2. \"label\"            (string, optional, default=\"\") An optional label\n"
+            "1. \"privkey\"          (string, required) The private key (see dumpprivkey)\n" +
+            LABEL_HELP +
             "3. rescan               (boolean, optional, default=true) Rescan the wallet for transactions\n"
             "\nNote: This call can take minutes to complete if rescan is true.\n" +
             RESCAN_HELP +
@@ -61,8 +72,7 @@ UniValue importprivkey(const JSONRPCRequest& request)
             + HelpExampleCli("importprivkey", "\"mykey\"") +
             "\nImport using a label and without rescan\n"
             + HelpExampleCli("importprivkey", "\"mykey\" \"testing\" false") +
-            "\nImport using default blank label and without rescan\n"
-            + HelpExampleCli("importprivkey", "\"mykey\" \"\" false") +
+            "\nImport, clear the label and do not rescan\n" + HelpExampleCli("importprivkey", "\"mykey\" \"\" false") +
             "\nAs a JSON-RPC call\n"
             + HelpExampleRpc("importprivkey", "\"mykey\", \"testing\", false")
         );
@@ -73,9 +83,7 @@ UniValue importprivkey(const JSONRPCRequest& request)
     EnsureWalletIsUnlocked(pwallet);
 
     std::string strSecret = request.params[0].get_str();
-    std::string strLabel = "";
-    if (!request.params[1].isNull())
-        strLabel = request.params[1].get_str();
+    const std::optional<std::string> label = LabelFromValue(request.params[1]);
 
     // Whether to perform rescan after import
     bool fRescan = true;
@@ -95,7 +103,7 @@ UniValue importprivkey(const JSONRPCRequest& request)
     CKeyID vchAddress = pubkey.GetID();
     {
         pwallet->MarkDirty();
-        pwallet->SetAddressBook(vchAddress, strLabel, "receive");
+        SetReceivingAddress(pwallet, vchAddress, label);
 
         // Don't throw error in case a key is already there
         if (pwallet->HaveKey(vchAddress)) {
@@ -144,8 +152,8 @@ UniValue abortrescan(const JSONRPCRequest& request)
     return true;
 }
 
-void ImportAddress(CWallet*, const CBitcoinAddress& address, const std::string& strLabel);
-void ImportScript(CWallet* const pwallet, const CScript& script, const std::string& strLabel, bool isRedeemScript)
+void ImportAddress(CWallet*, const CBitcoinAddress& address, const std::optional<std::string>& label);
+void ImportScript(CWallet* const pwallet, const CScript& script, const std::optional<std::string>& label, bool isRedeemScript)
 {
     if (isRedeemScript) EnsureRedeemScriptSize(script);
     const bool own_script = ::IsMine(*pwallet, script) == ISMINE_SPENDABLE;
@@ -167,25 +175,25 @@ void ImportScript(CWallet* const pwallet, const CScript& script, const std::stri
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding p2sh redeemScript to wallet");
         }
         if (own_script) {
-            pwallet->SetAddressBook(CScriptID(script), strLabel, "receive");
+            SetReceivingAddress(pwallet, CScriptID(script), label);
         } else {
-            ImportAddress(pwallet, CBitcoinAddress(CScriptID(script)), strLabel);
+            ImportAddress(pwallet, CBitcoinAddress(CScriptID(script)), label);
         }
     } else {
         CTxDestination destination;
         if (ExtractDestination(script, destination)) {
-            pwallet->SetAddressBook(destination, strLabel, "receive");
+            SetReceivingAddress(pwallet, destination, label);
         }
     }
 }
 
-void ImportAddress(CWallet* const pwallet, const CBitcoinAddress& address, const std::string& strLabel)
+void ImportAddress(CWallet* const pwallet, const CBitcoinAddress& address, const std::optional<std::string>& label)
 {
     CScript script = GetScriptForDestination(address.Get());
-    ImportScript(pwallet, script, strLabel, false);
+    ImportScript(pwallet, script, label, false);
     // add to address book or update label
     if (address.IsValid())
-        pwallet->SetAddressBook(address.Get(), strLabel, "receive");
+        SetReceivingAddress(pwallet, address.Get(), label);
 }
 
 UniValue importaddress(const JSONRPCRequest& request)
@@ -200,8 +208,8 @@ UniValue importaddress(const JSONRPCRequest& request)
             "importaddress \"address\" ( \"label\" rescan p2sh )\n"
             "\nAdds a script (in hex) or address that can be watched as if it were in your wallet but cannot be used to spend. Requires a new wallet backup.\n"
             "\nArguments:\n"
-            "1. \"script\"           (string, required) The hex-encoded script (or address)\n"
-            "2. \"label\"            (string, optional, default=\"\") An optional label\n"
+            "1. \"script\"           (string, required) The hex-encoded script (or address)\n" +
+            LABEL_HELP +
             "3. rescan               (boolean, optional, default=true) Rescan the wallet for transactions\n"
             "4. p2sh                 (boolean, optional, default=false) Add the P2SH version of the script as well; a script of more than 520 bytes is refused.\n"
             "                       With every key of the script in the wallet, the P2SH address becomes the wallet's own and is not watched\n"
@@ -220,9 +228,7 @@ UniValue importaddress(const JSONRPCRequest& request)
         );
 
 
-    std::string strLabel = "";
-    if (!request.params[1].isNull())
-        strLabel = request.params[1].get_str();
+    const std::optional<std::string> label = LabelFromValue(request.params[1]);
 
     // Whether to perform rescan after import
     bool fRescan = true;
@@ -240,10 +246,10 @@ UniValue importaddress(const JSONRPCRequest& request)
     if (address.IsValid()) {
         if (fP2SH)
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Cannot use the p2sh flag with an address - use a script instead");
-        ImportAddress(pwallet, address, strLabel);
+        ImportAddress(pwallet, address, label);
     } else if (IsHex(request.params[0].get_str())) {
         std::vector<unsigned char> data(ParseHex(request.params[0].get_str()));
-        ImportScript(pwallet, CScript(data.begin(), data.end()), strLabel, fP2SH);
+        ImportScript(pwallet, CScript(data.begin(), data.end()), label, fP2SH);
     } else {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Yacoin address or script");
     }
@@ -270,8 +276,8 @@ UniValue importpubkey(const JSONRPCRequest& request)
             "importpubkey \"pubkey\" ( \"label\" rescan )\n"
             "\nAdds a public key (in hex) that can be watched as if it were in your wallet but cannot be used to spend. Requires a new wallet backup.\n"
             "\nArguments:\n"
-            "1. \"pubkey\"           (string, required) The hex-encoded public key\n"
-            "2. \"label\"            (string, optional, default=\"\") An optional label\n"
+            "1. \"pubkey\"           (string, required) The hex-encoded public key\n" +
+            LABEL_HELP +
             "3. rescan               (boolean, optional, default=true) Rescan the wallet for transactions\n"
             "\nNote: This call can take minutes to complete if rescan is true.\n" +
             RESCAN_HELP +
@@ -285,9 +291,7 @@ UniValue importpubkey(const JSONRPCRequest& request)
         );
 
 
-    std::string strLabel = "";
-    if (!request.params[1].isNull())
-        strLabel = request.params[1].get_str();
+    const std::optional<std::string> label = LabelFromValue(request.params[1]);
 
     // Whether to perform rescan after import
     bool fRescan = true;
@@ -303,8 +307,8 @@ UniValue importpubkey(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwallet->cs_wallet);
 
-    ImportAddress(pwallet, CBitcoinAddress(pubKey.GetID()), strLabel);
-    ImportScript(pwallet, GetScriptForRawPubKey(pubKey), strLabel, false);
+    ImportAddress(pwallet, CBitcoinAddress(pubKey.GetID()), label);
+    ImportScript(pwallet, GetScriptForRawPubKey(pubKey), label, false);
 
     if (fRescan)
     {

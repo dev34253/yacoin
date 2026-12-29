@@ -18,6 +18,7 @@
 #include "test/test_bitcoin.h"
 #include "validation.h"
 #include "wallet/coincontrol.h"
+#include "wallet/rpcwallet.h"
 #include "wallet/test/wallet_chain_setup.h"
 #include "wallet/test/wallet_test_fixture.h"
 
@@ -603,6 +604,24 @@ BOOST_FIXTURE_TEST_CASE(import_rescan_unread_block, RescanSetup)
         wallet->NotifyTransactionChanged.connect([this](CWallet*, const uint256&, ChangeType) { wallet->AbortRescan(); }));
     BOOST_CHECK(wallet->RescanFromTime(0, true /* update */) == ScanResult::USER_ABORT);
     unread->nFile = file;
+}
+
+// Without a label an address keeps its own; the purpose becomes "receive" either way
+BOOST_AUTO_TEST_CASE(set_receiving_address)
+{
+    CWallet wallet;
+    LOCK(wallet.cs_wallet);
+    const CTxDestination dest = NewWalletTestKey().GetPubKey().GetID();
+    const auto entry = [&] { return wallet.mapAddressBook[dest].name + "/" + wallet.mapAddressBook[dest].purpose; };
+    SetReceivingAddress(&wallet, dest, {});
+    BOOST_CHECK_EQUAL(entry(), "/receive");
+    BOOST_CHECK(wallet.SetAddressBook(dest, "sent to", "send"));
+    SetReceivingAddress(&wallet, dest, {});
+    BOOST_CHECK_EQUAL(entry(), "sent to/receive");
+    SetReceivingAddress(&wallet, dest, std::string("new"));
+    BOOST_CHECK_EQUAL(entry(), "new/receive");
+    SetReceivingAddress(&wallet, dest, std::string());
+    BOOST_CHECK_EQUAL(entry(), "/receive");
 }
 
 // Check that GetImmatureCredit() returns a newly calculated value instead of

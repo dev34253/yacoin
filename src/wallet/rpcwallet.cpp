@@ -1707,6 +1707,17 @@ void EnsureRedeemScriptSize(const CScript& redeem_script)
             strprintf("redeemScript exceeds size limit: %d > %d", redeem_script.size(), MAX_SCRIPT_ELEMENT_SIZE));
 }
 
+void SetReceivingAddress(CWallet* const pwallet, const CTxDestination& dest, const std::optional<std::string>& label)
+{
+    AssertLockHeld(pwallet->cs_wallet);
+    std::string name = label.value_or("");
+    if (!label) {
+        const auto it = pwallet->mapAddressBook.find(dest);
+        if (it != pwallet->mapAddressBook.end()) name = it->second.name;
+    }
+    pwallet->SetAddressBook(dest, name, "receive");
+}
+
 UniValue addredeemscript(const JSONRPCRequest& request)
 {
     CWallet* const pwallet = GetWalletForJSONRPCRequest(request);
@@ -1718,16 +1729,16 @@ UniValue addredeemscript(const JSONRPCRequest& request)
     {
         std::string msg = "addredeemscript <redeemScript> [account]\n"
             "Add a P2SH address with a specified redeemScript to the wallet.\n"
-                          "If [account] is specified, assign address to [account].\n"
+                          "If [account] is specified, assign address to [account]. Without it an address that already has an account keeps it.\n"
                           "A redeemScript of more than 520 bytes is refused.";
         throw std::runtime_error(msg);
     }
 
     LOCK2(cs_main, pwallet->cs_wallet);
 
-    std::string strAccount;
+    std::optional<std::string> account;
     if (request.params.size() > 1)
-        strAccount = AccountFromValue(request.params[1]);
+        account = AccountFromValue(request.params[1]);
 
     // Construct using pay-to-script-hash:
     std::vector<unsigned char> innerData = ParseHexV(request.params[0], "redeemScript");
@@ -1736,7 +1747,7 @@ UniValue addredeemscript(const JSONRPCRequest& request)
     CScriptID innerID(inner);
     pwallet->AddCScript(inner);
 
-    pwallet->SetAddressBook(innerID, strAccount, "receive");
+    SetReceivingAddress(pwallet, innerID, account);
     return CBitcoinAddress(innerID).ToString();
 }
 
