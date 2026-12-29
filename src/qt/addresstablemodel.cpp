@@ -237,58 +237,50 @@ QVariant AddressTableModel::data(const QModelIndex &index, int role) const
 
 bool AddressTableModel::setData(const QModelIndex &index, const QVariant &value, int role)
 {
-    if(!index.isValid())
+    if (!index.isValid() || role != Qt::EditRole)
         return false;
-    AddressTableEntry *rec = static_cast<AddressTableEntry*>(index.internalPointer());
-    std::string strPurpose = (rec->type == AddressTableEntry::Sending ? "send" : "receive");
-    editStatus = OK;
-
-    if(role == Qt::EditRole)
-    {
-        LOCK(wallet->cs_wallet); /* For SetAddressBook / DelAddressBook */
-        CTxDestination curAddress = CBitcoinAddress(rec->address.toStdString()).Get();
-        if(index.column() == Label)
-        {
-            // Do nothing, if old label == new label
-            if(rec->label == value.toString())
-            {
-                editStatus = NO_CHANGES;
-                return false;
-            }
-            wallet->SetAddressBook(curAddress, value.toString().toStdString(), strPurpose);
-        } else if(index.column() == Address) {
-            CTxDestination newAddress = CBitcoinAddress(value.toString().toStdString()).Get();
-            // Refuse to set invalid address, set error status and return false
-            if(boost::get<CNoDestination>(&newAddress))
-            {
-                editStatus = INVALID_ADDRESS;
-                return false;
-            }
-            // Do nothing, if old address == new address
-            else if(newAddress == curAddress)
-            {
-                editStatus = NO_CHANGES;
-                return false;
-            }
-            // Check for duplicate addresses to prevent accidental deletion of addresses, if you try
-            // to paste an existing address over another address (with a different label)
-            else if(wallet->mapAddressBook.count(newAddress))
-            {
-                editStatus = DUPLICATE_ADDRESS;
-                return false;
-            }
-            // Double-check that we're not overwriting a receiving address
-            else if(rec->type == AddressTableEntry::Sending)
-            {
-                // Remove old entry
-                wallet->DelAddressBook(curAddress);
-                // Add new entry with new address
-                wallet->SetAddressBook(newAddress, rec->label.toStdString(), strPurpose);
-            }
-        }
-        return true;
+    const AddressTableEntry* rec = static_cast<AddressTableEntry*>(index.internalPointer());
+    switch (index.column()) {
+    case Label:
+        return editRow(index.row(), value.toString(), rec->address);
+    case Address:
+        return editRow(index.row(), rec->label, value.toString());
     }
     return false;
+}
+
+bool AddressTableModel::editRow(int row, const QString& label, const QString& address)
+{
+    editStatus = OK;
+    const AddressTableEntry* rec = priv->index(row);
+    if (!rec) return false;
+
+    LOCK(wallet->cs_wallet); /* For SetAddressBook / DelAddressBook */
+    const bool sending = rec->type == AddressTableEntry::Sending;
+    const CTxDestination curAddress = CBitcoinAddress(rec->address.toStdString()).Get();
+    // A receiving address stays, only its label can change
+    const CTxDestination newAddress = sending ? CBitcoinAddress(address.toStdString()).Get() : curAddress;
+    const bool newEntry = !(newAddress == curAddress);
+
+    if (!IsValidDestination(newAddress)) {
+        editStatus = INVALID_ADDRESS;
+        return false;
+    }
+    // Check for duplicate addresses to prevent accidental deletion of addresses, if you try
+    // to paste an existing address over another address (with a different label)
+    if (newEntry && wallet->mapAddressBook.count(newAddress)) {
+        editStatus = DUPLICATE_ADDRESS;
+        return false;
+    }
+    if (!newEntry && label == rec->label) {
+        editStatus = NO_CHANGES;
+        return false;
+    }
+
+    // The new entry is written before the old one is removed
+    wallet->SetAddressBook(newAddress, label.toStdString(), sending ? "send" : "receive");
+    if (newEntry) wallet->DelAddressBook(curAddress);
+    return true;
 }
 
 QVariant AddressTableModel::headerData(int section, Qt::Orientation orientation, int role) const

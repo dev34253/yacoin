@@ -67,6 +67,8 @@ private:
     Ui::SendCoinsEntry *ui;
     WalletModel *model;
     const PlatformStyle *platformStyle;
+    /** The label last filled in from the address book or a URI for the current address, else empty */
+    QString filledLabel;
 
     bool updateLabel(const QString &address);
 };
