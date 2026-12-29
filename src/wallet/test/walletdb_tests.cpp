@@ -420,6 +420,60 @@ BOOST_AUTO_TEST_CASE(load_every_record_type)
     BOOST_CHECK(!wallet->IsCrypted());
 }
 
+BOOST_AUTO_TEST_CASE(load_refused_records)
+{
+    // Records that hold what the import calls refuse: a redeem script above the size limit and
+    // address texts with a NUL byte. The file also has a multisig script of the wallet's own key
+    // that is watched as well.
+    const std::string strFile = "walletdb_load_refused.dat";
+    const CKey key = NewKey();
+    const CKeyID other = NewKey().GetPubKey().GetID();
+    CScript oversized;
+    oversized.insert(oversized.end(), MAX_SCRIPT_ELEMENT_SIZE + 1, OP_NOP);
+    const CScriptID oversizedID(oversized);
+    const CScript multisig = GetScriptForMultisig(1, {key.GetPubKey()});
+    {
+        CWalletDBWrapper dbw(&bitdb, strFile);
+        CWalletDB walletdb(dbw, "cr+");
+        BOOST_CHECK(walletdb.WriteKey(key.GetPubKey(), key.GetPrivKey(), CKeyMetadata(1500000000)));
+        BOOST_CHECK(walletdb.WriteCScript(Hash160(oversized), oversized));
+        BOOST_CHECK(walletdb.WriteName(AddressOf(oversizedID), "oversized"));
+        BOOST_CHECK(walletdb.WritePurpose(AddressOf(oversizedID), "receive"));
+        BOOST_CHECK(walletdb.WriteWatchOnly(oversized, CKeyMetadata(1400000000)));
+        BOOST_CHECK(walletdb.WriteWatchOnly(GetScriptForDestination(oversizedID), CKeyMetadata(1400000000)));
+        const std::string strNul = AddressOf(other) + std::string("\0x", 2);
+        BOOST_CHECK(walletdb.WriteName(strNul, "with NUL"));
+        BOOST_CHECK(walletdb.WritePurpose(strNul, "send"));
+        BOOST_CHECK(walletdb.WriteDestData(strNul, "rr0", "request"));
+        BOOST_CHECK(walletdb.WriteCScript(Hash160(multisig), multisig));
+        BOOST_CHECK(walletdb.WriteWatchOnly(multisig, CKeyMetadata(1400000000)));
+    }
+
+    std::unique_ptr<CWallet> wallet = WalletOnFile(strFile);
+    BOOST_CHECK_EQUAL(Load(*wallet), DB_LOAD_OK);
+    LOCK(wallet->cs_wallet);
+
+    // The large redeem script is left out; its address is watched and has its label
+    BOOST_CHECK(!wallet->HaveCScript(oversizedID));
+    BOOST_CHECK(wallet->HaveWatchOnly(oversized));
+    BOOST_CHECK(wallet->HaveWatchOnly(GetScriptForDestination(oversizedID)));
+    BOOST_CHECK_EQUAL(LabelOf(*wallet, oversizedID), "oversized");
+    BOOST_CHECK_EQUAL(wallet->mapAddressBook[oversizedID].purpose, "receive");
+
+    // An address text is read up to the NUL byte
+    BOOST_CHECK_EQUAL(LabelOf(*wallet, other), "with NUL");
+    BOOST_CHECK_EQUAL(wallet->mapAddressBook[other].purpose, "send");
+    std::string strValue;
+    BOOST_CHECK(wallet->GetDestData(other, "rr0", &strValue));
+    BOOST_CHECK_EQUAL(strValue, "request");
+    BOOST_CHECK_EQUAL(wallet->mapAddressBook.size(), 2U);
+
+    // The multisig script and its address are the wallet's own
+    BOOST_CHECK(wallet->HaveCScript(CScriptID(multisig)));
+    BOOST_CHECK(wallet->HaveWatchOnly(multisig));
+    BOOST_CHECK_EQUAL(IsMine(*wallet, CTxDestination(CScriptID(multisig))), ISMINE_SPENDABLE);
+}
+
 BOOST_AUTO_TEST_CASE(load_rewrites_old_versions)
 {
     // An older file version of a wallet without encrypted keys is rewritten to the current one.
