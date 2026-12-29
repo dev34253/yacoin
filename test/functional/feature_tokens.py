@@ -4,13 +4,14 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the token RPCs end to end.
 
-Issue, transfer, transferfromaddress and reissue of YA, sub and unique
-tokens; gettokendata; listmytokens, listtokens, listaddressesbytoken and
-listtokenbalancesbyaddress with their paging arguments; IPFS hashes in CIDv0
-and CIDv1 form; parameter errors; the token RPCs before activation and when
-the tip moves back below the activation height; the fee lock output of an
-issue and when it can be spent; raw transfers of a held token, whose token
-outputs must equal its token inputs.
+Issue, transfer, transferfromaddress and reissue of YA, sub and unique tokens;
+gettokendata; listmytokens, listtokens, listaddressesbytoken and
+listtokenbalancesbyaddress with their paging arguments; listmytokens by exact
+name and by prefix; IPFS hashes in CIDv0 and CIDv1 form; parameter errors; the
+range of units; the change address of a reissue; transfers of 0; the token
+RPCs before activation and when the tip moves back below the activation
+height; the fee lock output of an issue and when it can be spent; raw
+transfers of a held token, whose token outputs must equal its token inputs.
 """
 
 from decimal import Decimal
@@ -717,6 +718,106 @@ class TokenRPCTest(BitcoinTestFramework):
                           (n0.listtokenbalancesbyaddress, [ap, False])]:
             assert_raises_rpc_error(-8, "count must be greater than 1.", rpc, *args, 0)
 
+    def exact_name_checks(self):
+        self.log.info("Checking listmytokens by exact name and by prefix...")
+        n0 = self.nodes[0]
+        # PAGEA is also the start of another token's name.
+        n0.issue(token_name="PAGEAB", qty=1, units=0, reissuable=True, has_ipfs=False, to_address=n0.getnewaddress())
+        self.mine_with_mocktime(n0, 1)
+
+        for name, expected in [("PAGEA", ["PAGEA"]), ("pagea", ["PAGEA"]), ("PAGEA!", ["PAGEA!"]),
+                               ("PAGEA*", ["PAGEA", "PAGEA!", "PAGEAB", "PAGEAB!"]),
+                               ("PAGE", []), ("PAGED", [])]:
+            assert_equal(n0.listmytokens(name), {token: "1" for token in expected})
+            listed = n0.listmytokens(name, True)
+            assert_equal(sorted(listed), expected)
+            assert_equal([len(listed[token]["outpoints"]) for token in expected], [1] * len(expected))
+
+        # count and start apply to the one token that is listed.
+        assert_equal(n0.listmytokens("PAGEA", False, 1, 0), {"PAGEA": "1"})
+        assert_equal(n0.listmytokens("PAGEA", False, 1, 1), {})
+        assert_equal(n0.listmytokens("PAGEA", False, 1, -1), {"PAGEA": "1"})
+
+    def negative_start_checks(self):
+        self.log.info("Checking negative start values of listmytokens...")
+        n0 = self.nodes[0]
+        names = sorted(n0.listmytokens("PAGE*"))
+        n = len(names)
+        assert_equal(n, 8)
+        for start, expected in [(-n + 1, names[1:]), (-n, names), (-n - 1, names), (-1000, names),
+                                (-2147483648, names), (n, [])]:
+            assert_equal(sorted(n0.listmytokens("PAGE*", False, 100, start)), expected)
+        for start in (-n - 1, -1000, -2147483648):
+            assert_equal(sorted(n0.listmytokens("PAGE*", False, 2, start)), names[:2])
+
+    def zero_quantity_checks(self):
+        self.log.info("Checking transfers of 0 tokens...")
+        n0 = self.nodes[0]
+        to_address = self.nodes[1].getnewaddress()
+        holder = n0.listmytokens("PAGEA*", True)["PAGEA"]["outpoints"][0]["address"]
+        zero_error = "Token Transfer amounts must be greater than 0"
+        assert_raises_rpc_error(-25, zero_error, n0.transfer, "PAGEA", 0, to_address)
+        assert_raises_rpc_error(-25, zero_error, n0.transferfromaddress, "PAGEA", holder, 0, to_address)
+        assert_equal(n0.getrawmempool(), [])
+
+    def units_checks(self):
+        self.log.info("Checking the range of units in issue and reissue...")
+        n0 = self.nodes[0]
+        self.mine_with_mocktime(n0, 10)
+
+        for i, units in enumerate((-1, 7, 255, 256, 262, -250, 2147483647, -2147483648)):
+            assert_raises_rpc_error(-8, "Invalid parameter: units must be between 0-6.",
+                                    n0.issue, "UNITS%d" % i, 1, units)
+        self.mine_with_mocktime(n0, 1)
+        assert_equal(n0.listtokens("UNITS*"), [])
+        n0.issue("UNITSMIN", 1, 0)
+        n0.issue("UNITSMAX", 1, 6)
+        self.mine_with_mocktime(n0, 1)
+        assert_equal(n0.gettokendata("UNITSMIN")["units"], 0)
+        assert_equal(n0.gettokendata("UNITSMAX")["units"], 6)
+
+        for units in (-2, 7, 255, 256, 262):
+            before = n0.gettokendata("UNITSMIN")
+            addresses = sorted(n0.getaddressesbyaccount(""))
+            assert_raises_rpc_error(-8, "Unable to reissue token: unit must be between 6 and -1",
+                                    n0.reissue, "UNITSMIN", 1, True, "", "", units)
+            assert_equal(sorted(n0.getaddressesbyaccount("")), addresses)
+            self.mine_with_mocktime(n0, 1)
+            assert_equal(n0.gettokendata("UNITSMIN"), before)
+        n0.reissue("UNITSMIN", 1, True, "", "", -1)
+        self.mine_with_mocktime(n0, 1)
+        kept = n0.gettokendata("UNITSMIN")
+        assert_equal((kept["amount"], kept["units"]), ("2", 0))
+        n0.reissue("UNITSMIN", 1, True, "", "", 2)
+        self.mine_with_mocktime(n0, 1)
+        raised = n0.gettokendata("UNITSMIN")
+        assert_equal((raised["amount"], raised["units"]), ("3.00", 2))
+
+    def reissue_change_checks(self):
+        self.log.info("Checking the change address of reissue...")
+        n0 = self.nodes[0]
+        self.mine_with_mocktime(n0, 10)
+        n0.issue("CHANGE", 1)
+        self.mine_with_mocktime(n0, 1)
+
+        addresses = sorted(n0.getaddressesbyaccount(""))
+        assert_raises_rpc_error(-5, "Invalid Change Address: Invalid Yacoin address: foo",
+                                n0.reissue, "CHANGE", 1, True, "", "foo")
+        assert_equal(n0.getrawmempool(), [])
+        assert_equal(sorted(n0.getaddressesbyaccount("")), addresses)
+        self.mine_with_mocktime(n0, 1)
+
+        # A plain pay-to-public-key-hash output with a value above 0 pays the change address.
+        change = n0.getnewaddress()
+        tx = n0.decoderawtransaction(n0.gettransaction(n0.reissue("CHANGE", 1, True, "", change))["hex"])
+        paid = [out for out in tx["vout"] if out["scriptPubKey"]["type"] == "pubkeyhash"
+                and out["scriptPubKey"]["addresses"] == [change] and out["value"] > 0]
+        assert_equal(len(paid), 1)
+        self.mine_with_mocktime(n0, 1)
+        n0.reissue("CHANGE", 1, True, "", "")
+        self.mine_with_mocktime(n0, 1)
+        assert_equal(n0.gettokendata("CHANGE")["amount"], "3")
+
     def cidv1_checks(self):
         self.log.info("Checking CIDv1 IPFS hashes...")
         n0 = self.nodes[0]
@@ -860,6 +961,11 @@ class TokenRPCTest(BitcoinTestFramework):
         self.token_data_checks()
         self.transferfromaddress_checks()
         self.paging_checks()
+        self.exact_name_checks()
+        self.negative_start_checks()
+        self.zero_quantity_checks()
+        self.units_checks()
+        self.reissue_change_checks()
         self.cidv1_checks()
         self.fee_lock_checks()
         self.token_conservation_checks()

@@ -131,6 +131,19 @@ Unreleased
 - A sent entry of `gettransaction`'s `token_details` has the operation (`transfer_token`) in the new key
   `token_operation` and the token's type (for example `YA-token`) in `token_type`, as a received entry does; before,
   `token_type` held the operation.
+- `issue` refuses a `units` value outside 0 to 6, such as 256, with -8 ("Invalid parameter: units must be between
+  0-6."); before, another value was used for some of them, such as 0 for 256.
+- `reissue` refuses a `new_units` value outside -1 to 6, such as 258, with -8 ("Unable to reissue token: unit must be
+  between 6 and -1"); before, the error was -25 with a longer text, or, for some values such as 258, another value was
+  used.
+- `reissue` refuses an invalid `change_address` with -5; before, it was ignored and the change went to a new address of
+  the wallet.
+- `listmytokens` with a token name without `*` lists only the token with that name; before, it listed every token whose
+  name starts with it. `NAME*` lists those, as before.
+- `listmytokens` with a negative `start` that goes back beyond the first token starts at the first token; before, the
+  list was empty.
+- `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
+  with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
 
 ### Build changes
 

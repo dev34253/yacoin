@@ -456,7 +456,7 @@ static void SendMoney(CWallet* const pwallet, const CTxDestination& address,
 
   // Create and send the transaction
   CReserveKey reservekey(pwallet);
-  CAmount nFeeRequired;
+  CAmount nFeeRequired = 0;
 
   std::string strError;
   std::vector<CRecipient> vecSend;
