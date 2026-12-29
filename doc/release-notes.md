@@ -168,6 +168,7 @@ Unreleased
   list was empty.
 - `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
   with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
+- An address or a private key whose text holds a NUL byte is refused. The text from the NUL byte on used to be ignored.
 
 ### Build changes
 

@@ -45,7 +45,8 @@ bool DecodeBase58(const char* psz, std::vector<unsigned char>& vchRet);
 
 /**
  * Decode a base58-encoded string (str) into a byte vector (vchRet).
- * return true if decoding is successful.
+ * return true if decoding is successful. A string with a NUL byte is refused,
+ * here and in every function below that takes a std::string.
  */
 bool DecodeBase58(const std::string& str, std::vector<unsigned char>& vchRet);
 
@@ -64,7 +65,7 @@ inline bool DecodeBase58Check(const char* psz, std::vector<unsigned char>& vchRe
  * Decode a base58-encoded string (str) that includes a checksum into a byte
  * vector (vchRet), return true if decoding is successful
  */
-inline bool DecodeBase58Check(const std::string& str, std::vector<unsigned char>& vchRet);
+bool DecodeBase58Check(const std::string& str, std::vector<unsigned char>& vchRet);
 
 /**
  * Base class for all base58-encoded data
@@ -85,7 +86,7 @@ protected:
 
 public:
     bool SetString(const char* psz, unsigned int nVersionBytes = 1);
-    bool SetString(const std::string& str);
+    bool SetString(const std::string& str, unsigned int nVersionBytes = 1);
     std::string ToString() const;
     int CompareTo(const CBase58Data& b58) const;
 
@@ -161,7 +162,7 @@ public:
     }
 
     CBitcoinExtKeyBase(const std::string& strBase58c) {
-        SetString(strBase58c.c_str(), Params().Base58Prefix(Type).size());
+        SetString(strBase58c, Params().Base58Prefix(Type).size());
     }
 
     CBitcoinExtKeyBase() {}

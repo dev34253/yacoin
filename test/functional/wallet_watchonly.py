@@ -120,6 +120,13 @@ class WatchOnlyTest(BitcoinTestFramework):
         assert_raises_rpc_error(-4, already, node1.importpubkey, node1.validateaddress(own)['pubkey'])
         assert_raises_rpc_error(-4, "Private key for address %s is not known" % self.a0, node1.dumpprivkey, self.a0)
         assert_raises_rpc_error(-5, "Invalid private key encoding", node1.importprivkey, 'bad')
+        # A text with a NUL byte is no address and no key, also when a valid one comes before it
+        key = self.nodes[0].dumpprivkey(self.a0)['private_key']
+        for end in ('\0', '\0x'):
+            assert_equal(node1.validateaddress(self.a0 + end), {'isvalid': False})
+            assert_raises_rpc_error(-5, "Invalid Yacoin address or script", node1.importaddress, self.a0 + end, '', False)
+            assert_raises_rpc_error(-5, "Invalid private key encoding", node1.importprivkey, key + end, '', False)
+        assert_equal(node1.validateaddress(self.a0)['isvalid'], True)
         assert_equal(node1.abortrescan(), False)
         # Importing again relabels
         node1.importaddress(self.a0, 'w2', False)
