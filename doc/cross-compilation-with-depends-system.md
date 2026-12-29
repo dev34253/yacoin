@@ -46,7 +46,7 @@ Check the executables with `contrib/devtools/symbol-check.py`: every glibc symbo
 make -C src check-symbols
 ```
 
-Check the executables with `contrib/devtools/security-check.py`: PIE, NX (a non-executable stack and no writable and executable segment), RELRO (read-only relocations, bound at start-up) and Canary (the stack protector). The check prints a line `<file>: OK` for each executable that passes and fails otherwise; the release builds run it after the symbol check:
+Check the executables with `contrib/devtools/security-check.py`: PIE, NX (a non-executable stack and no writable and executable segment), RELRO (read-only relocations, bound at start-up) and Canary (the stack protector). The same command checks the static libraries in `EXTRA_LIBRARIES` of `src/Makefile.am` that the programs link, read with `nm`: Canary (an undefined `__stack_chk_fail` in every object that defines a C++ function). The check prints a line `<file>: OK` for each file that passes and fails otherwise; the release builds run it after the symbol check:
 ```
 make -C src check-security
 ```
@@ -98,8 +98,10 @@ make -j 4
 ```
 
 Check the executables with `contrib/devtools/security-check.py`: DYNAMIC_BASE, HIGH_ENTROPY_VA and NX (address-space
-randomisation and data execution prevention), RELOC_SECTION and Canary (the stack protector). The check prints a line
-`<file>: OK` for each executable that passes and fails otherwise; the release build runs it before the install:
+randomisation and data execution prevention), RELOC_SECTION and Canary (the stack protector). The same command checks the
+static libraries in `EXTRA_LIBRARIES` of `src/Makefile.am` that the programs link, read with `nm`: Canary (an undefined
+`__stack_chk_fail` in every object that defines a C++ function). The check prints a line `<file>: OK` for each file that
+passes and fails otherwise; the release build runs it before the install:
 ```
 make -C src check-security
 ```
@@ -175,8 +177,9 @@ make -j 4
 
 Check the executables with `contrib/devtools/security-check.py`: PIE, NOUNDEFS, NX (no executable stack), LAZY_BINDINGS,
 Canary (the stack protector) and FIXUP_CHAINS (chained fixups). It reads them with `otool`; with the LLVM tools pass
-`llvm-otool`. The check prints a line `<file>: OK` for each executable that passes and fails otherwise; the release builds
-run it before the install:
+`llvm-otool`. The same command checks the static libraries in `EXTRA_LIBRARIES` of `src/Makefile.am` that the programs link,
+read with `nm`: Canary (an undefined `___stack_chk_fail` in every object that defines a C++ function). The check prints a line
+`<file>: OK` for each file that passes and fails otherwise; the release builds run it before the install:
 ```
 make -C src check-security OTOOL=llvm-otool
 ```

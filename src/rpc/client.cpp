@@ -453,6 +453,13 @@ static void http_error_cb(enum evhttp_request_error err, void *ctx)
 }
 #endif
 
+int GetHTTPClientTimeout()
+{
+    constexpr int YEAR_IN_SECONDS = 31556952; // average length of a year in the Gregorian calendar
+    const int timeout = gArgs.GetArg("-rpcclienttimeout", DEFAULT_HTTP_CLIENT_TIMEOUT);
+    return timeout > 0 ? timeout : 5 * YEAR_IN_SECONDS;
+}
+
 UniValue CallRPC(const std::string& strMethod, const UniValue& params)
 {
     std::string host;
@@ -469,7 +476,7 @@ UniValue CallRPC(const std::string& strMethod, const UniValue& params)
 
     // Synchronously look up hostname
     raii_evhttp_connection evcon = obtain_evhttp_connection_base(base.get(), host, port);
-    evhttp_connection_set_timeout(evcon.get(), gArgs.GetArg("-rpcclienttimeout", DEFAULT_HTTP_CLIENT_TIMEOUT));
+    evhttp_connection_set_timeout(evcon.get(), GetHTTPClientTimeout());
 
     HTTPReply response;
     raii_evhttp_request req = obtain_evhttp_request(http_request_done, (void*)&response);

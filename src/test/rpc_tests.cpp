@@ -355,6 +355,23 @@ BOOST_AUTO_TEST_CASE(rpc_convert_values_generatetoaddress)
     BOOST_CHECK_EQUAL(result[2].get_int(), 9);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_client_timeout)
+{
+    const std::string option = "-rpcclienttimeout";
+    {
+        ArgGuard not_set(option);
+        BOOST_CHECK_EQUAL(GetHTTPClientTimeout(), 900);
+    }
+    const int five_years = 157784760;
+    const std::vector<std::pair<std::string, int>> cases = {
+        {"1", 1}, {"900", 900}, {"0", five_years}, {"-1", five_years}, {"-5", five_years}};
+    for (const auto& [value, timeout] : cases) {
+        ArgGuard guard(option, value);
+        BOOST_CHECK_MESSAGE(GetHTTPClientTimeout() == timeout,
+            option + "=" + value + " gives " + std::to_string(GetHTTPClientTimeout()));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(rpc_table_list_commands)
 {
     // A new table holds the four control commands; appended commands are

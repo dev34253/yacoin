@@ -4,7 +4,9 @@
 
 #include "util.h"
 
+#include "chainparams.h"
 #include "clientversion.h"
+#include "net.h"
 #include "primitives/transaction.h"
 #include "sync.h"
 #include "utilstrencodings.h"
@@ -1084,6 +1086,35 @@ BOOST_FIXTURE_TEST_CASE(util_GetConfigFile, UtilDataDirSetup)
     BOOST_CHECK(GetConfigFile(fs::PathToString(abs)) == abs);
 }
 
+#ifndef WIN32
+BOOST_FIXTURE_TEST_CASE(util_GetPidFile, UtilDataDirSetup)
+{
+    const fs::path absolute = pathTemp / "elsewhere" / "a.pid";
+    for (const std::string& chain : {CBaseChainParams::MAIN, CBaseChainParams::REGTEST}) {
+        BOOST_TEST_CONTEXT(chain)
+        {
+            SelectParams(chain);
+            ClearDatadirCache();
+            const fs::path network_dir = chain == CBaseChainParams::MAIN ? pathTemp : pathTemp / "regtest";
+            {
+                ArgGuard no_pid("-pid");
+                BOOST_CHECK(GetPidFile() == network_dir / "yacoind.pid");
+            }
+            const std::vector<std::pair<std::string, fs::path>> cases = {
+                {"x.pid", network_dir / "x.pid"},
+                {"sub/x.pid", network_dir / "sub" / "x.pid"},
+                {fs::PathToString(absolute), absolute}};
+            for (const auto& [value, path] : cases) {
+                ArgGuard pid("-pid", value);
+                BOOST_CHECK_MESSAGE(GetPidFile() == path, value + " gives " + fs::PathToString(GetPidFile()));
+            }
+        }
+    }
+    SelectParams(CBaseChainParams::MAIN);
+    ClearDatadirCache();
+}
+#endif
+
 BOOST_FIXTURE_TEST_CASE(util_GetDataDir_empty_datadir, UtilDataDirSetup)
 {
     // An empty -datadir names no directory
@@ -1348,13 +1379,23 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_creates_default, UtilDataDirSetup)
     testArgs.ReadConfigFile(YACOIN_CONF_FILENAME);
     BOOST_CHECK(fs::exists(conf));
     BOOST_CHECK_EQUAL(testArgs.GetArg("-rpcuser", ""), "user");
-    BOOST_CHECK_EQUAL(testArgs.GetArg("-rpcport", ""), "7687");
-    BOOST_CHECK_EQUAL(testArgs.GetArg("-port", ""), "7688");
+    BOOST_CHECK(!testArgs.IsArgSet("-rpcport"));
+    BOOST_CHECK(!testArgs.IsArgSet("-port"));
     BOOST_CHECK_EQUAL(testArgs.GetArg("-daemon", ""), "0");
     BOOST_CHECK_EQUAL(testArgs.GetArg("-server", ""), "0");
     BOOST_CHECK_EQUAL(testArgs.GetArg("-rpcallowip", ""), "127.0.0.1");
     BOOST_CHECK_EQUAL(testArgs.GetArg("-testnet", ""), "0");
-    BOOST_CHECK_EQUAL(testArgs.GetMapArgs().size(), 8U);
+    BOOST_CHECK_EQUAL(testArgs.GetMapArgs().size(), 6U);
+
+    // With the file read, main has its default ports
+    {
+        ArgsSnapshot snapshot;
+        ArgGuard no_port("-port");
+        ArgGuard no_rpc_port("-rpcport");
+        gArgs.ReadConfigFile(YACOIN_CONF_FILENAME);
+        BOOST_CHECK_EQUAL(GetListenPort(), 7688);
+        BOOST_CHECK_EQUAL(gArgs.GetArg("-rpcport", BaseParams().RPCPort()), 7687);
+    }
 
     // Once it exists it is read, not regenerated
     const std::string before = ReadFile(conf);
@@ -1385,7 +1426,7 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_creates_default, UtilDataDirSetup)
     testArgs5.ReadConfigFile(fs::PathToString(pathTemp / "custom.conf"));
     BOOST_CHECK_EQUAL(testArgs5.GetArg("-rpcuser", ""), "user");
     BOOST_CHECK_EQUAL(testArgs5.GetArg("-rpcallowip", ""), "127.0.0.1");
-    BOOST_CHECK_EQUAL(testArgs5.GetMapArgs().size(), 8U);
+    BOOST_CHECK_EQUAL(testArgs5.GetMapArgs().size(), 6U);
 }
 
 BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_datadir, UtilDataDirSetup)
