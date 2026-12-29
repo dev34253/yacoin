@@ -305,6 +305,54 @@ BOOST_AUTO_TEST_CASE(transaction_too_large)
     BOOST_CHECK_EQUAL(r.tx->vout.size(), 1001U); // and the change
 }
 
+BOOST_AUTO_TEST_CASE(fee_not_smaller_than_the_amount)
+{
+    Fund(5 * COIN);
+    const CScript other = GetScriptForDestination(NewWalletTestKey().GetPubKey().GetID());
+    // The outputs without the change in the order of the recipients, which all pay a share of the
+    // fee; empty: refused
+    auto Outputs = [&](const std::vector<CAmount>& amounts) {
+        std::vector<CRecipient> vecSend;
+        for (const CAmount nAmount : amounts)
+            vecSend.push_back(CRecipient{other, nAmount, true});
+        const CreateResult r = Create(*wallet, vecSend);
+        std::vector<CAmount> values;
+        if (r.ok) {
+            BOOST_CHECK_EQUAL(r.nFee, nTransactionFee);
+            for (int i = 0; i < int(r.tx->vout.size()); i++)
+                if (i != r.nChangePos) values.push_back(r.tx->vout[i].nValue);
+        } else {
+            BOOST_CHECK_EQUAL(r.strFailReason, "The transaction amount is too small to pay the fee");
+        }
+        return values;
+    };
+    const std::vector<CAmount> refused;
+    ValueGuard<::int64_t> fee(nTransactionFee, 10000);
+
+    // One recipient
+    BOOST_CHECK(Outputs({9999}) == refused);
+    BOOST_CHECK(Outputs({10000}) == refused);
+    BOOST_CHECK(Outputs({10001}) == std::vector<CAmount>({1}));
+
+    // Two recipients pay 5000 each: one is too small
+    BOOST_CHECK(Outputs({COIN, 5000}) == refused);
+    BOOST_CHECK(Outputs({5000, COIN}) == refused);
+    BOOST_CHECK(Outputs({COIN, 5001}) == std::vector<CAmount>({COIN - 5000, 1}));
+
+    // Three recipients: the first pays 3334, the others 3333
+    BOOST_CHECK(Outputs({3335, 3334, 3334}) == std::vector<CAmount>({1, 1, 1}));
+    BOOST_CHECK(Outputs({3334, 3334, 3334}) == refused);
+    BOOST_CHECK(Outputs({3335, 3334, 3333}) == refused);
+
+    // A recipient that does not pay a share of the fee may get less than the fee
+    const CreateResult r = Create(*wallet, {CRecipient{other, COIN, true}, CRecipient{other, 1, false}});
+    BOOST_CHECK_MESSAGE(r.ok, r.strFailReason);
+
+    // With the fee setting 0, an amount below the minimum fee
+    nTransactionFee = 0;
+    BOOST_CHECK(Outputs({1}) == refused);
+}
+
 BOOST_AUTO_TEST_CASE(send_money_rejected_by_mempool)
 {
     // The wallet's coin is spent by a block the wallet has not seen: the transaction

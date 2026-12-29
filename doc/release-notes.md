@@ -88,6 +88,8 @@ Unreleased
   before, the error message was empty.
 - The immature balance (`immature_balance` of `getwalletinfo`, and the GUI) also counts a stake that is not mature yet,
   as it counts a coinbase.
+- `sendtoaddress`, `sendmany` and the GUI refuse to take the fee from an amount that is not larger than the part of the
+  fee it pays, with `The transaction amount is too small to pay the fee`. Such a send is no longer stored in the wallet.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs

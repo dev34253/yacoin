@@ -3508,6 +3508,11 @@ bool CWallet::CreateTransactionAll(
                             fFirst = false;
                             txout.nValue -= nFeeRet % nSubtractFeeFromAmount;
                         }
+
+                        if (txout.nValue <= 0) {
+                            strFailReason = _("The transaction amount is too small to pay the fee");
+                            return false;
+                        }
                     }
 
                     txNew.vout.push_back(txout);
