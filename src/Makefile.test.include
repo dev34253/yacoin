@@ -141,6 +141,7 @@ BITCOIN_TESTS += \
   wallet/test/wallet_chain_setup.h \
   wallet/test/wallet_encryption_tests.cpp \
   wallet/test/wallet_mining_tests.cpp \
+  wallet/test/wallet_rpc_tests.cpp \
   wallet/test/wallet_spend_tests.cpp \
   wallet/test/wallet_tests.cpp \
   wallet/test/wallet_tracking_tests.cpp \

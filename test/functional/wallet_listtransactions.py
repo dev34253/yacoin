@@ -8,10 +8,14 @@
 - coinbase entries: 'immature', 'generate' at depth 6, 'orphan' once the
   block is invalidated (the entry stays 'orphan' after the chain moves on);
   listsinceblock lists the orphan in 'removed';
-- argument errors, count 0, an unknown account, paging with count and skip;
+- argument errors, count 0, an unknown account, paging with count and skip,
+  also with values up to the largest the two arguments take;
 - send and receive entries with their fields, unconfirmed and confirmed;
 - sendmany to the wallet itself: send and receive entries for one txid, and
   the account filter;
+- gettransaction has every key once; its time is the wallet's time, as in
+  listtransactions, and its other values of the transaction are those of
+  decoderawtransaction;
 - a watch-only multisig script (importaddress with p2sh): its entries need
   include_watchonly and carry involvesWatchonly.
 
@@ -20,12 +24,14 @@ Mining uses mine_with_mocktime: after invalidateblock a block mined in the
 same second as the invalidated one would be the same, invalid block.
 """
 from decimal import Decimal
+import json
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
     assert_raises_rpc_error,
     connect_nodes,
+    raw_rpc,
 )
 from test_framework.wallet_util import coinbase_value
 
@@ -58,6 +64,7 @@ class ListTransactionsTest(BitcoinTestFramework):
         self.test_arguments()
         self.test_send_receive()
         self.test_sendmany_to_self()
+        self.test_gettransaction_keys()
         self.test_watchonly()
 
     def test_coinbase_categories(self):
@@ -99,6 +106,15 @@ class ListTransactionsTest(BitcoinTestFramework):
         assert len(full) >= 5
         assert_equal(node0.listtransactions('*', 2, 1), full[-3:-1])
         assert_equal(node0.listtransactions(), full[-10:])
+
+        largest = 2**31 - 1
+        entries = len(full)
+        for count, skip in [(largest, 0), (largest - 1, 1), (1, largest), (0, largest), (largest, 1),
+                            (largest, entries - 1), (largest, entries), (largest, entries + 1), (largest, largest)]:
+            expected = full[max(0, entries - skip - count):max(0, entries - skip)]
+            assert_equal((count, skip, node0.listtransactions('*', count, skip)), (count, skip, expected))
+        assert_raises_rpc_error(-1, "JSON integer out of range", node0.listtransactions, '*', largest + 1)
+        assert_raises_rpc_error(-1, "JSON integer out of range", node0.listtransactions, '*', 1, largest + 1)
 
     def test_send_receive(self):
         self.log.info("Send and receive entries")
@@ -148,6 +164,33 @@ class ListTransactionsTest(BitcoinTestFramework):
         # b is in '', so only the send entry must be missing
         assert txid not in [e.get('txid') for e in node0.listtransactions('', 1000) if e['category'] == 'send']
         self.mine()
+
+    def test_gettransaction_keys(self):
+        self.log.info("gettransaction: every key once, the wallet's time")
+        node0, node1 = self.nodes
+        coin = [u for u in node0.listunspent() if u['amount'] > 1][0]
+        raw = node0.createrawtransaction([{'txid': coin['txid'], 'vout': coin['vout']}],
+                                         {node1.getnewaddress('time'): coin['amount'] - Decimal('0.01')})
+        signed = node0.signrawtransaction(raw)['hex']
+        decoded = node0.decoderawtransaction(signed)
+        # The wallets get the transaction a minute after it was made
+        self.set_mocktime(self.mocktime + 60)
+        txid = node0.sendrawtransaction(signed)
+        self.sync_mempools()
+        for confirmations in (0, 1):
+            for node in (node0, node1):
+                status, _, body = raw_rpc(node, {'method': 'gettransaction', 'params': [txid], 'id': 1})
+                assert_equal(status, 200)
+                reply = dict(json.loads(body.decode(), object_pairs_hook=list))
+                keys = [key for key, _ in reply['result']]
+                assert_equal(sorted(keys), sorted(set(keys)))
+                tx = node.gettransaction(txid)
+                assert_equal((tx['txid'], tx['hex'], tx['confirmations']), (txid, signed, confirmations))
+                for key in ('version', 'locktime', 'vin', 'vout', 'size'):
+                    assert_equal((key, tx[key]), (key, decoded[key]))
+                assert tx['time'] >= decoded['time'] + 60, (tx['time'], decoded['time'])
+                assert_equal([e['time'] for e in self.entries(node, txid)], [tx['time']])
+            self.mine()
 
     def test_watchonly(self):
         self.log.info("Watch-only multisig")
