@@ -8,6 +8,7 @@
 
 #include "addresstablemodel.h"
 #include "bitcoinunits.h"
+#include "coincontrolpreview.h"
 #include "guiutil.h"
 #include "optionsmodel.h"
 #include "platformstyle.h"
@@ -17,7 +18,6 @@
 #include "base58.h"
 #include "wallet/coincontrol.h"
 #include "init.h"
-#include "policy/fees.h"
 #include "policy/policy.h"
 #include "validation.h" // For mempool
 #include "wallet/wallet.h"
@@ -419,7 +419,6 @@ void CoinControlDialog::updateLabels(WalletModel *model, QDialog* dialog)
     // nPayAmount
     CAmount nPayAmount = 0;
     bool fDust = false;
-    CMutableTransaction txDummy;
     for (const CAmount &amount : CoinControlDialog::payAmounts)
     {
         nPayAmount += amount;
@@ -427,16 +426,11 @@ void CoinControlDialog::updateLabels(WalletModel *model, QDialog* dialog)
         if (amount > 0)
         {
             CTxOut txout(amount, (CScript)std::vector<unsigned char>(24, 0));
-            txDummy.vout.push_back(txout);
             fDust |= IsDust(txout);
         }
     }
 
     CAmount nAmount             = 0;
-    CAmount nPayFee             = 0;
-    CAmount nAfterFee           = 0;
-    CAmount nChange             = 0;
-    unsigned int nBytes         = 0;
     unsigned int nBytesInputs   = 0;
     unsigned int nQuantity      = 0;
 
@@ -477,49 +471,7 @@ void CoinControlDialog::updateLabels(WalletModel *model, QDialog* dialog)
     }
 
     // calculation
-    if (nQuantity > 0)
-    {
-        // Bytes
-        nBytes = nBytesInputs + ((CoinControlDialog::payAmounts.size() > 0 ? CoinControlDialog::payAmounts.size() + 1 : 2) * 34) + 10; // always assume +1 output for change here
-
-        // in the subtract fee from amount case, we can tell if zero change already and subtract the bytes, so that fee calculation afterwards is accurate
-        if (CoinControlDialog::fSubtractFeeFromAmount)
-            if (nAmount - nPayAmount == 0)
-                nBytes -= 34;
-
-        // Fee
-        int64_t nFee = nTransactionFee * (1 + (int64_t)nBytes / 1000);
-        // Min Fee
-        int64_t nMinFee = GetMinFee(nBytes);
-
-        nPayFee = std::max(nFee, nMinFee);
-
-        if (nPayAmount > 0)
-        {
-            nChange = nAmount - nPayAmount;
-            if (!CoinControlDialog::fSubtractFeeFromAmount)
-                nChange -= nPayFee;
-
-            // Never create dust outputs; if we would, just add the dust to the fee.
-            if (nChange > 0 && nChange < MIN_CHANGE)
-            {
-                CTxOut txout(nChange, (CScript)std::vector<unsigned char>(24, 0));
-                if (IsDust(txout))
-                {
-                    nPayFee += nChange;
-                    nChange = 0;
-                    if (CoinControlDialog::fSubtractFeeFromAmount)
-                        nBytes -= 34; // we didn't detect lack of change above
-                }
-            }
-
-            if (nChange == 0 && !CoinControlDialog::fSubtractFeeFromAmount)
-                nBytes -= 34;
-        }
-
-        // after fee
-        nAfterFee = std::max<CAmount>(nAmount - nPayFee, 0);
-    }
+    const CoinControlPreview preview = PreviewCoinControl(nAmount, nPayAmount, CoinControlDialog::payAmounts.size(), nBytesInputs, CoinControlDialog::fSubtractFeeFromAmount, nTransactionFee);
 
     // actually update labels
     int nDisplayUnit = BitcoinUnits::BTC;
@@ -543,16 +495,15 @@ void CoinControlDialog::updateLabels(WalletModel *model, QDialog* dialog)
     // stats
     l1->setText(QString::number(nQuantity));                                 // Quantity
     l2->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nAmount));        // Amount
-    l3->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nPayFee));        // Fee
-    l4->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nAfterFee));      // After Fee
-    l5->setText(((nBytes > 0) ? ASYMP_UTF8 : "") + QString::number(nBytes));        // Bytes
+    l3->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, preview.m_fee));  // Fee
+    l4->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, preview.m_after_fee));              // After Fee
+    l5->setText(((preview.m_bytes > 0) ? ASYMP_UTF8 : "") + QString::number(preview.m_bytes)); // Bytes
     l7->setText(fDust ? tr("yes") : tr("no"));                               // Dust
-    l8->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, nChange));        // Change
-    if (nPayFee > 0)
-    {
+    l8->setText(BitcoinUnits::formatWithUnit(nDisplayUnit, preview.m_change)); // Change
+    if (preview.m_fee > 0) {
         l3->setText(ASYMP_UTF8 + l3->text());
         l4->setText(ASYMP_UTF8 + l4->text());
-        if (nChange > 0 && !CoinControlDialog::fSubtractFeeFromAmount)
+        if (preview.m_change > 0 && !CoinControlDialog::fSubtractFeeFromAmount)
             l8->setText(ASYMP_UTF8 + l8->text());
     }
 
@@ -562,10 +513,7 @@ void CoinControlDialog::updateLabels(WalletModel *model, QDialog* dialog)
     // tool tips
     QString toolTipDust = tr("This label turns red if any recipient receives an amount smaller than the current dust threshold.");
 
-    // how many satoshis the estimated fee can vary per byte we guess wrong
-    double dFeeVary = (double)nPayFee / nBytes;
-
-    QString toolTip4 = tr("Can vary +/- %1 satoshi(s) per input.").arg(dFeeVary);
+    QString toolTip4 = tr("Can vary +/- %1 satoshi(s) per input.").arg(*preview.m_fee_vary_per_input);
 
     l3->setToolTip(toolTip4);
     l4->setToolTip(toolTip4);
@@ -580,7 +528,7 @@ void CoinControlDialog::updateLabels(WalletModel *model, QDialog* dialog)
     // Insufficient funds
     QLabel *label = dialog->findChild<QLabel *>("labelCoinControlInsuffFunds");
     if (label)
-        label->setVisible(nChange < 0);
+        label->setVisible(preview.m_change < 0);
 }
 
 void CoinControlDialog::updateView()
