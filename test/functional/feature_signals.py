@@ -42,7 +42,7 @@ class SignalsTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        pid_file = os.path.join(node.datadir, 'yacoind.pid')
+        pid_file = node.chain_path('yacoind.pid')
         self.mine_with_mocktime(node, 12)
 
         for sig in (signal.SIGTERM, signal.SIGINT):

@@ -112,6 +112,9 @@ class TestBitcoinCli(BitcoinTestFramework):
         assert_raises_process_error(1, "Error: SSL mode for RPC (-rpcssl) is no longer supported.", cli('-rpcssl=1').getblockcount)
         assert_raises_process_error(1, "Error: Invalid combination of -regtest and -testnet.", cli('-testnet=1', '-regtest=1').getblockcount)
 
+        self.log.info("A negative -rpcclienttimeout waits for the answer")
+        assert_equal(cli('-rpcclienttimeout=-5').waitfornewblock(1000)['height'], height)
+
         self.log.info("-rpcwallet")
         assert_equal(cli('-rpcwallet=wallet.dat').getwalletinfo()['walletname'], 'wallet.dat')
         assert_raises_rpc_error(-18, "Requested wallet does not exist or is not loaded", cli('-rpcwallet=nope').getwalletinfo)
