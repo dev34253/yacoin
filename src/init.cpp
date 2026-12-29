@@ -940,8 +940,12 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         ShrinkDebugFile();
     }
 
-    if (fPrintToDebugLog)
-        OpenDebugLog();
+    if (fPrintToDebugLog) {
+        std::string error;
+        // With -printtoconsole the log goes to the console, so the node also starts when the file
+        // cannot be opened.
+        if (!OpenDebugLog(error) && !fPrintToConsole) return InitError(error);
+    }
 
     if (!fLogTimestamps)
         LogPrintf("Startup time: %s\n", DateTimeStrFormat("%Y-%m-%d %H:%M:%S", GetTime()));

@@ -11,6 +11,7 @@
 #include "sync.h"
 #include "utilstrencodings.h"
 #include "utilmoneystr.h"
+#include "test/child_test_util.h"
 #include "test/test_bitcoin.h"
 
 #include <stdint.h>
@@ -23,6 +24,8 @@
 
 #ifndef WIN32
 #include <pthread.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include <boost/test/unit_test.hpp>
@@ -1592,7 +1595,92 @@ BOOST_FIXTURE_TEST_CASE(util_ShrinkDebugFile, UtilDataDirSetup)
     const std::string shrunk = ReadFile(log);
     BOOST_CHECK_EQUAL(shrunk.size(), 10000000U);
     BOOST_CHECK(shrunk == content.substr(1000001));
+
+    // A directory of that name stays as it is
+    fs::remove(log);
+    fs::create_directory(log);
+    BOOST_CHECK_NO_THROW(ShrinkDebugFile());
+    BOOST_CHECK(fs::is_directory(log));
 }
+
+#ifndef WIN32
+/** The error for the data directory's debug.log */
+static std::string OpenDebugLogErrorText(const std::string& reason)
+{
+    return "Could not open debug log file " + GetDebugLogPathName() + ": " + reason;
+}
+
+/* In a child process, since the log file is open for the rest of the process */
+BOOST_FIXTURE_TEST_CASE(util_OpenDebugLog, UtilDataDirSetup)
+{
+    const fs::path log = pathTemp / "debug.log";
+    fs::create_directory(log);
+    const auto open_twice = [&] {
+        fPrintToConsole = false;
+        fPrintToDebugLog = true;
+        fLogTimestamps = false;
+        LogPrintStr("before the first try\n");
+        std::string error;
+        if (OpenDebugLog(error)) return 1;
+        if (error != OpenDebugLogErrorText("Is a directory")) {
+            fprintf(stderr, "%s\n", error.c_str());
+            return 2;
+        }
+        LogPrintStr("after the first try\n");
+        fs::remove(log);
+        if (!OpenDebugLog(error)) return 3;
+        LogPrintStr("after the second try\n");
+        return 0;
+    };
+    const ChildResult child = RunInChild(open_twice, pathTemp / "stderr");
+    BOOST_REQUIRE_MESSAGE(child.status == "exit 0", child.status << ": " << child.err);
+
+    // Earlier cases can have logged lines too, which come first
+    const std::string lines = "before the first try\nafter the first try\nafter the second try\n";
+    const std::string content = ReadFile(log);
+    BOOST_CHECK_MESSAGE(content.size() >= lines.size() && content.substr(content.size() - lines.size()) == lines, content);
+}
+
+BOOST_FIXTURE_TEST_CASE(util_CheckDebugLog, UtilDataDirSetup)
+{
+    const bool savedConsole = fPrintToConsole;
+    const fs::path log = pathTemp / "debug.log";
+    std::string error;
+
+    // With -printtoconsole nothing is checked and no file is created
+    fPrintToConsole = true;
+    BOOST_CHECK(CheckDebugLog(error));
+    BOOST_CHECK(!fs::exists(log));
+    fPrintToConsole = false;
+
+    fs::create_directory(log);
+    BOOST_CHECK(!CheckDebugLog(error));
+    BOOST_CHECK_EQUAL(error, OpenDebugLogErrorText("Is a directory"));
+    fs::remove(log);
+
+    error.clear();
+    BOOST_CHECK(CheckDebugLog(error));
+    BOOST_CHECK(fs::is_regular_file(log));
+    WriteFile(log, "a line\n");
+    BOOST_CHECK(CheckDebugLog(error));
+    BOOST_CHECK_EQUAL(ReadFile(log), "a line\n");
+    fs::remove(log);
+
+    // A FIFO without a reader: opening it would wait for one, so in a child process with a time limit
+    BOOST_REQUIRE_EQUAL(mkfifo(log.c_str(), 0600), 0);
+    ChildResult child = RunInChild([&] { return CheckDebugLog(error) ? 0 : 1; }, pathTemp / "stderr", 120);
+    BOOST_CHECK_EQUAL(child.status, "exit 0");
+    // Root can write to every FIFO
+    if (geteuid() != 0) {
+        BOOST_REQUIRE_EQUAL(chmod(log.c_str(), 0400), 0);
+        const auto denied = [&] { return !CheckDebugLog(error) && error == OpenDebugLogErrorText("Permission denied") ? 0 : 1; };
+        child = RunInChild(denied, pathTemp / "stderr", 120);
+        BOOST_CHECK_EQUAL(child.status, "exit 0");
+    }
+    BOOST_CHECK_EQUAL(error, "");
+    fPrintToConsole = savedConsole;
+}
+#endif // WIN32
 
 BOOST_FIXTURE_TEST_CASE(util_GetFilesize_TryCreateDirectories, UtilDataDirSetup)
 {

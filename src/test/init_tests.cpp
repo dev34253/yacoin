@@ -17,12 +17,15 @@
 #undef ShutdownRequested
 #undef StartShutdown
 
+#include "test/child_test_util.h"
 #include "test/consensus_test_util.h"
 #include "test/test_bitcoin.h"
 
 #include <algorithm>
 #include <initializer_list>
+#include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include <boost/signals2/connection.hpp>
@@ -510,6 +513,39 @@ std::string ExpectedHelp(HelpMessageMode mode)
                                                           "threads = number of cpu cores, default: %d)",
                                                           (int)boost::thread::hardware_concurrency() - 1));
 }
+
+#ifndef WIN32
+/** Time limit for a child process that runs AppInitMain, which takes less than a second in a normal
+ *  build; long enough for the sanitizer builds and for slow or busy machines */
+const int INIT_CHILD_TIMEOUT_SECONDS = 600;
+
+/** Runs AppInitMain and then Shutdown() as AppInit does, with these arguments; returns AppInitMain's
+ *  result. For a child process, since it changes process-wide state. */
+bool InitMainAndShutdown(std::initializer_list<std::string> args)
+{
+    ClearDatadirCache();
+    SetArgs(args);
+    if (!AppInitParameterInteraction()) throw std::runtime_error("AppInitParameterInteraction failed");
+    boost::thread_group threadGroup;
+    CScheduler scheduler;
+    const bool fRet = AppInitMain(threadGroup, scheduler);
+    Interrupt(threadGroup);
+    threadGroup.join_all();
+    Shutdown();
+    return fRet;
+}
+
+/** A data directory for a case, removed at its end */
+struct InitDataDir {
+    const fs::path path{TestTempPath("init_tests")};
+    InitDataDir() { fs::create_directories(path / "regtest"); }
+    ~InitDataDir()
+    {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+#endif // WIN32
 
 } // namespace
 
@@ -1186,5 +1222,24 @@ BOOST_AUTO_TEST_CASE(app_init_parameter_interaction_wallet_rejects)
     BOOST_CHECK(!fConfChange);
 }
 #endif
+
+#ifndef WIN32
+BOOST_AUTO_TEST_CASE(app_init_main_debug_log_is_a_directory)
+{
+    SelectParams(CBaseChainParams::REGTEST);
+    const InitDataDir dir;
+    const fs::path log = dir.path / "regtest" / "debug.log";
+    fs::create_directory(log);
+    const std::string datadir = "-datadir=" + fs::PathToString(dir.path);
+    const auto start = [&] {
+        fPrintToConsole = false;
+        fPrintToDebugLog = true;
+        return InitMainAndShutdown({datadir, "-regtest", "-server=0", "-disablewallet", "-par=1", "-hashcalcthreads=1", "-listen=0"}) ? 1 : 0;
+    };
+    const ChildResult child = RunInChild(start, dir.path / "stderr", INIT_CHILD_TIMEOUT_SECONDS);
+    BOOST_CHECK_EQUAL(child.status, "exit 0");
+    BOOST_CHECK_EQUAL(child.err, "Error: Could not open debug log file " + fs::PathToString(log) + ": Is a directory\n");
+}
+#endif // WIN32
 
 BOOST_AUTO_TEST_SUITE_END()

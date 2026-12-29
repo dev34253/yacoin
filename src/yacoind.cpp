@@ -17,6 +17,7 @@
 #include "init.h"
 #include "noui.h"
 #include "scheduler.h"
+#include "ui_interface.h"
 #include "util.h"
 #include "httpserver.h"
 #include "httprpc.h"
@@ -24,6 +25,7 @@
 
 #include <boost/thread.hpp>
 #include <stdio.h>
+#include <string>
 #include <tuple>
 
 /* Introduction text for doxygen: */
@@ -171,6 +173,12 @@ bool AppInit(int argc, char* argv[])
             if (gArgs.GetBoolArg("-daemon", false))
             {
 #if HAVE_DECL_DAEMON
+                // After daemonization an error message no longer reaches the console.
+                std::string error;
+                if (!CheckDebugLog(error)) {
+                    InitError(error);
+                    exit(EXIT_FAILURE);
+                }
                 fprintf(stdout, "Yacoin server starting\n");
 
                 // Daemonize

@@ -120,6 +120,9 @@ Unreleased
 - `yacoind` ends with an error message and exit status 1 when the network's directory in the data directory cannot be created (for
   example because a file has its name), or when the data directory set with `datadir=` in the configuration file cannot be checked (for
   example because its name is too long).
+- When `debug.log` cannot be opened at start, `yacoind` and `yacoin-qt` stop with an error message that names the file and the reason.
+  `yacoind` ends with exit status 1, and with `-daemon` the message comes before the node goes into the background. With
+  `-printtoconsole`, which sends the log to the console, the node starts all the same.
 - Windows: `yacoind <command>` initialises Windows networking before it sends the command, as `yacoin-cli` does.
 - `listtransactions` returns the requested entries also when `count` plus `skip` is above 2147483647; before, such a
   call could end the node.
