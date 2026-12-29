@@ -9,9 +9,12 @@
 # A selector passes only if BIN exits with status 0 and its log has Boost.Test's
 # summary of a completed run without errors ("*** No errors detected").
 # BIN is started without any BOOST_TEST_* variable from the environment, so
-# Boost.Test's settings come only from the options passed below.
+# Boost.Test's settings come only from the options passed below. Its
+# environment has TEST_BITCOIN_PROGRAM=BIN, for a test that starts the test
+# program: BIN can be a script that starts it, for example under qemu.
 #
-# Without selectors, all suites are listed from BIN and run. Each process gets
+# Without selectors, the suites that are on by default are listed from BIN and
+# run; a suite that is off by default runs as a selector. Each process gets
 # its own TMPDIR below $TMPDIR (default /tmp), because the test fixtures create
 # their datadirs in the temp dir. Writes LOGDIR/<n>-<name>.log per selector and
 # LOGDIR/summary.txt; exits non-zero if any selector fails or none are found.
@@ -23,8 +26,9 @@
 # line (suite/case, suite/inner_suite/case); "#" starts a comment, blank lines
 # are ignored. Every entry must name a test case of BIN (--list_content):
 # otherwise the run fails before any selector runs, so an entry cannot outlive
-# its test case unnoticed. A selector that is a test unit path (suite,
-# suite/case) and of whose test cases the list leaves none, or without
+# its test case unnoticed. A case of a suite that is off by default cannot be
+# listed; list the case that starts it. A selector that is a test unit path
+# (suite, suite/case) and of whose test cases the list leaves none, or without
 # selectors such a suite, fails the run the same way, with a message naming
 # it and the cases. A selector that runs no test case at all (Boost.Test's
 # setup error, e.g. a filter such as suite/* of whose cases the list leaves
@@ -65,6 +69,7 @@ fi
 # them override the options (BOOST_TEST_OUTPUT_FORMAT overrides
 # --report_format in Boost 1.92), so none of them may reach BIN.
 while IFS= read -r var; do unset "$var"; done < <(compgen -e | grep '^BOOST_TEST_' || true)
+export TEST_BITCOIN_PROGRAM="$bin"
 if [[ $# -eq 0 || ${#excluded[@]} -gt 0 ]]; then
     # A failed or empty listing must never be reported as a pass, since suites
     # would be silently skipped.
@@ -79,8 +84,8 @@ if [[ ${#excluded[@]} -gt 0 ]]; then
     # The test case paths of the listing: four spaces of indentation per
     # level, then the name, "*" if enabled by default and the description,
     # if any. A unit is a test case when the next unit is not inside it.
-    declare -A is_case=()
-    re='^(( {4})*)([A-Za-z0-9_]+)[* ]?(: .*)?$'
+    declare -A is_case=() is_off=()
+    re='^(( {4})*)([A-Za-z0-9_]+)([* ]?)(: .*)?$'
     path=() prev="" prev_depth=-1
     while IFS= read -r line; do
         [[ "$line" =~ $re ]] || continue
@@ -89,6 +94,7 @@ if [[ ${#excluded[@]} -gt 0 ]]; then
         path[depth]="${BASH_REMATCH[3]}"
         prev="${path[0]}"
         for (( i = 1; i <= depth; i++ )); do prev+="/${path[i]}"; done
+        [[ "${BASH_REMATCH[4]}" == "*" ]] || is_off[$prev]=1
         prev_depth=$depth
     done <<< "$content"
     if (( prev_depth >= 0 )); then is_case[$prev]=1; fi
@@ -99,6 +105,13 @@ if [[ ${#excluded[@]} -gt 0 ]]; then
             missing=1
         fi
         disablers+=" --run_test=!$case"
+    done
+    [[ $missing -eq 0 ]] || exit 1
+    for case in "${excluded[@]}"; do
+        if [[ -n "${is_off[${case%/*}]:-}" ]]; then
+            echo "$exclude_list: '$case' cannot be listed: the suite '${case%/*}' is off by default; list the case that starts it" >&2
+            missing=1
+        fi
     done
     [[ $missing -eq 0 ]] || exit 1
     echo "Left out of every selector ($exclude_list): ${excluded[*]}"

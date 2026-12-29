@@ -338,8 +338,11 @@ the same paths. To clear the cache, remove the directory; the next
 
 ### Unit tests in parallel
 
-`./dev.sh unit` lists the Boost test suites and runs each in its own process
-(`UNIT_JOBS`, default: `JOBS`). The test fixtures create their data
+`./dev.sh unit` lists the Boost test suites that are on by default and runs each
+in its own process (`contrib/devtools/run-unit-suites.sh`; `UNIT_JOBS`, default:
+`JOBS`). A suite that is off by default runs when it or one of its cases is named
+(`./dev.sh unit <suite>/<case>`). The runner sets `TEST_BITCOIN_PROGRAM` to the
+path of the test program. The test fixtures create their data
 directories under the temp directory, so every process gets its own `TMPDIR`.
 The suites don't use network ports or other shared state. Results are the
 same as a serial run. Per-suite logs and `summary.txt` are written to
@@ -385,7 +388,8 @@ reason in a comment above it (`#` starts a comment). `run-unit-suites.sh
 cases of their suites still run, and the other unit test runs (`./dev.sh unit`,
 the `unit-tests`, `unit-tests-tsan` and coverage jobs) run them as usual. A
 listed case that is not a test case of `test_bitcoin` fails the run before any
-suite runs. `run-unit-suites.sh` runs under bash 3.2 and newer; `--exclude-cases`
+suite runs. A case of a suite that is off by default cannot be listed; list the
+case that starts it. `run-unit-suites.sh` runs under bash 3.2 and newer; `--exclude-cases`
 needs bash 4 or newer and is refused under an older bash.
 
 CI runs the same sanitizers, runtime options and left-out list in the
