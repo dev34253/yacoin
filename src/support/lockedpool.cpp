@@ -251,6 +251,15 @@ size_t PosixLockedPageAllocator::GetLimit()
 }
 #endif
 
+std::unique_ptr<LockedPageAllocator> MakeSystemPageAllocator()
+{
+#ifdef WIN32
+    return std::unique_ptr<LockedPageAllocator>(new Win32LockedPageAllocator());
+#else
+    return std::unique_ptr<LockedPageAllocator>(new PosixLockedPageAllocator());
+#endif
+}
+
 /*******************************************************************************/
 // Implementation: LockedPool
 
@@ -372,11 +381,6 @@ void LockedPoolManager::CreateInstance()
     // it are done with it.  I can think of one unlikely scenario where we may
     // have a static deinitialization order/problem, but the check in
     // LockedPoolManagerBase's destructor helps us detect if that ever happens.
-#ifdef WIN32
-    std::unique_ptr<LockedPageAllocator> allocator(new Win32LockedPageAllocator());
-#else
-    std::unique_ptr<LockedPageAllocator> allocator(new PosixLockedPageAllocator());
-#endif
-    static LockedPoolManager instance(std::move(allocator));
+    static LockedPoolManager instance(MakeSystemPageAllocator());
     LockedPoolManager::_instance = &instance;
 }
