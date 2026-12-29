@@ -90,6 +90,8 @@ Unreleased
   random.
 - `getblockbynumber` gives the error "Block not found on disk" when the block cannot be read from disk.
 - `waitfornewblock`, `waitforblock` and `waitforblockheight` end when the client has closed the connection.
+- `setmocktime` works on regtest only; on the main network it gives an error.
+- `createrawtransaction` refuses a fourth argument.
 
 ### Build changes
 
