@@ -12,15 +12,19 @@
 #include "consensus/consensus.h"
 #include "consensus/validation.h"
 #include "miner.h"
+#include "policy/feerate.h"
 #include "policy/fees.h"
 #include "pow.h"
 #include "script/sign.h"
 #include "txmempool.h"
 #include "validation.h"
 
+#include "test/log_test_util.h"
 #include "test/test_bitcoin.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 
 #include <boost/test/unit_test.hpp>
 
@@ -103,6 +107,10 @@ struct MinerTestingSetup : public TestChain100Setup {
         LOCK(cs_main);
         return chainActive.Tip()->GetBlockHash() == block.GetHash();
     }
+};
+
+/** MinerTestingSetup with the log on stdout, for LogCapture */
+struct LoggedMinerSetup : public ConsoleLogging, public MinerTestingSetup {
 };
 
 BOOST_FIXTURE_TEST_SUITE(miner_tests, MinerTestingSetup)
@@ -414,24 +422,51 @@ BOOST_AUTO_TEST_CASE(child_of_two_packages)
     BOOST_CHECK(TemplateTxs() == std::vector<uint256>({parent1.GetHash(), parent2.GetHash(), other.GetHash(), child.GetHash(), other2.GetHash()}));
 }
 
-/** Turns debug logging on while it lives */
-struct DebugGuard {
-    const bool m_saved = fDebug;
-    DebugGuard() { fDebug = true; }
-    ~DebugGuard() { fDebug = m_saved; }
-    DebugGuard(const DebugGuard&) = delete;
-    DebugGuard& operator=(const DebugGuard&) = delete;
-};
-
-/* With -printpriority and debug logging the assembler logs each fee rate and the template
- * size; the template is the same */
-BOOST_AUTO_TEST_CASE(printpriority_logging)
+/** The number of times text is in log */
+static int CountInLog(const std::string& log, const std::string& text)
 {
-    const CTransaction tx = Spend(matureCoinbases[0], GetMinFee(1000));
+    int count = 0;
+    for (size_t pos = log.find(text); pos != std::string::npos; pos = log.find(text, pos + text.size())) {
+        ++count;
+    }
+    return count;
+}
+
+/* With -printpriority and debug logging the assembler logs the fee rate and txid of each
+ * transaction and the size of the template; if one of the two is off, it logs neither. The
+ * template is the same. */
+BOOST_FIXTURE_TEST_CASE(printpriority_logging, LoggedMinerSetup)
+{
+    const CAmount nFee = GetMinFee(1000);
+    const CTransaction tx = Spend(matureCoinbases[0], nFee);
     BOOST_CHECK(ToMemPool(tx));
-    DebugGuard debug;
-    ArgGuard printPriority("-printpriority", "1");
-    BOOST_CHECK(TemplateTxs() == std::vector<uint256>({tx.GetHash()}));
+    const size_t nSize = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+    const std::string feeLine = "fee " + CFeeRate(nFee, nSize).ToString() + " txid " + tx.GetHash().ToString() + "\n";
+    // The assembler counts 1000 bytes for the coinbase
+    const std::string sizeLine = strprintf("CreateNewBlock (): total size %u\n", 1000 + nSize);
+
+    for (const bool fDebugLogging : {false, true}) {
+        for (const bool fOption : {false, true}) {
+            ValueGuard<bool> debug(fDebug, fDebugLogging);
+            ArgGuard noOption("-printpriority");
+            std::optional<ArgGuard> option;
+            if (fOption) option.emplace("-printpriority", "1");
+            LogCapture capture(pathTemp / "miner.log");
+            const std::vector<uint256> txs = TemplateTxs();
+            const std::string log = capture.Stop();
+
+            BOOST_TEST_CONTEXT("debug logging " << fDebugLogging << ", -printpriority " << fOption)
+            {
+                const int nExpected = fDebugLogging && fOption ? 1 : 0;
+                BOOST_CHECK(txs == std::vector<uint256>({tx.GetHash()}));
+                BOOST_CHECK_EQUAL(CountInLog(log, "CreateNewBlock() packages:"), 1);
+                BOOST_CHECK_EQUAL(CountInLog(log, feeLine), nExpected);
+                BOOST_CHECK_EQUAL(CountInLog(log, " txid "), nExpected);
+                BOOST_CHECK_EQUAL(CountInLog(log, sizeLine), nExpected);
+                BOOST_CHECK_EQUAL(CountInLog(log, "total size"), nExpected);
+            }
+        }
+    }
 }
 
 /** A child of parent's first output paying nFee, added without validation */

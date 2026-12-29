@@ -59,6 +59,7 @@ BITCOIN_TESTS =\
   test/httprpc_tests.cpp \
   test/httpserver_tests.cpp \
   test/init_tests.cpp \
+  test/initial_download_tests.cpp \
   test/kernel_tests.cpp \
   test/key_tests.cpp \
   test/known_failure.cpp \
@@ -103,6 +104,7 @@ BITCOIN_TESTS =\
   test/sendcoinsrecipient_tests.cpp \
   test/serialize_tests.cpp \
   test/shutdown_tests.cpp \
+  test/sigcache_tests.cpp \
   test/sighash_tests.cpp \
   test/sigopcount_tests.cpp \
   test/skiplist_tests.cpp \
