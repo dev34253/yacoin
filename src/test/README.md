@@ -24,6 +24,12 @@ example, to run just the getarg_tests verbosely:
 
 Run `test_bitcoin --help` for the full list.
 
+A suite declared with `*boost::unit_test::disabled()` is off by default: `test_bitcoin --list_content` prints it without a `*`,
+and it runs only when it is named. Each case of `initial_download_cases` needs a process of its own; `initial_download_tests` starts
+the program again for each of them. To run one directly:
+
+    test_bitcoin --run_test=initial_download_cases/no_tip
+
 ### Known defects
 
 A test that pins a known defect uses the known-failure checks of `known_failure.h` instead of asserting today's wrong value.

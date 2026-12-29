@@ -59,6 +59,7 @@ BITCOIN_TESTS =\
   test/httprpc_tests.cpp \
   test/httpserver_tests.cpp \
   test/init_tests.cpp \
+  test/initial_download_tests.cpp \
   test/kernel_tests.cpp \
   test/key_tests.cpp \
   test/known_failure.cpp \
