@@ -206,7 +206,12 @@ void CreatePidFile(const fs::path &path, pid_t pid);
 #ifdef WIN32
 fs::path GetSpecialFolderPath(int nFolder, bool fCreate = true);
 #endif
-void OpenDebugLog();
+/** Checks that debug.log can be opened for writing; true without a check with -printtoconsole.
+ *  On failure error names the file and the reason. */
+bool CheckDebugLog(std::string& error);
+/** Opens debug.log and writes the lines logged so far to it. On failure these lines are kept and
+ *  error names the file and the reason. */
+bool OpenDebugLog(std::string& error);
 void ShrinkDebugFile();
 void runCommand(const std::string& strCommand);
 

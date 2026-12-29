@@ -8,6 +8,9 @@
   mempool written to mempool.dat and loaded again on the next start.
 - SIGHUP: debug.log is reopened, so a renamed log file is replaced by a new
   one that receives the new lines.
+- SIGHUP while debug.log cannot be opened: the node goes on writing to the
+  file it has, with one line that names the file and the reason; once the
+  obstacle is removed, the next SIGHUP opens a new debug.log.
 - SIGTERM during -reindex: the reindex should stop; today it runs to the end
   (known bug VdCO5Ac4). A junk blk00001.dat makes the reindex last a few
   seconds.
@@ -15,6 +18,7 @@
 
 from datetime import datetime, timezone
 import os
+import re
 import signal
 
 from test_framework.mininode import MAGIC_BYTES
@@ -79,6 +83,31 @@ class SignalsTest(BitcoinTestFramework):
         wait_until(lambda: update_tip in self.debug_log())
         assert update_tip not in self.debug_log('debug.log.1')
         assert_equal(node.getbestblockhash(), block_hash)
+
+        self.log.info("SIGHUP while debug.log cannot be opened")
+        os.rename(log_file, log_file + '.2')
+        os.mkdir(log_file)
+        node.send_signal(signal.SIGHUP)
+        message = ("Could not open debug log file %s: Is a directory. "
+                   "Logging goes on in the file opened before." % log_file)
+
+        def reopen_failed():
+            node.getblockcount()
+            return message in self.debug_log('debug.log.2')
+        wait_until(reopen_failed)
+        block_hash = self.mine_with_mocktime(node, 1)[0]
+        update_tip = "UpdateTip: new best=%s" % block_hash[:20]
+        wait_until(lambda: update_tip in self.debug_log('debug.log.2'))
+        lines = [line for line in self.debug_log('debug.log.2').splitlines() if message in line]
+        assert_equal(len(lines), 1)
+        assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d.*? Could not open", lines[0]), lines[0]
+        os.rmdir(log_file)
+        node.send_signal(signal.SIGHUP)
+        wait_until(log_reopened)
+        block_hash = self.mine_with_mocktime(node, 1)[0]
+        update_tip = "UpdateTip: new best=%s" % block_hash[:20]
+        wait_until(lambda: update_tip in self.debug_log())
+        assert update_tip not in self.debug_log('debug.log.2')
 
         self.log.info("SIGTERM during -reindex")
         tip = node.getbestblockhash()

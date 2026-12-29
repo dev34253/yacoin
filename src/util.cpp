@@ -17,9 +17,11 @@
 #include "utiltime.h"
 #include "threadsafety.h"
 
+#include <cerrno>
 #include <sstream>
 #include <stdarg.h>
 #include <stdexcept>
+#include <system_error>
 
 #if (defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__))
 #include <pthread.h>
@@ -42,6 +44,7 @@
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #else
 
@@ -179,26 +182,62 @@ static void DebugPrintInit()
     vMsgsBeforeOpenLog = new std::list<std::string>;
 }
 
-void OpenDebugLog()
+static std::string OpenDebugLogError(const fs::path& path, int reason)
+{
+    return strprintf("Could not open debug log file %s: %s", fs::PathToString(path), std::generic_category().message(reason));
+}
+
+/** Opens debug.log for appending, unbuffered; on failure returns nullptr and sets error */
+static FILE* OpenDebugLogFile(std::string& error)
+{
+    const fs::path path = GetDataDir() / "debug.log";
+    FILE* file = fsbridge::fopen(path, "a");
+    if (!file) {
+        error = OpenDebugLogError(path, errno);
+        return nullptr;
+    }
+    setbuf(file, nullptr); // unbuffered
+    return file;
+}
+
+bool CheckDebugLog(std::string& error)
+{
+    if (fPrintToConsole) return true;
+#ifndef WIN32
+    const fs::path path = GetDataDir() / "debug.log";
+    std::error_code ec;
+    if (fs::is_fifo(path, ec)) {
+        // A FIFO is not opened here: closing it again would end a program that reads it.
+        if (access(path.c_str(), W_OK) == 0) return true;
+        error = OpenDebugLogError(path, errno);
+        return false;
+    }
+#endif
+    FILE* file = OpenDebugLogFile(error);
+    if (!file) return false;
+    fclose(file);
+    return true;
+}
+
+bool OpenDebugLog(std::string& error)
 {
     boost::call_once(&DebugPrintInit, debugPrintInitFlag);
     boost::mutex::scoped_lock scoped_lock(*mutexDebugLog);
 
     assert(fileout == nullptr);
     assert(vMsgsBeforeOpenLog);
-    fs::path pathDebug = GetDataDir() / "debug.log";
-    fileout = fsbridge::fopen(pathDebug, "a");
-    if (fileout) {
-        setbuf(fileout, nullptr); // unbuffered
-        // dump buffered messages from before we opened the log
-        while (!vMsgsBeforeOpenLog->empty()) {
-            FileWriteStr(vMsgsBeforeOpenLog->front(), fileout);
-            vMsgsBeforeOpenLog->pop_front();
-        }
+    fileout = OpenDebugLogFile(error);
+    if (!fileout) return false;
+
+    // dump buffered messages from before we opened the log
+    while (!vMsgsBeforeOpenLog->empty()) {
+        FileWriteStr(vMsgsBeforeOpenLog->front(), fileout);
+        vMsgsBeforeOpenLog->pop_front();
     }
 
     delete vMsgsBeforeOpenLog;
     vMsgsBeforeOpenLog = nullptr;
+    return true;
 }
 
 struct CLogCategoryDesc
@@ -342,14 +381,22 @@ int LogPrintStr(const std::string &str)
         else
         {
             // reopen the log file, if requested
+            std::string error;
             if (fReopenDebugLog) {
                 fReopenDebugLog = false;
-                fs::path pathDebug = GetDataDir() / "debug.log";
-                if (fsbridge::freopen(pathDebug,"a",fileout) != nullptr)
-                    setbuf(fileout, nullptr); // unbuffered
+                if (FILE* new_fileout = OpenDebugLogFile(error)) {
+                    fclose(fileout);
+                    fileout = new_fileout;
+                }
             }
 
             ret = FileWriteStr(strTimestamped, fileout);
+            if (!error.empty()) {
+                // On a line of its own, also when str did not end its line
+                if (strTimestamped.empty() || strTimestamped.back() != '\n') FileWriteStr("\n", fileout);
+                fStartedNewLine = true;
+                FileWriteStr(LogTimestampStr(error + ". Logging goes on in the file opened before.\n", &fStartedNewLine), fileout);
+            }
         }
     }
     return ret;
@@ -1014,8 +1061,9 @@ void ShrinkDebugFile()
     FILE* file = fsbridge::fopen(pathLog, "r");
     // If debug.log file is more than 10% bigger the RECENT_DEBUG_HISTORY_SIZE
     // trim it down by saving only the last RECENT_DEBUG_HISTORY_SIZE bytes
-    if (file && fs::file_size(pathLog) > 11 * (RECENT_DEBUG_HISTORY_SIZE / 10))
-    {
+    std::error_code ec; // a directory has no size
+    const uintmax_t log_size = fs::file_size(pathLog, ec);
+    if (file && !ec && log_size > 11 * (RECENT_DEBUG_HISTORY_SIZE / 10)) {
         // Restart the file with some of the end
         std::vector<char> vch(RECENT_DEBUG_HISTORY_SIZE, 0);
         fseek(file, -((long)vch.size()), SEEK_END);

@@ -16,6 +16,7 @@
 #include "utiltime.h"
 
 #include <cstdint>
+#include <string>
 
 namespace {
 /** Sets where log lines go, and no mock time, for its lifetime */
@@ -60,8 +61,9 @@ void OpenBenchDebugLog()
     static bool fOpen = false;
     if (fOpen) return;
     benchmark::Require(!fs::exists(DebugLogPath()), "debug.log exists before it is opened");
-    OpenDebugLog();
-    benchmark::Require(fs::exists(DebugLogPath()), "cannot open " + fs::PathToString(DebugLogPath()));
+    std::string error;
+    const bool opened = OpenDebugLog(error);
+    benchmark::Require(opened, error);
     fOpen = true;
 }
 } // namespace

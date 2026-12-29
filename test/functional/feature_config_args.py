@@ -31,6 +31,9 @@ the other checks on the framework's regtest node.
 - A main and a regtest node on one data directory: each has its own pid file.
 - Data directories that cannot be checked or created: an error message and
   exit status 1.
+- A debug.log that cannot be opened: an error message with the file and the
+  reason and exit status 1, also with -daemon; the node starts once the
+  obstacle is removed. With -printtoconsole the node starts.
 - -detachdb, -btcyacprovider and -usdbtcprovider, which no code reads: the
   node starts with them and answers RPC.
 - A trailing argument in the yacoin: URI form with a mixed-case scheme: the
@@ -99,6 +102,7 @@ class ConfArgsTest(BitcoinTestFramework):
         self.test_existing_config_file()
         self.test_pid_files()
         self.test_unusable_datadirs()
+        self.test_unusable_log_file()
         self.test_config_files()
         self.test_non_ascii_datadir()
 
@@ -265,9 +269,9 @@ class ConfArgsTest(BitcoinTestFramework):
     def daemon(self, datadir, *args):
         """Run yacoind on datadir with OFFLINE_ARGS and args only, without
         the framework's yacoin.conf; stop it with SIGTERM at the end."""
-        with open(datadir + '.stderr', 'a', encoding='utf8') as stderr:
+        with open(datadir + '.stdout', 'w', encoding='utf8') as stdout, open(datadir + '.stderr', 'a', encoding='utf8') as stderr:
             process = subprocess.Popen([self.options.bitcoind, '-datadir=' + datadir] + OFFLINE_ARGS + list(args),
-                                       stdout=subprocess.DEVNULL, stderr=stderr)
+                                       stdout=stdout, stderr=stderr)
         try:
             yield process
             self.stop_daemon(process)
@@ -368,18 +372,82 @@ class ConfArgsTest(BitcoinTestFramework):
         assert not os.path.exists(regtest_pid)
 
     def test_unusable_datadirs(self):
-        self.log.info("A -datadir name that is too long, and a default data directory that cannot be created")
+        self.log.info("A -datadir name that is too long, a default data directory that cannot be created, a file in the "
+                      "place of the regtest directory, and a datadir= name in the configuration file that is too long")
         file = os.path.join(self.options.tmpdir, 'file')
         with open(file, 'w', encoding='utf8'):
             pass
+        file_named_regtest = self.new_datadir('file-named-regtest')
+        for name, content in (('regtest', ''), ('yacoin.conf', 'listen=0\n')):
+            with open(os.path.join(file_named_regtest, name), 'w', encoding='utf8') as f:
+                f.write(content)
+        home = self.new_datadir('home')
+        os.mkdir(os.path.join(home, '.yacoin'))
+        with open(os.path.join(home, '.yacoin', 'yacoin.conf'), 'w', encoding='utf8') as f:
+            f.write('datadir=%s\n' % os.path.join(self.options.tmpdir, 'y' * 300))
         for args, env, message in (
             (['-datadir=' + os.path.join(self.options.tmpdir, 'x' * 300)], {}, 'File name too long'),
             ([], {'HOME': file}, 'Not a directory'),
+            (['-datadir=' + file_named_regtest, '-regtest'], {}, 'Not a directory'),
+            ([], {'HOME': home}, 'File name too long'),
         ):
             p = subprocess.run([self.options.bitcoind] + args + OFFLINE_ARGS, env=dict(os.environ, **env),
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
             assert_equal(p.returncode, 1)
             assert message in p.stderr, p.stderr
+
+    def test_unusable_log_file(self):
+        missing = os.path.join(self.options.tmpdir, 'missing', 'debug.log')
+        for number, (name, block, unblock, reason) in enumerate((
+            ('a directory', os.mkdir, os.rmdir, 'Is a directory'),
+            ('a link into a missing directory', lambda path: os.symlink(missing, path), os.unlink, 'No such file or directory'),
+        )):
+            self.log.info("debug.log is %s: an error message and exit status 1, also with -daemon" % name)
+            datadir = self.new_datadir('log-file-%d' % number)
+            regtest_dir = os.path.join(datadir, 'regtest')
+            log_path = os.path.join(regtest_dir, 'debug.log')
+            os.mkdir(regtest_dir)
+            for daemon_args in ([], ['-daemon']):
+                block(log_path)
+                p = self.run_daemon_command(datadir, '-regtest', *daemon_args)
+                assert_equal(p.returncode, 1)
+                message = "Error: Could not open debug log file %s: %s\n" % (log_path, reason)
+                assert message in p.stderr, p.stderr
+
+                self.log.info("The node starts without the obstacle, arguments %s" % daemon_args)
+                unblock(log_path)
+                if daemon_args:
+                    self.start_and_stop_in_background(datadir, regtest_dir)
+                else:
+                    with self.daemon(datadir, '-regtest') as process:
+                        self.wait_for_loading(process, regtest_dir)
+                os.remove(log_path)
+
+            self.log.info("The node starts with -printtoconsole")
+            block(log_path)
+            with self.daemon(datadir, '-regtest', '-printtoconsole') as process:
+                self.wait_for_file(process, datadir + '.stdout', lambda log: 'Done loading' in log)
+            assert not os.path.isfile(log_path)
+
+    def run_daemon_command(self, datadir, *args):
+        """Run yacoind as daemon() does until the command ends."""
+        return subprocess.run([self.options.bitcoind, '-datadir=' + datadir] + OFFLINE_ARGS + list(args),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+
+    def start_and_stop_in_background(self, datadir, regtest_dir):
+        """Start a regtest node with -daemon and stop it with SIGTERM."""
+        def logged(text):
+            with open(os.path.join(regtest_dir, 'debug.log'), encoding='utf8') as f:
+                return text in f.read()
+
+        p = self.run_daemon_command(datadir, '-regtest', '-daemon')
+        assert_equal((p.returncode, p.stderr), (0, ''))
+        try:
+            wait_until(lambda: logged('Done loading'))
+        finally:
+            with open(os.path.join(regtest_dir, 'yacoind.pid'), encoding='utf8') as f:
+                os.kill(int(f.read()), signal.SIGTERM)
+        wait_until(lambda: logged('Yacoin exited'))
 
     def test_config_files(self):
         node = self.nodes[0]
