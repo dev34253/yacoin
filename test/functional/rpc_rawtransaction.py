@@ -225,6 +225,9 @@ class RawTransactionsTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "Invalid parameter, arguments 1 and 2 must be non-null", node.createrawtransaction, None, None)
         assert_raises_rpc_error(-5, "Invalid Yacoin address: xyz", node.createrawtransaction, [], {'xyz': 1})
         assert_raises_rpc_error(-3, "Invalid amount", node.createrawtransaction, [], {address: Decimal('0.0000001')})
+        # Three arguments work, a fourth one gives the help text.
+        assert_equal(node.decoderawtransaction(node.createrawtransaction([], {address: 1}, 0))['locktime'], 0)
+        assert_raises_rpc_error(-1, 'createrawtransaction [{"txid":"id","vout":n},...]', node.createrawtransaction, [], {address: 1}, 0, "extra")
         # A dict can't hold an address twice: send the JSON as text.
         status, _, body = raw_rpc(node, '{"method": "createrawtransaction", "params": [[], {"%s": 1, "%s": 2}], "id": 1}' % (address, address))
         assert_equal((status, json.loads(body.decode())['error']),
