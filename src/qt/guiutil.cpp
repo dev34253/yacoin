@@ -30,6 +30,7 @@
 #include "shlwapi.h"
 #endif
 
+#include <map>
 #include <memory>
 
 #include <QAbstractItemView>
@@ -673,7 +674,7 @@ fs::path static GetAutostartFilePath()
     std::string chain = ChainNameFromCommandLine();
     if (chain == CBaseChainParams::MAIN)
         return GetAutostartDir() / "yacoin.desktop";
-    return GetAutostartDir() / fs::PathFromString(strprintf("yacoin-%s.lnk", chain));
+    return GetAutostartDir() / fs::PathFromString(strprintf("yacoin-%s.desktop", chain));
 }
 
 bool GetStartOnSystemStartup()
@@ -695,6 +696,32 @@ bool GetStartOnSystemStartup()
     return true;
 }
 
+/** A quoted argument of the Exec key, as the Desktop Entry Specification describes it */
+static std::string QuoteExecArgument(const std::string& argument)
+{
+    // The quoting rule puts a backslash before the first four, and a value has two for each backslash
+    static const std::map<char, std::string> WRITTEN = {
+        {'"', R"(\\")"},
+        {'`', R"(\\`)"},
+        {'$', R"(\\$)"},
+        {'\\', R"(\\\\)"},
+        {'%', "%%"},
+        {'\n', R"(\n)"},
+        {'\t', R"(\t)"},
+        {'\r', R"(\r)"},
+    };
+    std::string quoted = "\"";
+    for (const char c : argument) {
+        const auto it = WRITTEN.find(c);
+        if (it == WRITTEN.end()) {
+            quoted += c;
+        } else {
+            quoted += it->second;
+        }
+    }
+    return quoted + "\"";
+}
+
 std::string AutostartFileContent(const std::string& exe_path, const std::string& chain)
 {
     std::string content = "[Desktop Entry]\n";
@@ -704,7 +731,7 @@ std::string AutostartFileContent(const std::string& exe_path, const std::string&
     } else {
         content += strprintf("Name=Yacoin (%s)\n", chain);
     }
-    content += strprintf("Exec=%s -min -testnet=%d -regtest=%d\n", exe_path, chain == CBaseChainParams::TESTNET, chain == CBaseChainParams::REGTEST);
+    content += strprintf("Exec=%s -min -testnet=%d -regtest=%d\n", QuoteExecArgument(exe_path), chain == CBaseChainParams::TESTNET, chain == CBaseChainParams::REGTEST);
     content += "Terminal=false\n";
     content += "Hidden=false\n";
     return content;
