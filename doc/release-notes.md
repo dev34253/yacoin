@@ -53,6 +53,18 @@ Unreleased
   a payment request file. Payment request entries already stored with wallet transactions stay in the wallet, and
   the GUI ignores them. Saved receive requests keep their stored format: requests saved by earlier versions are
   listed, and requests saved now are listed by earlier versions.
+- GUI, coin control: the preview computes the fee per byte with the set fee as the minimum, instead of in steps of
+  1000 bytes, and shows change below 0.01 YAC as change instead of adding it to the fee. It stays an estimate, since
+  the size of the transaction is estimated. The tooltip of the fee, after-fee and change fields gives the fee of one
+  byte, or 0 while the fee is the set fee; while no coin is selected, these fields have no tooltip.
+- GUI: the *Edit sending address* dialog shows a message when the address is changed to an invalid one, or to one that
+  is already in the address book, and leaves the entry as it was. A label and an address changed together are both
+  saved.
+- GUI: in a recipient entry, a label filled in from the address book or a `yacoin:` URI is cleared when the address
+  changes to one without a label in the address book. A label the user typed or edited stays in that case.
+- GUI: turning coin control off also unticks *Custom change address*; the address stays in the field.
+- GUI: when no new receiving address can be made, *Request payment* shows a message and keeps the form, instead of
+  opening a request window without an address.
 - UPnP support is removed, as Bitcoin Core 29.0 did: the node and the GUI no longer map the listening port with UPnP.
   The help no longer lists `-upnp`; a node started with `-upnp` (with any value, on the command line or in the
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
