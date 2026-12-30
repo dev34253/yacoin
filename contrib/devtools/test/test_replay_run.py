@@ -278,9 +278,10 @@ sys.exit(code if code >= 0 else 128 - code)
 RUN_REPORT_KEYS = [
     "binary", "block_file_check", "block_files", "blocks_above_snapshot", "chain", "command", "cpu_seconds",
     "datadir", "digest", "digest_error", "done_loading", "end_time", "exit_signal", "exit_status", "failure_blocks",
-    "failures", "failures_off_main_chain", "format", "incomplete_reasons", "kind", "mode", "peak_rss_kib", "phases",
-    "reindex_finished", "replay_validation", "sections", "snapshot", "source", "start_time", "status", "stop_at_height",
-    "system_seconds", "tip", "unread_failure_lines", "up_to_height", "user_seconds", "wall_seconds"]
+    "failures", "failures_off_main_chain", "format", "hash_threads", "incomplete_reasons", "kind", "mode",
+    "peak_rss_kib", "phases", "reindex_finished", "replay_validation", "sections", "snapshot", "source", "start_time",
+    "status", "stop_at_height", "system_seconds", "tip", "unread_failure_lines", "up_to_height", "user_seconds",
+    "wall_seconds"]
 # The block the fake node of mode reject logs first as invalid.
 REJECTED = tu.fake_hash(3, 9)[::-1].hex()
 NO_MODE_REASON = "no \"replayvalidation: mode report\" in debug.log"
@@ -466,6 +467,15 @@ class RunTest(FakeNodeCase):
             with self.subTest(args=args):
                 code, stdout, _ = self.run_cli(mode, *args, out="out%d" % n, env={"FAKE_NO_MODE": "1"})
                 self.assert_no_mode_line(code, stdout, self.report("out%d" % n))
+
+    def test_hash_threads(self):
+        for n, (line, number) in enumerate((("", None), ("Using 5 threads for hash calculation", 5),
+                                            ("Using x threads for hash calculation", None))):
+            with self.subTest(line=line):
+                code, stdout, _ = self.run_cli("normal", out="out%d" % n, env={"FAKE_LINES": line})
+                self.assertEqual(code, 0, stdout)
+                rep = self.report("out%d" % n)
+                self.assertEqual((rep["status"], rep["hash_threads"]), ("complete", number))
 
     def test_failure_line_of_another_form_is_incomplete(self):
         good = "replayvalidation: failure height=3 block=%s check=script tx=%s input=0 error=test-error" % (
@@ -802,6 +812,7 @@ class RunTest(FakeNodeCase):
         with mock.patch.object(runner.subprocess, "Popen", popen):
             rep = runner.run(self.bin, self.source, out, *self.ports, log=lambda msg: None)
         self.assertEqual(rep["incomplete_reasons"], ["cannot start the node: [Errno 8] Exec format error"])
+        self.assertIsNone(rep["hash_threads"])
         self.assertTrue(os.path.exists(os.path.join(out, "report.json")))
         self.assertEqual(events, [(signal.SIGTERM, True)])
         self.assert_no_stop_signal_blocked()

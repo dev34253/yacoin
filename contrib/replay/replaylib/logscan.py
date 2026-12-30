@@ -1,4 +1,5 @@
 """The scan of a node's debug.log: the mode line and the failure lines of -replayvalidation,
+the number of hash threads ("Using N threads for hash calculation"),
 the markers of the reindex ("Reindexing finished") and of the end of the
 start-up ("Done loading"), the files of -loadblock the node imported
 ("Importing blocks file") or could not open, and the first block the node
@@ -18,6 +19,7 @@ InvalidBlock = collections.namedtuple("InvalidBlock", "height hash")
 FAILURE_RE = re.compile(r"replayvalidation: failure height=(\d+) block=([0-9a-f]{64}) "
                         r"check=(\S+) tx=(\S+) input=(\S+) error=(.*)$")
 MODE_REPORT = "replayvalidation: mode report"
+HASH_THREADS_RE = re.compile(r"(?:^| )Using ([1-9][0-9]{0,5}) threads for hash calculation$")
 REINDEX_FINISHED = "Reindexing finished"
 IMPORTING_RE = re.compile(r"Importing blocks file (.*)\.\.\.$")
 NOT_OPENED_RE = re.compile(r"Warning: Could not open blocks file (.*)$")
@@ -30,14 +32,16 @@ CHUNK = 1 << 20
 class LogScanner:
     """Takes the log text in pieces of any size (feed) and collects the
     failures and markers of its complete lines; finish() takes a last line
-    without a newline. invalid_block: the InvalidBlock of the first
-    well-formed "InvalidChainFound: invalid block=" line before "Done
-    loading", or None."""
+    without a newline. hash_threads: the number of the first well-formed
+    "Using N threads for hash calculation" line, or None. invalid_block: the
+    InvalidBlock of the first well-formed "InvalidChainFound: invalid
+    block=" line before "Done loading", or None."""
 
     def __init__(self):
         self.failures = []
         self.unread_failures = 0  # failure lines that do not have the expected form
         self.mode_report = False
+        self.hash_threads = None
         self.reindex_finished = False
         self.done_loading = False
         self.imported = []
@@ -67,6 +71,10 @@ class LogScanner:
                 self.unread_failures += 1
         elif line.endswith(MODE_REPORT):
             self.mode_report = True
+        elif "threads for hash calculation" in line:
+            m = HASH_THREADS_RE.search(line)
+            if m and self.hash_threads is None:
+                self.hash_threads = int(m.group(1))
         elif INVALID_BLOCK in line:
             if self.invalid_block is None and not self.done_loading:
                 m = INVALID_BLOCK_RE.search(line)

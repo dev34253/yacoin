@@ -169,6 +169,26 @@ class LogScanTest(unittest.TestCase):
                     s.finish()
                     self.assertIs(s.mode_report, seen)
 
+    def test_hash_threads_line(self):
+        line = "2026-11-08 10:00:01 Using 5 threads for hash calculation"
+        for text, number in ((line + "\n", 5), (line, 5), (line + "\r\n", 5), (line[20:] + "\n", 5),
+                             (line.replace("5 ", "12 ") + "\n", 12), (LOG, None),
+                             (line.replace("5 ", "0 ") + "\n", None), (line.replace("5 ", "-1 ") + "\n", None),
+                             (line.replace("5 ", "05 ") + "\n", None), (line.replace("5 ", "x ") + "\n", None),
+                             (line.replace("5 ", "1234567 ") + "\n", None),
+                             (line.replace("5 ", "\u0665 ") + "\n", None), (line + " x\n", None),
+                             (line.replace("Using", "xUsing") + "\n", None),
+                             (line.replace("5 ", "0 ") + "\n" + line + "\n", 5),
+                             (line + "\n" + line.replace("5 ", "6 ") + "\n", 5)):
+            for size in (len(text), 7):
+                with self.subTest(text=text[:80], size=size):
+                    s = logscan.LogScanner()
+                    self.assertIsNone(s.hash_threads)
+                    for i in range(0, len(text), size):
+                        s.feed(text[i:i + size])
+                    s.finish()
+                    self.assertEqual(s.hash_threads, number)
+
     def test_failure_lines_of_another_form_are_counted(self):
         good = ("2026-11-08 10:00:03 replayvalidation: failure height=17 block=%s check=script tx=%s input=0 "
                 "error=test-error" % (BLOCK_A, TX))

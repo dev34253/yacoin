@@ -22,7 +22,9 @@ command's own report; when it removes the last block from the node's block
 files and runs the node, failure.
 
 A replay identical to both sets success, appends the program to the list
-of replayed programs, and the list then offers it as a candidate. With
+of replayed programs, and the list then offers it as a candidate. The
+report has the CPU limit of the node's container and the number of hash
+threads the node logged, by default and as configured. With
 the tip's block replaced by another valid block of the same height in the
 block files the replay differs from both: failure, nothing appended; with
 only master's report of another chain it differs from that one: failure.
@@ -38,6 +40,7 @@ no status, nothing appended.
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -81,6 +84,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
             self.test_planted_with_the_node()
             self.test_planted_with_a_block_removed()
             self.test_identical()
+            self.test_node_settings()
             self.test_replaced_tip()
             self.test_master_differs()
             self.test_block_not_taken()
@@ -275,6 +279,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         assert_equal((rec["status"], rec["tip"]["height"], rec["node_exit_status"]), ("complete", self.tip_height, 0))
         out = os.path.join(run_dir, "replay", "out")
         assert_equal(rec["report"], os.path.join(out, "report.json"))
+        self.assert_node_settings(r, rec, calls, 4, 4)
         for comparison, with_ in zip(rec["comparisons"], ("digest", "master")):
             assert_equal(comparison["with"], with_)
             assert_equal((comparison["exit_status"], comparison["output"]), (0, "identical\n"))
@@ -288,6 +293,34 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         with open(self.list_path()) as f:
             assert_equal(entries, [json.loads(line) for line in f])
         assert_equal(len(entries), 1)
+
+    def assert_node_settings(self, r, rec, calls, cpus, threads):
+        """The node's container has the CPU limit cpus and the node's last
+        option is -hashcalcthreads=threads; the configuration in the report
+        has both; the replay's record has cpus and, as the replay's own
+        report, the number of hash threads the node logged."""
+        assert_equal(calls[0]["opts"]["--cpus"], [str(cpus)])
+        assert_equal(calls[0]["command"][-len(self.node_args) - 1:],
+                     self.node_args + ["-hashcalcthreads=%d" % threads])
+        assert_equal((r.report["config"]["node_cpus"], r.report["config"]["node_hash_threads"]), (cpus, threads))
+        out = os.path.join(self.the_run_dir(), "replay", "out")
+        with open(os.path.join(out, "datadir", "regtest", "debug.log")) as f:
+            logged = re.findall(r" Using (\d+) threads for hash calculation\n", f.read())
+        assert_equal(len(logged), 1)
+        with open(os.path.join(out, "report.json")) as f:
+            assert_equal(json.load(f)["hash_threads"], int(logged[0]))
+        assert_equal((rec["node_cpus"], rec["node_hash_threads"]), (cpus, int(logged[0])))
+        assert_equal(int(logged[0]), min(threads, os.sysconf("SC_NPROCESSORS_ONLN")))
+
+    def test_node_settings(self):
+        self.replay_case("node_cpus and node_hash_threads set: identical, both in the report")
+        threads = min(2, os.cpu_count())
+        self.config.update(node_cpus=1, node_hash_threads=threads)
+        self.write_config()
+        r = self.run(0)
+        self.status_posted(r, "success", "full replay of %s: identical" % self.head[:8])
+        rec, calls = self.replay_record(r)
+        self.assert_node_settings(r, rec, calls, 1, threads)
 
     def test_replaced_tip(self):
         self.replay_case("the tip's block replaced by another valid block of the same height: failure",
@@ -340,7 +373,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         assert_equal(r.report["outcome"], "incomplete-other")
         assert "exit status 143 and no report" in r.report["result"]["detail"]
         rec, calls = self.replay_record(r)
-        assert_equal(rec, {"report": None, "comparisons": []})
+        assert_equal(rec, {"report": None, "comparisons": [], "node_cpus": 4, "node_hash_threads": None})
         assert_equal([c["step"] for c in calls], ["replay", "rm"])
         assert not os.path.exists(os.path.join(self.the_run_dir(), "replay", "out", "report.json"))
         assert not os.path.exists(self.list_path())
@@ -363,7 +396,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         assert_greater_than(watch["readings"], 1)
         assert_equal((watch["stopped"]["bytes"], watch["stopped"]["processes_left"]), (0, []))
         rec, calls = self.replay_record(r)
-        assert_equal(rec, {"report": None, "comparisons": []})
+        assert_equal(rec, {"report": None, "comparisons": [], "node_cpus": 4, "node_hash_threads": None})
         assert_equal(watch["stopped"]["rm_exit_statuses"], [0] * (len(calls) - 2))
         assert_equal([c["argv"] for c in calls[1:]], [["rm", "-f", calls[0]["opts"]["--name"][0]]] * (len(calls) - 1))
         # The node the fake container command ran has ended (or waits to be reaped).
