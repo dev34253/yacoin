@@ -31,7 +31,6 @@ OSX_INSTALLER_ICONS=$(top_srcdir)/src/qt/res/icons/bitcoin.icns
 OSX_PLIST=$(top_builddir)/share/qt/Info.plist #not installed
 OSX_QT_TRANSLATIONS = da,de,es,hu,ru,uk,zh_CN,zh_TW
 
-DIST_DOCS = $(wildcard $(srcdir)/doc/*.md) $(wildcard $(srcdir)/doc/release-notes/*.md)
 #DIST_CONTRIB = $(top_srcdir)/contrib/bitcoin-cli.bash-completion \
 #	       $(top_srcdir)/contrib/bitcoin-tx.bash-completion \
 #	       $(top_srcdir)/contrib/bitcoind.bash-completion \
@@ -55,8 +54,27 @@ DIST_DOCS = $(wildcard $(srcdir)/doc/*.md) $(wildcard $(srcdir)/doc/release-note
 #  $(top_srcdir)/contrib/macdeploy/detached-sig-apply.sh \
 #  $(top_srcdir)/contrib/macdeploy/detached-sig-create.sh
 
+# The tarball holds every file git tracks, as it is in the work tree, but
+# src/clientversion.cpp as git archive writes it (tar.umask: with mode 644, and
+# src/ with 755), and the list of these files,
+# MANIFEST, which stands for git in an unpacked tarball. A pipe would hide a
+# failed tar; the last line runs the one of make dist, which is in a pipe.
 dist-hook:
-	-$(GIT) -C $(top_srcdir) archive --format=tar HEAD -- src/clientversion.cpp | $(AMTAR) -C $(top_distdir) -xf -
+	@if test -e $(top_srcdir)/.git; then \
+	  test ! -e $(top_srcdir)/MANIFEST || { echo "make dist: $(abs_top_srcdir) has a .git and a MANIFEST; remove MANIFEST in a git checkout, .git in an unpacked tarball" >&2; exit 1; }; \
+	else \
+	  test -f $(top_srcdir)/MANIFEST || { echo "make dist: $(abs_top_srcdir) has no .git and no MANIFEST; run it in a git checkout or in the directory unpacked from a tarball made by make dist" >&2; exit 1; }; \
+	fi
+	if test -e $(top_srcdir)/.git; then $(GIT) -C $(top_srcdir) ls-files; \
+	  else cat $(top_srcdir)/MANIFEST; fi > $(top_distdir)/MANIFEST
+	@test -s $(top_distdir)/MANIFEST || { echo "make dist: the list of files, from git or MANIFEST in $(abs_top_srcdir), is empty" >&2; exit 1; }
+	($(am__cd) $(top_srcdir) && $(AMTAR) -cf - -T -) < $(top_distdir)/MANIFEST > $(top_distdir)/files.tar
+	$(AMTAR) -C $(top_distdir) -xpf $(top_distdir)/files.tar
+	test ! -e $(top_srcdir)/.git || \
+	  $(GIT) -C $(top_srcdir) -c tar.umask=022 archive --format=tar HEAD -- src/clientversion.cpp > $(top_distdir)/files.tar
+	$(AMTAR) -C $(top_distdir) -xpf $(top_distdir)/files.tar
+	rm -f $(top_distdir)/files.tar
+	tardir=$(top_distdir) && $(am__tar) > /dev/null
 
 $(BITCOIN_WIN_INSTALLER): all-recursive
 	$(MKDIR_P) $(top_builddir)/release
@@ -290,8 +308,6 @@ cov-functional:
 endif
 
 dist_noinst_SCRIPTS = autogen.sh
-
-EXTRA_DIST = $(top_srcdir)/share/genbuild.sh contrib/devtools/coverage-capture.sh contrib/devtools/coverage-functions.py contrib/devtools/run-unit-suites.sh $(DIST_DOCS) $(WINDOWS_PACKAGING) $(OSX_PACKAGING)
 
 CLEANFILES = $(OSX_DMG) $(BITCOIN_WIN_INSTALLER)
 

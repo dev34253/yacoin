@@ -277,8 +277,12 @@ Unreleased
 - `--disable-lcov` and `--enable-lcov=no` configure without coverage; before, they turned it on.
 - With a Berkeley DB other than 4.8, `--without-incompatible-bdb` (and `--with-incompatible-bdb=no`) stops `configure`,
   as it does without the option; before, it accepted that version with a warning, as `--with-incompatible-bdb` does.
-- `make dist`, in the source tree or out of tree, makes a source tarball that configures and builds; it includes
-  `README.md`, the Markdown documents of `doc/` and the licence files of the project and of the vendored code.
+- `make dist`, in the source tree or out of tree, makes a source tarball that configures and builds. It holds every file
+  git tracks, the files autotools generates and `MANIFEST`, the list of the tracked files, from which `make dist` works in
+  the unpacked tarball. It stops with an error when a tracked file is missing and in a directory that is neither a git
+  checkout nor unpacked from a tarball made by `make dist`.
+- A build from the source tarball, unpacked outside a git repository, shows the date of its commit in
+  `yacoind -version`, in the log and in a wallet dump; before, the date was empty.
 - New `configure` option `--enable-werror` (default no): treats compiler warnings in the C++ compiles of the
   node's sources and LevelDB as errors. `configure` stops if the compiler cannot use `-Werror`. The summary's
   `werror` line shows the setting.
