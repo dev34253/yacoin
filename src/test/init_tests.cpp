@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <functional>
 #include <initializer_list>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -31,6 +32,9 @@
 
 #include <boost/signals2/connection.hpp>
 #include <boost/test/unit_test.hpp>
+
+/** The help text of yacoin-cli (rpc/client.cpp) */
+std::string HelpMessageCli();
 
 namespace {
 
@@ -174,7 +178,7 @@ const std::string HELP_BEFORE_PAR = R"HELP(  -datadir=<dir>
        Whether to operate in a blocks only mode (default: 0)
 
   -dbcache=<n>
-       Set database cache size in megabytes (default: 25)
+       Set database cache size in megabytes (4 to 16384, default: 450)
 
   -loadblock=<file>
        Imports blocks from external blk000??.dat file on startup
@@ -264,7 +268,7 @@ Connection options:
        Only connect to nodes in network <net> (ipv4, ipv6 or onion)
 
   -port=<port>
-       Listen for connections on <port> (default: 7688 or testnet: 17688)
+       Listen for connections on <port> (default: 7688)
 
   -proxy=<ip:port>
        Connect through SOCKS5 proxy
@@ -371,10 +375,10 @@ const std::string HELP_BEFORE_HASHCALCTHREADS = R"HELP(Debugging/Testing options
        Append comment to the user agent string
 
   -checkblocks=<n>
-       How many blocks to check at startup (default: 750)
+       How many blocks to check at startup (default: 60, 0 = all)
 
   -checklevel=<n>
-       How thorough the block verification of -checkblocks is (0-6, default: 1)
+       How thorough the block verification of -checkblocks is (0-4, default: 3)
 
   -debug=<category>
        Output debugging information (default: 0, supplying <category> is
@@ -411,10 +415,11 @@ const std::string HELP_BEFORE_HASHCALCTHREADS = R"HELP(Debugging/Testing options
        Log transaction fee per kB when mining blocks (default: false)
 
   -replayvalidation=<mode>
-       Validation for replays of the block history: run every check the node
-       implements on each block connected and log each failure. <mode>
-       is 0 (off), report (log only) or reject (also reject a block with
-       a failure) (default: 0)
+       Validation for replays of the block history: check the input scripts of
+       each block connected and the block signature of each
+       proof-of-stake block, and log each failure. <mode> is 0 (off),
+       report (log only) or reject (also reject a block with a failure)
+       (default: 0)
 
   -shrinkdebugfile
        Shrink debug.log file on client startup (default: 1 when no -debug)
@@ -422,7 +427,8 @@ const std::string HELP_BEFORE_HASHCALCTHREADS = R"HELP(Debugging/Testing options
   -testactivationheight=<name>@<height>
        Set the activation height of the rule <name> (heliopolis, cltv, csv,
        newlogic, tokens) to <height>; regtest only. Can be specified
-       multiple times
+       multiple times. To mine blocks with newlogic at 2 or more, set
+       heliopolis to the same height
 
 RPC server options:
 
@@ -472,7 +478,7 @@ Other options:
        -reindex
 
   -initSyncDownloadTimeout=<n>
-       Headers/block download timeout in seconds (default: 600)
+       Headers/block download timeout in seconds (default: 900)
 
   -initSyncMaximumBlocksInDownloadPerPeer=<n>
        Maximum number of blocks being downloaded at a time from one peer
@@ -503,8 +509,8 @@ Other options:
 std::string ExpectedHelp(HelpMessageMode mode)
 {
     return HELP_OPTIONS + (mode == HMM_BITCOIND ? HELP_DAEMON : "") + HELP_BEFORE_PAR +
-           HelpMessageOpt("-par=<n>", strprintf("Set the number of script verification threads (%d to 16, 0 = auto, "
-                                                "<0 = leave that many cores free, default: 0)", -GetNumCores())) +
+           HelpMessageOpt("-par=<n>", "Set the number of script verification threads (up to 16, 0 = as many as "
+                                      "processor cores, below 0 = same as 1, default: 0)") +
            HELP_BEFORE_WALLET +
 #ifdef ENABLE_WALLET
            HELP_WALLET +
@@ -512,7 +518,35 @@ std::string ExpectedHelp(HelpMessageMode mode)
            HELP_BEFORE_HASHCALCTHREADS +
            HelpMessageOpt("-hashcalcthreads=N", strprintf("Set the number of threads which calculate hash (maximum "
                                                           "threads = number of cpu cores, default: %d)",
-                                                          (int)boost::thread::hardware_concurrency() - 1));
+                                                    std::max(GetNumCores() - 1, 1)));
+}
+
+/** The description of option in this help text, on one line; empty when the option is not in it */
+std::string HelpDescription(const std::string& help, const std::string& option)
+{
+    size_t start = std::string::npos;
+    for (const char* end : {"=", "\n"}) {
+        if (start == std::string::npos) start = help.find("\n  " + option + end);
+    }
+    if (start == std::string::npos) return "";
+    start = help.find('\n', start + 1);
+    std::istringstream words(help.substr(start, help.find("\n\n", start) - start));
+    std::string line, word;
+    while (words >> word) {
+        line += (line.empty() ? "" : " ") + word;
+    }
+    return line;
+}
+
+/** The default that this help text gives for option: the text from "default: " to the next "," or ")" */
+std::string HelpDefault(const std::string& help, const std::string& option)
+{
+    const std::string description = HelpDescription(help, option);
+    const std::string key = "default: ";
+    const size_t start = description.find(key);
+    if (start == std::string::npos) return "";
+    const size_t end = description.find_first_of(",)", start);
+    return description.substr(start + key.size(), end - start - key.size());
 }
 
 #ifndef WIN32
@@ -602,6 +636,54 @@ BOOST_AUTO_TEST_CASE(help_message_qt)
     const size_t nPos = strDaemon.find(HELP_DAEMON);
     BOOST_REQUIRE(nPos != std::string::npos);
     BOOST_CHECK_EQUAL(strDaemon.erase(nPos, HELP_DAEMON.size()), strQt);
+}
+
+BOOST_AUTO_TEST_CASE(help_defaults_in_use)
+{
+    // The default in the help is the value that the node uses without the option.
+    SetArgs({});
+    BOOST_REQUIRE(AppInitParameterInteraction());
+    const std::string help = HelpMessage(HMM_BITCOIND);
+    const std::vector<std::pair<std::string, int64_t>> cases{
+        {"-dbcache", nDefaultDbCache},
+        {"-checkblocks", DEFAULT_CHECKBLOCKS},
+        {"-checklevel", DEFAULT_CHECKLEVEL},
+        {"-port", GetListenPort()},
+        {"-initSyncDownloadTimeout", HEADERS_DOWNLOAD_TIMEOUT_BASE / 1000000},
+        {"-initSyncDownloadTimeout", BLOCK_DOWNLOAD_TIMEOUT_BASE / 1000000},
+        {"-initSyncMaximumBlocksInDownloadPerPeer", MAX_BLOCKS_IN_TRANSIT_PER_PEER},
+        {"-initSyncTriggerGetBlocks", HEADER_BLOCK_DIFFERENCES_TRIGGER_GETBLOCKS},
+        {"-memorylog", fUseMemoryLog},
+        {"-confchange", fConfChange},
+        {"-hashcalcthreads", nHashCalcThreads},
+    };
+    for (const auto& c : cases) {
+        const std::string text = HelpDefault(help, c.first);
+        BOOST_CHECK_MESSAGE(text == strprintf("%d", c.second), c.first << ": help " << text << ", in use " << c.second);
+    }
+
+    // The range of -dbcache; the window is given as a multiple of the blocks per peer.
+    const std::string range = strprintf("(%d to %d, ", nMinDbCache, nMaxDbCache);
+    BOOST_CHECK_MESSAGE(HelpDescription(help, "-dbcache").find(range) != std::string::npos, HelpDescription(help, "-dbcache"));
+    const std::string window = HelpDefault(help, "-initSyncBlockDownloadWindow");
+    const std::string per_peer = "initSyncMaximumBlocksInDownloadPerPeer * ";
+    BOOST_REQUIRE_EQUAL(window.substr(0, per_peer.size()), per_peer);
+    BOOST_CHECK_EQUAL(atoi(window.substr(per_peer.size())) * MAX_BLOCKS_IN_TRANSIT_PER_PEER, int(BLOCK_DOWNLOAD_WINDOW));
+
+    BOOST_CHECK_EQUAL(HelpDefault(help, "-rpcport"),
+        strprintf("%d or testnet: %d", CreateBaseChainParams(CBaseChainParams::MAIN)->RPCPort(),
+            CreateBaseChainParams(CBaseChainParams::TESTNET)->RPCPort()));
+    const std::string host = HelpDefault(help, "-rpcconnect");
+    BOOST_CHECK(!host.empty());
+    BOOST_CHECK_EQUAL(host, HelpDefault(HelpMessageCli(), "-rpcconnect"));
+}
+
+BOOST_AUTO_TEST_CASE(default_hash_calc_threads)
+{
+    // One core less than there are, at least one thread.
+    BOOST_CHECK_EQUAL(DefaultHashCalcThreads(1), 1);
+    BOOST_CHECK_EQUAL(DefaultHashCalcThreads(2), 1);
+    BOOST_CHECK_EQUAL(DefaultHashCalcThreads(8), 7);
 }
 
 // InitParameterInteraction sets options that are not set yet from others.

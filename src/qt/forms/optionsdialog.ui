@@ -98,7 +98,7 @@
          <item>
           <widget class="QSpinBox" name="threadsScriptVerif">
            <property name="toolTip">
-            <string>(0 = auto, &lt;0 = leave that many cores free)</string>
+            <string>(up to 16, 0 = as many as processor cores, below 0 = same as 1)</string>
            </property>
           </widget>
          </item>

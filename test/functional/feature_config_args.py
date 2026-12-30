@@ -29,8 +29,11 @@ the other checks on the framework's regtest node.
   listening port; yacoin-cli reaches a regtest node started with it. An
   existing file is kept. -testnet is refused.
 - A main and a regtest node on one data directory: each has its own pid file.
-- Data directories that cannot be checked or created: an error message and
-  exit status 1.
+- Data directories that cannot be used, given with -datadir or with a
+  datadir= line in the configuration file, the default data directory and
+  the regtest directory: an error message and exit status 1, and nothing is
+  written into the current directory; yacoin-cli and yacoind <command> do the
+  same. A datadir= line is not looked at when -datadir is on the command line.
 - A debug.log that cannot be opened: an error message with the file and the
   reason and exit status 1, also with -daemon; the node starts once the
   obstacle is removed. With -printtoconsole the node starts.
@@ -51,6 +54,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 
 from test_framework.authproxy import JSONRPCException
@@ -371,30 +375,72 @@ class ConfArgsTest(BitcoinTestFramework):
                     assert_equal(f.read(), '%d\n' % regtest.pid)
         assert not os.path.exists(regtest_pid)
 
+    def run_refused(self, program, args, home):
+        """Run program (the path and a command, if any) with args and HOME
+        home in a new directory. Check that it ends with exit status 1 and
+        that the directory is empty; return the directory and stderr."""
+        cwd = os.path.realpath(tempfile.mkdtemp(dir=self.options.tmpdir))
+        p = subprocess.run(program[:1] + args + OFFLINE_ARGS + program[1:], cwd=cwd, env=dict(os.environ, HOME=home),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
+        assert_equal(p.returncode, 1)
+        assert_equal(os.listdir(cwd), [])
+        return cwd, p.stderr
+
     def test_unusable_datadirs(self):
-        self.log.info("A -datadir name that is too long, a default data directory that cannot be created, a file in the "
-                      "place of the regtest directory, and a datadir= name in the configuration file that is too long")
+        missing = os.path.join(self.options.tmpdir, 'missing-datadir')
         file = os.path.join(self.options.tmpdir, 'file')
         with open(file, 'w', encoding='utf8'):
             pass
+        too_long = os.path.join(self.options.tmpdir, 'x' * 300)
+        home = self.new_datadir('home')
+        os.mkdir(os.path.join(home, '.yacoin'))
+        conf = os.path.join(home, '.yacoin', 'yacoin.conf')
+        # The directory as it is given, and the message; %s is the current directory.
+        cases = (
+            (missing, 'Specified data directory "' + missing + '" does not exist.\n'),
+            (file, 'Specified data directory "' + file + '" is not a directory.\n'),
+            ('', 'Specified data directory "" does not exist.\n'),
+            ('missing', 'Specified data directory "missing" (%s/missing) does not exist.\n'),
+            (too_long, 'Data directory "' + too_long + '" cannot be used: filesystem error: status: File name too long [' + too_long + ']\n'),
+        )
+        daemon = [self.options.bitcoind]
+        programs = [daemon, daemon + ['getblockcount']]
+        if self.is_cli_compiled():
+            programs.append([self.options.bitcoincli, 'getblockcount'])
+        for program in programs:
+            self.log.info("Data directories that cannot be used: %s" % ' '.join([os.path.basename(program[0])] + program[1:]))
+            for datadir, message in cases:
+                cwd, stderr = self.run_refused(program, ['-datadir=' + datadir], home)
+                assert_equal(stderr, 'Error: ' + message.replace('%s', cwd))
+
+                with open(conf, 'w', encoding='utf8') as f:
+                    f.write('datadir=%s\n' % datadir)
+                cwd, stderr = self.run_refused(program, [], home)
+                assert_equal(stderr, 'Error: The line "datadir=%s" in the configuration file %s: ' % (datadir, conf) + message.replace('%s', cwd))
+
+            # A file in the place of the home directory
+            _, stderr = self.run_refused(program, [], file)
+            assert_equal(stderr, 'Error: Data directory "%s/.yacoin" cannot be used: filesystem error: cannot create '
+                                 'directories: Not a directory [%s/.yacoin]\n' % (file, file))
+
+        self.log.info("A file in the place of the regtest directory")
         file_named_regtest = self.new_datadir('file-named-regtest')
         for name, content in (('regtest', ''), ('yacoin.conf', 'listen=0\n')):
             with open(os.path.join(file_named_regtest, name), 'w', encoding='utf8') as f:
                 f.write(content)
-        home = self.new_datadir('home')
-        os.mkdir(os.path.join(home, '.yacoin'))
-        with open(os.path.join(home, '.yacoin', 'yacoin.conf'), 'w', encoding='utf8') as f:
-            f.write('datadir=%s\n' % os.path.join(self.options.tmpdir, 'y' * 300))
-        for args, env, message in (
-            (['-datadir=' + os.path.join(self.options.tmpdir, 'x' * 300)], {}, 'File name too long'),
-            ([], {'HOME': file}, 'Not a directory'),
-            (['-datadir=' + file_named_regtest, '-regtest'], {}, 'Not a directory'),
-            ([], {'HOME': home}, 'File name too long'),
-        ):
-            p = subprocess.run([self.options.bitcoind] + args + OFFLINE_ARGS, env=dict(os.environ, **env),
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=60)
-            assert_equal(p.returncode, 1)
-            assert message in p.stderr, p.stderr
+        _, stderr = self.run_refused(daemon, ['-datadir=' + file_named_regtest, '-regtest'], home)
+        assert 'Not a directory' in stderr, stderr
+
+        self.log.info("A datadir= line that names a missing directory, and -datadir on the command line")
+        with open(conf, 'w', encoding='utf8') as f:
+            f.write('datadir=%s\nrpcuser=user\nrpcpassword=password\n' % missing)
+        datadir = self.new_datadir('command-line-wins')
+        port = rpc_port(1)
+        with self.daemon(datadir, '-regtest', '-conf=' + conf, '-server=1', '-rpcallowip=127.0.0.1', '-rpcbind=127.0.0.1:%d' % port) as process:
+            self.wait_for_loading(process, os.path.join(datadir, 'regtest'))
+            if self.is_cli_compiled():
+                self.rpc_info(process, TestNodeCLI(self.options.bitcoincli, datadir)('-regtest', '-conf=' + conf, '-rpcport=%d' % port))
+        assert not os.path.exists(missing)
 
     def test_unusable_log_file(self):
         missing = os.path.join(self.options.tmpdir, 'missing', 'debug.log')

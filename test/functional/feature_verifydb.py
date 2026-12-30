@@ -230,8 +230,8 @@ class VerifyDBTest(BitcoinTestFramework):
 
         def help_default(entry, text):
             assert text in entry, "help says: %s" % entry
-        self.known_failure("R-24 (VdCO5Ac4)", lambda: help_default(checkblocks, "(default: 60"), "(default: 750)")
-        self.known_failure("R-24 (VdCO5Ac4)", lambda: help_default(checklevel, "(0-4, default: 3)"), "(0-6, default: 1)")
+        help_default(checkblocks, "(default: 60")
+        help_default(checklevel, "(0-4, default: 3)")
 
         options = ["-checkblockindex", "-dbbatchsize", "-stopafterblockimport", "-persistmempool"]
 

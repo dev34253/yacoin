@@ -7,8 +7,9 @@ Unreleased
 ### New options
 
 - `-replayvalidation=<mode>`: validation for replays of the block history. With
-  `report`, the node runs every check it implements on each block it connects and logs
-  each failure as one line, going on after a failure:
+  `report`, the node checks the input scripts of each block it connects and the block
+  signature of each proof-of-stake block, and logs each failure as one line, going on
+  after a failure:
 
   ```
   replayvalidation: failure height=<height> block=<hash> check=<script|block-signature> tx=<txid|-> input=<index|-> error=<script error|->
@@ -20,7 +21,8 @@ Unreleased
   turns the mode off; any other value is an error at startup. The mode's checks store
   nothing in the signature or script caches.
 
-- `-testactivationheight=name@height` (regtest only): sets the activation height of a consensus rule for tests.
+- `-testactivationheight=name@height` (regtest only): sets the activation height of a consensus rule for tests. To mine
+  blocks with `newlogic` at 2 or more, set `heliopolis` to the same height.
 
 ### Other changes
 
@@ -36,6 +38,10 @@ Unreleased
   checkpoints mainnet uses are unchanged in both builds.
 - The help no longer lists `-detachdb`, `-btcyacprovider` and `-usdbtcprovider`. No code reads these options; a node
   started with them starts as before.
+- The help gives the values the node uses for `-dbcache` (4 to 16384, default 450), `-checkblocks` (default 60, 0 = all),
+  `-checklevel` (0 to 4, default 3), `-initSyncDownloadTimeout` (default 900), `-port` (default 7688) and, on a machine with one
+  processor core, `-hashcalcthreads` (default 1). The help and the GUI's options say what `-par` does: 0 stands for as many
+  threads as processor cores, up to 16, and a value below 0 is the same as 1. The node uses the same values as before.
 - `configure` looks only for `python3.6`, `python3.5`, `python3.4` and `python3` as the Python interpreter, no
   longer for `python2.7`, `python2` or `python`.
 - Windows: the `modifier` field of `getblock` and `getblockbynumber` is 16 hex digits, and the 64-bit values in the
@@ -132,8 +138,10 @@ Unreleased
   for a cross build, a big-endian host or, where it checks for one, a native compiler that does not work, or has no
   answer to the cross-compiling or byte-order check.
 - A node started on a data directory that has `blk0001.dat` but no `blocks/` directory yet and whose block index
-  (`txleveldb/`) has the format of versions before 1.0.1 stops at startup with an error that asks for a resync with a
-  new data directory. It creates no `blocks/` directory and links no block files. Data directories whose block index has
+  (`txleveldb/`) has the format of versions before 1.0.1 stops at startup with an error that says how to go on: keep
+  `wallet.dat`, which holds the keys to the coins, and leave it and the folder `database` where they are; move `txleveldb` and
+  the files `blk0001.dat`, `blk0002.dat` and so on out of the directory, and start again. The block chain is then downloaded
+  again. The refused start creates no `blocks/` directory and links no block files. Data directories whose block index has
   the format of versions 1.0.1 to 1.4.0 are upgraded as before; other data directories start as before.
 - `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
   file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
@@ -152,11 +160,16 @@ Unreleased
 - The pid file is in the network's data directory: on regtest the default is `<datadir>/regtest/yacoind.pid`, and a relative `-pid` name
   is taken from `<datadir>/regtest`. On the main network the pid file stays where it was, and an absolute `-pid` path is used as given.
   (Windows has no pid file.)
-- `yacoind` ends with an error message and exit status 1 when the data directory given with `-datadir` on the command line cannot be
-  checked (for example because its name is too long) or the default data directory cannot be created.
-- `yacoind` ends with an error message and exit status 1 when the network's directory in the data directory cannot be created (for
-  example because a file has its name), or when the data directory set with `datadir=` in the configuration file cannot be checked (for
-  example because its name is too long).
+- `yacoind`, `yacoin-qt` and `yacoin-cli` end with an error message and exit status 1 when the data directory cannot be used: the one
+  given with `-datadir`, the one a `datadir=` line in the configuration file sets, or the default one. The message gives the directory and
+  the reason, and for a `datadir=` line the line and the configuration file. Before, a node with a `datadir=` line that was empty or named
+  a missing directory used the current directory. Without `-datadir`, `yacoin-qt` opens the dialog for choosing a data directory when the
+  saved one, or the default one when none is saved, is missing or cannot be checked.
+- When the configuration file has a `datadir=` line, `yacoin-cli` and `yacoind <command>` must be able to see its directory from where they
+  run. If they cannot, for example because it is below a directory they may not enter, give them `-datadir=<existing directory>` and the
+  absolute path of the configuration file with `-conf` on the command line; the `datadir=` line then does not count.
+- `yacoind` and `yacoin-qt` end with an error message and exit status 1 when the network's directory in the data directory cannot be
+  created (for example because a file has its name).
 - When `debug.log` cannot be opened at start, `yacoind` and `yacoin-qt` stop with an error message that names the file and the reason.
   `yacoind` ends with exit status 1, and with `-daemon` the message comes before the node goes into the background. With
   `-printtoconsole`, which sends the log to the console, the node starts all the same.

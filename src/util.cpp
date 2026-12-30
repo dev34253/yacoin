@@ -881,6 +881,36 @@ void ArgsManager::ReadConfigFile(const std::string& confPath)
     ClearDatadirCache();
 }
 
+/** Checks that the data directory can be used, and creates the default one. On failure error names the
+ *  directory, as given and in full, and the reason. */
+static bool CheckDataDir(std::string& error)
+{
+    const std::string dir = gArgs.GetArg("-datadir", fs::PathToString(GetDefaultDataDir()));
+    try {
+        if (fs::is_directory(GetDataDir(false))) return true;
+        const fs::path path = fs::PathFromString(dir);
+        const std::string full = dir.empty() || path.is_absolute() ? "" : strprintf(" (%s)", fs::PathToString(fs::absolute(path)));
+        error = strprintf("Specified data directory \"%s\"%s %s.", dir, full, fs::exists(path) ? "is not a directory" : "does not exist");
+    } catch (const std::exception& e) {
+        error = strprintf("Data directory \"%s\" cannot be used: %s", dir, e.what());
+    }
+    return false;
+}
+
+bool CheckDataDirAndReadConfigFile(std::string& error)
+{
+    if (!CheckDataDir(error)) return false;
+
+    // Before the file is read: a datadir= line changes what a relative -conf name stands for.
+    const bool set_before = gArgs.IsArgSet("-datadir");
+    const std::string conf = gArgs.GetArg("-conf", YACOIN_CONF_FILENAME);
+    const fs::path conf_path = GetConfigFile(conf);
+    gArgs.ReadConfigFile(conf);
+    if (set_before || !gArgs.IsArgSet("-datadir") || CheckDataDir(error)) return true;
+    error = strprintf("The line \"datadir=%s\" in the configuration file %s: %s", gArgs.GetArg("-datadir", ""), fs::PathToString(conf_path), error);
+    return false;
+}
+
 void createConf()
 {
     srand(time(NULL));
