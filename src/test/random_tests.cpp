@@ -5,6 +5,8 @@
 #include "random.h"
 
 #include "test/test_bitcoin.h"
+#include "uint256.h"
+#include "utilstrencodings.h"
 
 #include <string.h>
 
@@ -60,6 +62,38 @@ BOOST_AUTO_TEST_CASE(fastrandom_tests)
     BOOST_CHECK(ctx3.rand64() != ctx4.rand64()); // extremely unlikely to be equal
     BOOST_CHECK(ctx3.rand256() != ctx4.rand256());
     BOOST_CHECK(ctx3.randbytes(7) != ctx4.randbytes(7));
+}
+
+BOOST_AUTO_TEST_CASE(fastrandom_randbytes)
+{
+    // As the first call on a new context, randbytes gives each context other bytes
+    {
+        FastRandomContext ctx1;
+        FastRandomContext ctx2;
+        BOOST_CHECK(ctx1.randbytes(32) != ctx2.randbytes(32));
+        BOOST_CHECK(ctx1.randbytes(32) != ctx2.randbytes(32));
+        BOOST_CHECK(ctx1.rand256() != ctx2.rand256());
+    }
+    // also after a call for no bytes
+    {
+        FastRandomContext ctx1;
+        FastRandomContext ctx2;
+        BOOST_CHECK(ctx1.randbytes(0).empty());
+        BOOST_CHECK(ctx2.randbytes(0).empty());
+        BOOST_CHECK(ctx1.randbytes(32) != ctx2.randbytes(32));
+    }
+
+    // The sequence of a deterministic context
+    FastRandomContext deterministic(true);
+    BOOST_CHECK(deterministic.randbytes(0).empty());
+    BOOST_CHECK_EQUAL(HexStr(deterministic.randbytes(17)), "76b8e0ada0f13d90405d6ae55386bd28bd");
+    BOOST_CHECK_EQUAL(HexStr(deterministic.randbytes(8)), "9f07e7be5551387a");
+
+    // and of one with a seed
+    const uint256 seed(ParseHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
+    FastRandomContext seeded(seed);
+    BOOST_CHECK_EQUAL(HexStr(seeded.randbytes(17)), "39fd2b7dd9c5196a8dbd0377b8dc4a498a");
+    BOOST_CHECK_EQUAL(HexStr(seeded.randbytes(8)), "18b84231ade6a6d1");
 }
 
 BOOST_AUTO_TEST_CASE(fastrandom_randbits)

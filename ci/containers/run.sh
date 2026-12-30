@@ -45,9 +45,9 @@ Options:
   --print-tag IMAGE print the local tag of the image and exit
 
 The image is tagged $LOCAL_REPO:<image> (this clone's own name; LOCAL_REPO
-sets another). JOBS, FTEST_JOBS, FTEST_SHARD, SANITIZE, BUILDVERSION,
-CCACHE_MAXSIZE, CCACHE_COMPRESS and STATIC_ANALYSIS_TIMEOUT are passed to the
-container if set.
+sets another). JOBS, FTEST_JOBS, FTEST_SHARD, FTEST_TIMEOUT_FACTOR, SANITIZE,
+BUILDVERSION, CCACHE_MAXSIZE, CCACHE_COMPRESS and STATIC_ANALYSIS_TIMEOUT are
+passed to the container if set.
 One run at a time builds depends with a cache: a run holds a lock on it
 (<cache>/run.lock) until the container prints its first line after the
 depends build, or to its end; another run waits. The
@@ -281,7 +281,7 @@ main() {
     [[ "$mode" != unit-tests-tsan ]] || run+=(--security-opt seccomp=unconfined)
     case "$mode" in unit-tests-asan|unit-tests-tsan|fuzz-corpus|functional-tests-asan) run+=(-e CCACHE_DISABLE=1) ;; esac
     local v
-    for v in JOBS FTEST_JOBS FTEST_SHARD SANITIZE BUILDVERSION CCACHE_MAXSIZE CCACHE_COMPRESS STATIC_ANALYSIS_TIMEOUT; do
+    for v in JOBS FTEST_JOBS FTEST_SHARD FTEST_TIMEOUT_FACTOR SANITIZE BUILDVERSION CCACHE_MAXSIZE CCACHE_COMPRESS STATIC_ANALYSIS_TIMEOUT; do
         [[ -z "${!v:-}" ]] || run+=(-e "$v")
     done
 

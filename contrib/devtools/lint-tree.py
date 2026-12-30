@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Source checks of the lint step (ci/containers/README.md, "Lint"); only files tracked by git count.
 
-Usage: lint-tree.py --root DIR check | python-files OUT | ruff-output FILE STATUS
+Usage: lint-tree.py --root DIR check | python-files OUT | ruff-output FILE STATUS | shell-scripts NAME... |
+           action-workflows OUT
 
 Prints PASS and FAIL lines; exits 1 after a FAIL line.
 """
@@ -16,6 +17,7 @@ ALLOW = "contrib/devtools/lint-allow.txt"
 COUNTS = "contrib/devtools/lint-counts.json"
 RUFF_CONFIG = "contrib/devtools/lint-ruff.toml"
 ATTRIBUTION = "doc/assets-attribution.txt"
+DEBIAN = "contrib/debian/"
 VENDORED = ("src/leveldb/", "src/secp256k1/", "src/univalue/", "src/crypto/ctaes/", "src/scrypt-jane/")
 CPP_RULES = ("include-guard", "using-namespace")
 NOT_NEEDED = "not needed (the rule reports nothing for this file)"
@@ -27,6 +29,14 @@ FINDING = re.compile(r"(.+?):\d+:\d+: (invalid-syntax:|[A-Z]+[0-9]+(?: \[\*\])?)
 # A field of the attribution list at the start of a line; a line that starts with a blank continues the field.
 FIELD = re.compile(r"(Files|Copyright|License text|License|Comment):(.*)")
 NOT_FIELD = "not a field (Files:, Copyright:, License:, License text:, Comment:) or an indented line continuing one"
+SHELL_LINE = re.compile(rb"#!.*[/ ](ba|da|k|z)?sh(\s|$)")
+# A shell: key at the start of a line or in a mapping in braces, with the rest of the line.
+SHELL_KEY = re.compile(r"""\s*(?:- +)?(?:\{(?:.*,)?\s*)?["']?shell["']?\s*:(.*)""")
+# A key with a block (| or >), a value that is a mapping in braces, a quoted value.
+BLOCK = re.compile(r"""(\s*(?:- +)*)["']?[\w-]+["']?\s*:\s+(?:[&!]\S+\s+)*[|>][-+\d]*\s*(?:#.*)?""")
+BRACES = re.compile(r"""\s*(?:- +)*(?:["']?[\w-]+["']?\s*:\s+)?(?:[&!]\S+\s+)*\{""")
+QUOTED = re.compile(r"""(?<=[\s{\[,:])(?:"(?:[^"\\]|\\.)*"|'[^']*')""")
+BASH = re.compile(r"""\s+(["']?)bash\1\s*(?:[,}].*|\s#.*)?""")
 LINES = []
 
 
@@ -117,6 +127,7 @@ def not_needed(entries, rules, used):
 def check(root):
     source_checks(root)
     attribution(root)
+    debian(root)
 
 
 def attribution(root):
@@ -150,10 +161,46 @@ def attribution(root):
             failed.append("%s:%d: %s: no tracked file matches" % (ATTRIBUTION, n, token))
     licenses = [p for p in tracked(root, ":(glob,icase)**/license*", ":(glob,icase)**/copying*") if p != "COPYING"]
     failed += ["%s: license file not named in %s" % (p, ATTRIBUTION) for p in licenses if p not in named]
-    for text in failed:
-        fail(text)
+    report(failed, "%s: %d paths and globs match tracked files, %d license files named" % (ATTRIBUTION, len(tokens), len(licenses)))
+
+
+def report(failed, text):
+    for line in failed:
+        fail(line)
     if not failed:
-        ok("%s: %d paths and globs match tracked files, %d license files named" % (ATTRIBUTION, len(tokens), len(licenses)))
+        ok(text)
+
+
+def debian(root):
+    """No page of contrib/debian/manpages/ has an option that src/init.cpp
+    calls an unsupported argument; each pattern of a Files: field of
+    contrib/debian/copyright matches a tracked file (debian/ stands for
+    contrib/debian/); contrib/debian/control names no miniupnpc and no Qt 4
+    package."""
+    def lines(path):
+        with open(os.path.join(root, path), encoding="utf8", errors="replace") as f:
+            return [("%s:%d: " % (path, n), line) for n, line in enumerate(f, 1)]
+
+    options = {o for _, line in lines("src/init.cpp") for o in re.findall(r'"Unsupported argument (-\w+)', line)}
+    pages = tracked(root, DEBIAN + "manpages/")
+    failed = [] if options else ["src/init.cpp calls no argument unsupported"]
+    failed += [] if pages else [DEBIAN + "manpages/ has no page"]
+    for where, line in [x for page in pages for x in lines(page)]:
+        words = re.findall(r"(?<![\w-])-?(-\w[\w-]*)", re.sub(r"\\f(?:\(..|.)", " ", line).replace("\\-", "-"))
+        failed += ["%s%s: src/init.cpp calls it an unsupported argument" % (where, o) for o in words if o in options]
+    report(failed, "no page of %smanpages/ (%d) has an option that src/init.cpp calls an unsupported argument (%d)"
+           % (DEBIAN, len(pages), len(options)))
+    names, files, patterns = "\n".join(tracked(root)), False, []
+    for where, line in lines(DEBIAN + "copyright"):
+        files = line.startswith("Files:") or files and line[:1].isspace() and bool(line.strip())
+        patterns += [(where, p) for p in line.replace("Files:", "").split()] if files else []
+    globs = [re.escape(re.sub("^debian/", DEBIAN, p)).replace(r"\*", ".*").replace(r"\?", ".") for _, p in patterns]
+    failed = ["%s%s: no tracked file matches" % (where, p) for (where, p), glob in zip(patterns, globs) if not re.search("^%s$" % glob, names, re.M)]
+    report(failed if patterns else [DEBIAN + "copyright has no Files: pattern"],
+           "%scopyright: %d patterns match tracked files" % (DEBIAN, len(patterns)))
+    unwanted = re.compile(r"[\w.+-]*(?:miniupnpc|qt4|libqt[a-z]+4)[\w.+-]*")
+    report([where + p + ": miniupnpc or Qt 4" for where, line in lines(DEBIAN + "control") for p in unwanted.findall(line)],
+           DEBIAN + "control names no miniupnpc and no Qt 4 package")
 
 
 def source_checks(root):
@@ -245,9 +292,71 @@ def ruff_output(root, path, status):
            % (", ".join(rules), " (%d allowed)" % len(used) if used else ""))
 
 
+def shell_scripts(root, *listed):
+    """Each shell script (*.sh, or a shell in the #! line) of these directories is one of listed."""
+    found = []
+    for path in tracked(root, "ci/", ".github/", "contrib/devtools/"):
+        with open(os.path.join(root, path), "rb") as f:
+            if path.endswith(".sh") or SHELL_LINE.match(f.readline()):
+                found.append(path)
+    missing = [path for path in found if path not in listed]
+    for path in missing:
+        fail(path + ": a shell script that is not in LINT_SCRIPTS (ci/containers/check.sh)")
+    if not found:
+        fail("no shell scripts under ci/, .github/ and contrib/devtools/")
+    elif not missing:
+        ok("%d shell scripts under ci/, .github/ and contrib/devtools/ are listed" % len(found))
+
+
+def action_workflow(path, lines):
+    """The lines of a composite action as a workflow for actionlint: its steps as the steps of a job, each on its
+    own line number, after a head that declares the action's inputs; every other line is empty."""
+    section, inputs, start, block, out = None, {}, None, None, [""] * len(lines)
+    for n, line in enumerate(lines):
+        if re.match(r"[^\s#]", line):
+            section = line.split(":")[0]
+        key = re.match(r"""  (["']?)([\w-]+)\1:""", line)
+        if section == "inputs" and key:
+            inputs[key.group(2)] = {"type": "string"}
+        elif section == "runs" and start is None and n > 3 and re.fullmatch(r"  steps:\s*(#.*)?", line):
+            start, out[n] = n, "    steps:"
+        elif section == "runs" and start is not None:
+            out[n] = line
+            if block and (not line.strip() or len(line) - len(line.lstrip()) > len(block.group(1))):
+                continue
+            block = BLOCK.fullmatch(line)
+            # Quoted values of more than a word can hold braces and commas; a lone quote in a plain value is no quoted value.
+            text = QUOTED.sub(lambda m: m.group() if m.group()[1:-1].isalnum() else "''", line)
+            shells = [m.group(1) for m in map(SHELL_KEY.match, (line, text)) if m]
+            if BRACES.match(text) and text.count("{") != text.count("}"):
+                fail("%s:%d: a mapping in braces that does not end on its line: %s" % (path, n + 1, line.strip()))
+            elif not all(BASH.fullmatch(shell) for shell in shells):
+                fail("%s:%d: a step whose shell is not bash: %s" % (path, n + 1, line.strip()))
+    if start is None:
+        fail(path + ": no line '  steps:' under runs:")
+    out[:4] = ["on: " + json.dumps({"workflow_call": {"inputs": inputs}}), "jobs:", "  action:", "    runs-on: ubuntu-latest"]
+    return out
+
+
+def action_workflows(root, out):
+    """Writes each composite action under .github/ as a workflow (action_workflow) to the same path under out."""
+    paths = [p for p in tracked(root, ".github/") if os.path.basename(p) in ("action.yml", "action.yaml")]
+    for path in paths:
+        with open(os.path.join(root, path), encoding="utf8") as f:
+            lines = action_workflow(path, f.read().split("\n"))
+        os.makedirs(os.path.dirname(os.path.join(out, path)), exist_ok=True)
+        with open(os.path.join(out, path), "w", encoding="utf8") as f:
+            f.write("\n".join(lines))
+    if not paths:
+        fail("no action.yml or action.yaml under .github/")
+    elif not any(line.startswith("FAIL ") for line in LINES):
+        ok("%d action files under .github/ read as workflows: %s" % (len(paths), " ".join(paths)))
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    commands = {"check": (check, 3), "python-files": (python_files, 4), "ruff-output": (ruff_output, 5)}
+    commands = {"check": (check, 3), "python-files": (python_files, 4), "ruff-output": (ruff_output, 5),
+                "shell-scripts": (shell_scripts, max(4, len(argv))), "action-workflows": (action_workflows, 4)}
     if len(argv) < 3 or argv[0] != "--root" or commands.get(argv[2], (0, 0))[1] != len(argv):
         print(__doc__, file=sys.stderr)
         return 2

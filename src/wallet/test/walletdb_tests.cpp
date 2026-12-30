@@ -9,6 +9,7 @@
 #include "key.h"
 #include "script/standard.h"
 #include "streams.h"
+#include "support/lockedpool.h"
 #include "test/known_failure.h"
 #include "test/test_bitcoin.h"
 #include "util.h"
@@ -692,6 +693,18 @@ BOOST_AUTO_TEST_CASE(load_corrupt_key_records)
         BOOST_CHECK(wallet->IsCrypted());
         BOOST_CHECK(wallet->HaveKey(pubkey.GetID()));
     }
+}
+
+BOOST_AUTO_TEST_CASE(load_oversized_key_record)
+{
+    // A private key of one byte more than the largest allocation of locked memory
+    const std::string strFile = "walletdb_key_oversized.dat";
+    const std::vector<unsigned char> oversized(LockedPool::ARENA_SIZE + 1, 0x01);
+    std::unique_ptr<CWallet> wallet = WalletOnFile(strFile);
+    const DBErrors result = LoadRecords(*wallet, strFile, [&](CDB& batch) {
+        batch.Write(std::make_pair(TYPE_KEY, NewKey().GetPubKey()), oversized);
+    });
+    BOOST_CHECK_EQUAL(result, DB_CORRUPT);
 }
 
 BOOST_AUTO_TEST_CASE(load_noncritical_errors)

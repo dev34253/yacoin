@@ -30,6 +30,9 @@ the program again for each of them. To run one directly:
 
     test_bitcoin --run_test=initial_download_cases/no_tip
 
+`contrib/devtools/run-unit-suites.sh`, which runs the suites in CI and for `./dev.sh unit`, stops when a suite or a case is off by
+default, because it would not run. A suite whose cases another suite starts goes on its list `STARTED_SUITES`, with the suite that starts it.
+
 ### GUI tests
 
 The tests that need Qt are in `src/qt/test/`, in the program `test_yacoin-qt`.

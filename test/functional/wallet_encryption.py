@@ -6,13 +6,13 @@
 """Test wallet encryption.
 
 - an unencrypted wallet rejects walletpassphrase, walletpassphrasechange,
-  walletlock and an empty encryptwallet passphrase;
+  walletlock, and an empty or too long encryptwallet passphrase;
 - encryptwallet: the node stops; a new HD master key is used afterwards;
 - a locked wallet: unlocked_until, empty and wrong passphrases, every RPC
   that needs a private key reports that the wallet is locked, new
   addresses still come from the keypool;
 - walletpassphrase: the timeout relocks the wallet, unlocked_until, a send
-  while unlocked; walletlock; walletpassphrasechange;
+  while unlocked; walletlock; walletpassphrasechange; too long passphrases;
 - known failures: walletpassphrase accepts a negative and an overflowing
   timeout (and leaves the wallet locked); spendcsv reports a locked wallet
   with -1.
@@ -31,6 +31,9 @@ from test_framework.util import (
 
 UNLOCK_NEEDED = "Error: Please enter the wallet passphrase with walletpassphrase first."
 INCORRECT = "Error: The wallet passphrase entered was incorrect."
+# The longest passphrase that the wallet can hold, in bytes
+MAX_PASSPHRASE = 256 * 1024 - 1
+TOO_LONG = "std::bad_alloc"
 # A valid address that no test node owns
 FOREIGN = TestNode.PRIV_KEYS[11].address
 
@@ -58,7 +61,9 @@ class WalletEncryptionTest(BitcoinTestFramework):
         assert_raises_rpc_error(-15, "Error: running with an unencrypted wallet, but walletpassphrasechange was called.", node.walletpassphrasechange, 'ff', 'ff')
         assert_raises_rpc_error(-15, "Error: running with an unencrypted wallet, but walletlock was called.", node.walletlock)
         assert_raises_rpc_error(-1, "encryptwallet <passphrase>\nEncrypts the wallet with <passphrase>.", node.encryptwallet, '')
+        assert_raises_rpc_error(-1, TOO_LONG, node.encryptwallet, 'x' * (MAX_PASSPHRASE + 1))
         assert 'unlocked_until' not in node.getwalletinfo()
+        assert_equal(privkey, node.dumpprivkey(address)["private_key"])
         master = node.getwalletinfo()['hdmasterkeyid']
 
         # Encrypt the wallet
@@ -130,6 +135,20 @@ class WalletEncryptionTest(BitcoinTestFramework):
         # Test passphrase changes
         node.walletpassphrasechange(passphrase, passphrase2)
         assert_raises_rpc_error(-14, "wallet passphrase entered was incorrect", node.walletpassphrase, passphrase, 10)
+        node.walletpassphrase(passphrase2, 10)
+        assert_equal(privkey, node.dumpprivkey(address)["private_key"])
+        node.walletlock()
+
+        self.log.info("Passphrases of the largest length and longer")
+        longest = 'x' * MAX_PASSPHRASE
+        too_long = 'x' * (MAX_PASSPHRASE + 1)
+        assert_raises_rpc_error(-14, INCORRECT, node.walletpassphrase, longest, 10)
+        assert_raises_rpc_error(-1, TOO_LONG, node.walletpassphrase, too_long, 10)
+        # The length counts in bytes: these characters have two
+        assert_raises_rpc_error(-1, TOO_LONG, node.walletpassphrase, '\u00e9' * ((MAX_PASSPHRASE + 1) // 2), 10)
+        assert_raises_rpc_error(-1, TOO_LONG, node.walletpassphrasechange, too_long, 'x')
+        assert_raises_rpc_error(-1, TOO_LONG, node.walletpassphrasechange, passphrase2, too_long)
+        # The passphrase is still the same
         node.walletpassphrase(passphrase2, 10)
         assert_equal(privkey, node.dumpprivkey(address)["private_key"])
         node.walletlock()

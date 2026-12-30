@@ -27,6 +27,9 @@ regtest:
   send_signal, wait_for_exit).
 - stop_node goes on when the reply to stop is lost and the node exits, and
   the wait after it still fails when the node keeps running.
+- stop_node fails when the node's process has already exited, or when the
+  connection for the stop request is refused or cannot take the request; the
+  node can be started again, and stop_nodes still stops the other nodes.
 - connect_nodes returns only when both sides finished the handshake, and
   peers() drops YACoin's extra getpeerinfo element.
 - CTransaction computes the node's txids (scriptSigs ignored from version 2
@@ -153,6 +156,38 @@ class FailedSendConnection(CountingConnection):
             self.fail = False
             raise BrokenPipeError("send failed in the test")
         super().request(*args, **kwargs)
+
+
+class RefusedResendConnection(CountingConnection):
+    """The first request breaks and the second one is refused. With sent, the
+    first request breaks after the node has replied to it, otherwise before
+    anything is written to the socket."""
+
+    def __init__(self, *args, sent, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.sent = sent
+
+    def request(self, *args, **kwargs):
+        if self.requests == 1:
+            self.requests += 1
+            raise ConnectionRefusedError("refused by the test")
+        if not self.sent:
+            self.requests += 1
+            raise BrokenPipeError("send failed in the test")
+        super().request(*args, **kwargs)
+
+    def getresponse(self):
+        super().getresponse().read()
+        self.close()
+        raise http.client.RemoteDisconnected("reply dropped by the test")
+
+
+class RefusedOnceConnection(http.client.HTTPConnection):
+    """The first connection it opens is refused."""
+
+    def connect(self):
+        self.connect = super().connect
+        raise ConnectionRefusedError("refused by the test")
 
 
 class CountingDroppedReplyConnection(CountingConnection, DroppedReplyConnection):
@@ -284,6 +319,8 @@ class FrameworkTest(BitcoinTestFramework):
         self.test_debug_log()
         self.test_exit_codes()
         self.test_lost_stop_reply()
+        self.test_stop_after_exit()
+        self.test_stop_refused()
         self.test_connect_nodes()
         self.test_txid()
         self.test_mininode_options()
@@ -600,6 +637,92 @@ class FrameworkTest(BitcoinTestFramework):
         self.start_node(1)
         assert_equal(node.getblockcount(), 0)
 
+    def assert_stop_fails(self, node, *messages, stop=None):
+        try:
+            (stop or node.stop_node)()
+        except AssertionError as e:
+            for message in ("[node %d] stop: " % node.index,) + messages:
+                assert message in str(e), str(e)
+        else:
+            raise AssertionError("the stop did not fail")
+
+    def test_stop_after_exit(self):
+        node0, node1 = self.nodes
+        exited = "the node's process has already exited"
+
+        self.log.info("stop_node fails when the node's process has already exited, and the node can be started again")
+        node1.send_signal(signal.SIGTERM)
+        node1.process.wait(60)
+        self.assert_stop_fails(node1, exited)
+        assert not node1.running
+        try:
+            node1.send_stop()
+        except AssertionError as e:
+            assert "Error: no RPC connection" in str(e), str(e)
+        else:
+            raise AssertionError("send_stop did not fail for a stopped node")
+        self.start_node(1)
+        assert_equal(node1.getblockcount(), 0)
+
+        self.log.info("Its message has the exit code")
+        node1.send_signal(signal.SIGKILL)
+        node1.process.wait(60)
+        self.assert_stop_fails(node1, exited, "(exit code -9 (SIGKILL))", stop=node1.send_stop)
+        assert not node1.running
+        self.start_node(1)
+
+        self.log.info("stop_nodes reports it and stops the other nodes")
+        # The node that has exited comes first.
+        node0.send_signal(signal.SIGTERM)
+        node0.process.wait(60)
+        self.assert_stop_fails(node0, exited, stop=self.stop_nodes)
+        assert not node0.running
+        assert not node1.running
+        self.start_nodes()
+        assert_equal(node0.getblockcount(), 1)
+        assert_equal(node1.getblockcount(), 0)
+
+    def test_stop_refused(self):
+        node = self.nodes[1]
+        refused = ("the connection for the stop request was refused", "(the process is still running)")
+
+        self.log.info("stop_node fails when the connection for the stop request is refused")
+        # The port is taken, but nothing listens on it.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as nowhere:
+            nowhere.bind(("127.0.0.1", 0))
+            host, port = nowhere.getsockname()
+            conn = http.client.HTTPConnection(host, port, timeout=node.rpc_timeout)
+            node.rpc.auth_service_proxy_instance._set_conn(conn)
+            # The second stop uses the same connection object.
+            for _ in range(2):
+                self.assert_stop_fails(node, *refused)
+                assert node.running
+
+        self.log.info("stop_node fails when sending fails and the connection for the resend is refused")
+        conn = self.use_connection(node, RefusedResendConnection, sent=False)
+        with CaptureWarnings() as warnings:
+            self.assert_stop_fails(node, *refused)
+        assert_equal((conn.requests, warnings.messages), (2, []))
+        self.use_connection(node, http.client.HTTPConnection)
+        assert_equal(node.getblockcount(), 0)
+
+        self.log.info("stop_node fails when an earlier refused call left the connection unusable; the next stop works")
+        self.use_connection(node, RefusedOnceConnection)
+        assert_raises(ConnectionRefusedError, node.getblockcount)
+        self.assert_stop_fails(node, "the request could not be sent", "(the process is still running)")
+        self.stop_node(1)
+        self.start_node(1)
+
+        self.log.info("stop_node goes on when the reply is lost and the connection for the resend is refused")
+        conn = self.use_connection(node, RefusedResendConnection, sent=True)
+        with CaptureWarnings() as warnings:
+            self.stop_node(1)
+        assert_equal(conn.requests, 2)
+        assert_equal(len(warnings.messages), 1)
+        assert not node.running
+        self.start_node(1)
+        assert_equal(node.getblockcount(), 0)
+
     def test_connect_nodes(self):
         self.log.info("peers() drops the extra getpeerinfo element")
         assert_equal(len(self.nodes[0].getpeerinfo()), 1)
@@ -846,6 +969,13 @@ class FrameworkTest(BitcoinTestFramework):
         node = self.nodes[0]
         self.log.info("When the resend loses its reply too, its error goes to the caller")
         conn = self.use_connection(node, CountingDroppedReplyConnection)
+        with CaptureWarnings() as warnings:
+            assert_raises(http.client.RemoteDisconnected, node.getblockcount)
+        assert_equal(conn.requests, 2)
+        assert_equal(len(warnings.messages), 1)
+
+        self.log.info("When the connection for the resend is refused, the error of the lost reply goes to the caller")
+        conn = self.use_connection(node, RefusedResendConnection, sent=True)
         with CaptureWarnings() as warnings:
             assert_raises(http.client.RemoteDisconnected, node.getblockcount)
         assert_equal(conn.requests, 2)
