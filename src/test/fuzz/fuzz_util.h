@@ -7,6 +7,7 @@
 
 #include "test/fuzz/fuzz.h"
 
+#include "amount.h"
 #include "streams.h"
 
 #include <cstddef>
@@ -23,14 +24,22 @@ bool OpenInput(const FuzzBufferType& buffer, CDataStream& ds);
 /** The fixed time of the targets that run the node: mock time */
 static const int64_t FUZZ_NODE_TIME = 1700000000;
 
+/** The unspent coins of the node of InitFuzzNode: the outputs 0 to
+ * FUZZ_COIN_COUNT - 1 of a made-up transaction with the hash 1, in turn
+ * pay-to-public-key-hash of the private key 1 and pay-to-script-hash of a
+ * fixed script */
+static const uint32_t FUZZ_COIN_COUNT = 4;
+static const CAmount FUZZ_COIN_VALUE = 6000;
+
 /**
  * Sets up what the node has after start, for the targets that run node code,
  * in this process; once, later calls do nothing. Data directory: a new
  * temporary directory, removed at exit. The consensus values as the node sets
- * them at start, with the test networks' N-factor; the main network's genesis
- * block as the only block, in-memory block, coins and token databases, the
- * token caches, and mock time FUZZ_NODE_TIME. No script check, scheduler or
- * network threads.
+ * them at start, with the test networks' N-factor; the regression test chain's
+ * parameters, with the main network's activation heights, and its genesis block
+ * as the only block, the coins above, in-memory block, coins and token
+ * databases, the token caches, and mock time FUZZ_NODE_TIME. The node has left
+ * its initial download. No script check, scheduler or network threads.
  */
 void InitFuzzNode();
 

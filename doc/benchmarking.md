@@ -56,13 +56,14 @@ messages are off, except in `LogPrintfLoggingOn`. The benchmarks that need a dat
 | `LogPrintfLoggingOn` | One `LogPrintf` call of a fixed short line with logging on: written to `debug.log` in the temporary data directory, with the default timestamps |
 | `LogPrintfLoggingOff` | The same call with logging off |
 
-The block benchmarks run on a node set up once per process (`src/bench/bench_util.cpp`): the main network's parameters and genesis
-block as the only block, in-memory block, coins and token databases, a fixed mock time in 2026 and N-factor 21. The
+The block benchmarks run on a node set up once per process (`src/bench/bench_util.cpp`): the regression test chain's parameters and
+genesis block as the only block, in-memory block, coins and token databases, the signature and script caches at their smallest size, a
+fixed mock time in 2026 and N-factor 21. The
 genesis block index carries the main network's money supply of a recent epoch (the value `src/test/main_tests.cpp` pins), so the
 reward and the size limit of the block are the main network's of that epoch. The block is at height 1 on the genesis block: a coinbase
 that pays the block reward and 1000 transactions, each spending one P2PKH coin of the node's coins view to two P2PKH outputs, signed;
-a version 7 proof-of-work header with the difficulty the node requires at that height. It is built once, without the miner, and the
-set-up checks that it passes `TestBlockValidity()`.
+a version 7 proof-of-work header with the difficulty the node requires at that height. It is built once, without the miner. The
+set-up checks that a block with a wrong signature does not pass `TestBlockValidity()` and that this block does.
 
 `ci/containers/entrypoint.sh` runs every benchmark once in a short mode (`-time=0.01`) in the `unit-tests` mode, after the unit
 tests, and prints the CPU model before it; a failed benchmark fails the CI job `unit-tests`.

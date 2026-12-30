@@ -5,7 +5,8 @@
 // mempool.dat: the input is written as the file mempool.dat of the node's
 // data directory, which LoadMempool() then reads, as the node does at start.
 // The node is the one of InitFuzzNode (fuzz_util.h); after each run the
-// mempool, its fee deltas and token entries are cleared and the file removed.
+// mempool, its list of transaction hashes, its fee deltas and token entries
+// are cleared and the file removed.
 
 #include "test/fuzz/fuzz.h"
 #include "test/fuzz/fuzz_util.h"

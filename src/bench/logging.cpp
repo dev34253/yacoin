@@ -3,7 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // One LogPrintf call of a fixed short line, with logging on (to debug.log in
-// the data directory of BenchDataDir(), with the default timestamps) and off.
+// the node's data directory, below BenchDataDir(), with the default
+// timestamps) and off.
 // Both run without mock time, whichever benchmarks ran before, and with
 // debug.log open, and check afterwards that logging on wrote to debug.log
 // and logging off did not.
@@ -44,7 +45,8 @@ public:
 
 fs::path DebugLogPath()
 {
-    return BenchDataDir() / "debug.log";
+    BenchDataDir(); // Sets -datadir at the first call
+    return GetDataDir() / "debug.log";
 }
 
 /** The size of debug.log, 0 if there is none */
