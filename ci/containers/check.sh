@@ -27,7 +27,8 @@
 #           and run-unit-suites.sh and in an action reported; notes passed); lint-tree.py after
 #           its tests (in src/: include guards and using namespace in headers
 #           less lint-allow.txt, Boost includes; doc/assets-attribution.txt:
-#           paths, license files), ruff on the Python files of
+#           paths, license files; contrib/debian/: options, paths and
+#           packages), ruff on the Python files of
 #           test/functional/ and contrib/ less lint-allow.txt (planted first)
 #   format  the C and C++ lines a change adds or modifies, against
 #           .clang-format, with the clang-format-19 (19.1.7) of the debian.13
