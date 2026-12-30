@@ -653,11 +653,45 @@ class CommittedTargetFileTest(unittest.TestCase):
         for entry in t.entries:
             groups.setdefault(entry.group, []).append(entry)
         # Every tier-1 and tier-2 file is guarded, so both tier groups are empty
-        self.assertLessEqual({"guarded", "prerequisite"}, set(groups))
+        self.assertEqual(sorted(groups), ["consensus", "guarded", "prerequisite"])
         self.assertEqual(len(groups.get("tier-1", [])), 0)
         self.assertEqual(len(groups.get("tier-2", [])), 0)
         self.assertTrue(all(e.met for e in groups["guarded"]))
         self.assertFalse(any(e.met for e in groups.get("tier-1", []) + groups.get("tier-2", [])))
+
+    # The files of the group consensus
+    CONSENSUS = ["src/primitives/block.cpp", "src/primitives/block.h", "src/primitives/transaction.cpp",
+                 "src/script/interpreter.cpp", "src/script/sigcache.cpp", "src/consensus/consensus.cpp",
+                 "src/consensus/tx_verify.cpp", "src/chainparams.cpp", "src/chainparamsbase.cpp", "src/scrypt.cpp",
+                 "src/kernel.cpp", "src/pow.cpp", "src/coins.cpp", "src/coins.h", "src/undo.h", "src/tokens/tokens.cpp",
+                 "src/tokens/tokendb.cpp", "src/validation.cpp"]
+
+    def test_the_consensus_files_have_a_recorded_branch_value_and_a_tier(self):
+        t = cc.load_targets(cc.DEFAULT_TARGETS)
+        entries = [e for e in t.entries if e.group == "consensus"]
+        self.assertEqual([e.file for e in entries], self.CONSENSUS)
+        met = {e.file for e in t.entries if e.group in ("guarded", "prerequisite") and e.tier == "tier-1" and e.met}
+        for e in entries:
+            with self.subTest(file=e.file):
+                self.assertEqual((list(e.recorded or {}), e.functions), (["unit_branches"], None))
+                self.assertGreaterEqual(e.recorded["unit_branches"], t.tiers["tier-1"]["unit_branches"])
+                self.assertIn(e.file, met)
+
+    def test_a_consensus_file_that_falls_above_the_floor_of_its_tier_fails(self):
+        t = cc.load_targets(cc.DEFAULT_TARGETS)
+        t.overall = {}
+        for file in self.CONSENSUS:
+            with self.subTest(file=file):
+                t.entries = [e for e in cc.load_targets(cc.DEFAULT_TARGETS).entries if e.file == file]
+                recorded = [e.recorded["unit_branches"] for e in t.entries if e.recorded][0]
+                for hit, failures in ((round(recorded * 100), 0), (round(recorded * 100) - 20, 1)):
+                    cov = cc.Coverage()
+                    cov.lines[1] = 1
+                    cov.branches.update({(1, 0, i): int(i < hit) for i in range(10000)})
+                    self.assertGreater(hit, 7000)
+                    report = cc.check(t, {file: cov}, {file: cov}, {})
+                    self.assertEqual(len(report.failures), failures, report.failures)
+                    self.assertEqual([r.status for r in report.rows], ["met", "FAIL: fell" if failures else "ok"])
 
     def test_the_files_marked_as_without_branches(self):
         t = cc.load_targets(cc.DEFAULT_TARGETS)

@@ -691,10 +691,11 @@ tolerance, the recorded overall unit line coverage of `src/`, the tiers
 of lines from unit and functional tests together and 50 % from unit tests),
 and one entry per file, or per named functions of a file, with a target and a
 `met` flag, or with recorded values. Entries are grouped: `tier-1`, `tier-2`,
-`guarded` (files already at the Tier 1 target; they must be recorded as met)
-and `prerequisite` (further files with their own targets). An entry whose
-code has no branches says so with `"no_branches": true`. The file is strict
-JSON and holds nothing else.
+`guarded` (files already at the Tier 1 target; they must be recorded as met),
+`prerequisite` (further files with their own targets) and `consensus` (the
+recorded unit branch values of 18 consensus-critical files, each beside the
+file's entry with a target). An entry whose code has no branches says so with
+`"no_branches": true`. The file is strict JSON and holds nothing else.
 `contrib/devtools/coverage-check.py` checks the tracefiles against it:
 
 ```sh
