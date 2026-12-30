@@ -73,6 +73,11 @@ Unreleased
   "Cannot create data directory here." Before, the program ended in both cases.
 - GUI: the window could hang when a connection to the handler of `yacoin:` URIs ended before it had sent one; it no
   longer does.
+- GUI: a `yacoin://` link on the command line, passed on by the desktop or entered in *Open URI...* keeps the whole
+  address; before, its first character was lost. `yacoin-qt` started with a link that has a wrong address shows a
+  message; before, it ended with an error, as it did with a `yacoin://` link that had a valid address. A link does not
+  choose the chain: `yacoin-qt` started with `-regtest` before a link stays on regtest. Until now it started on the main
+  chain when the link's address was valid.
 - Linux, *Start Yacoin Core on system login* on regtest: the autostart file is named `yacoin-regtest.desktop`; before,
   it was `yacoin-regtest.lnk`, which desktops do not read. The option shows as off until it is turned on again. An old
   `.lnk` file has no effect and can be deleted.

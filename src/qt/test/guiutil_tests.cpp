@@ -2,12 +2,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-// The autostart file
+// Payment links and the autostart file
 
+#include "amount.h"
 #include "chainparamsbase.h"
 #include "fs.h"
 #include "qt/guiutil.h"
 #include "qt/test/gui_test_setup.h"
+#include "qt/test/gui_test_util.h"
+#include "qt/walletmodel.h"
 #include "test/test_bitcoin.h"
 
 #include <cstdlib>
@@ -17,6 +20,57 @@
 #include <utility>
 
 #include <boost/test/unit_test.hpp>
+
+#include <QString>
+
+/** The forms of a link's beginning */
+static const char* const LINK_PREFIXES[] = {"yacoin:", "yacoin://", "YACOIN:", "YACOIN://"};
+
+BOOST_FIXTURE_TEST_SUITE(payment_link_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(parsed_links)
+{
+    const QString address = AddressText(OtherAddress(1));
+    for (const char* prefix : LINK_PREFIXES) {
+        BOOST_TEST_CONTEXT("prefix " << prefix)
+        {
+            // An empty address is left to the caller
+            for (const QString& text : {address, QString()}) {
+                SendCoinsRecipient recipient;
+                BOOST_CHECK(GUIUtil::parseBitcoinURI(prefix + text, &recipient));
+                BOOST_CHECK_EQUAL(recipient.address.toStdString(), text.toStdString());
+                BOOST_CHECK_EQUAL(recipient.amount, 0);
+                BOOST_CHECK_EQUAL(recipient.label.toStdString(), "");
+                BOOST_CHECK_EQUAL(recipient.message.toStdString(), "");
+            }
+
+            for (const char* end : {"", "/"}) {
+                SendCoinsRecipient recipient;
+                BOOST_CHECK(GUIUtil::parseBitcoinURI(prefix + address + end + "?amount=1.5&label=Two%20words&message=Caf%C3%A9&other=1", &recipient));
+                BOOST_CHECK_EQUAL(recipient.address.toStdString(), address.toStdString());
+                BOOST_CHECK_EQUAL(recipient.amount, 3 * COIN / 2);
+                BOOST_CHECK_EQUAL(recipient.label.toStdString(), "Two words");
+                BOOST_CHECK_EQUAL(recipient.message.toStdString(), "Caf\xc3\xa9");
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(refused_links)
+{
+    const QString address = AddressText(OtherAddress(1));
+    SendCoinsRecipient recipient;
+    BOOST_CHECK(!GUIUtil::parseBitcoinURI("bitcoin:" + address, &recipient));
+    for (const char* prefix : LINK_PREFIXES) {
+        BOOST_TEST_CONTEXT("prefix " << prefix)
+        {
+            BOOST_CHECK(!GUIUtil::parseBitcoinURI(prefix + address + "?amount=abc", &recipient));
+            BOOST_CHECK(!GUIUtil::parseBitcoinURI(prefix + address + "?req-other=1", &recipient));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END()
 
 #ifdef Q_OS_LINUX
 
