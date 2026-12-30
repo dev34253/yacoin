@@ -53,6 +53,38 @@ Unreleased
   a payment request file. Payment request entries already stored with wallet transactions stay in the wallet, and
   the GUI ignores them. Saved receive requests keep their stored format: requests saved by earlier versions are
   listed, and requests saved now are listed by earlier versions.
+- GUI, coin control: the preview computes the fee per byte with the set fee as the minimum, instead of in steps of
+  1000 bytes, and shows change below 0.01 YAC as change instead of adding it to the fee. It stays an estimate, since
+  the size of the transaction is estimated; the size shown counts 8 bytes more than before for the fixed part of a
+  transaction. The tooltip of the fee, after-fee and change fields gives the fee of one byte, or 0 while the fee is the
+  set fee; while no coin is selected, these fields have no tooltip.
+- GUI: the *Edit sending address* dialog shows a message when the address is changed to an invalid one, or to one that
+  is already in the address book, and leaves the entry as it was. A label and an address changed together are both
+  saved.
+- GUI: in a recipient entry, a label filled in from the address book or a `yacoin:` URI is cleared when the address
+  changes to one without a label in the address book. A label the user typed or edited stays in that case.
+- GUI: turning coin control off also unticks *Custom change address*; the address stays in the field.
+- GUI: when no new receiving address can be made, *Request payment* shows a message and keeps the form, instead of
+  opening a request window without an address.
+- GUI: an expired ban leaves the table of banned peers at the next regular check of the list; before, it could stay
+  until the list changed for another reason.
+- GUI: when the saved data directory cannot be checked, for example because it is below a directory the user may not
+  enter, the dialog for choosing a data directory opens at the start. Such a directory typed in that dialog shows
+  "Cannot create data directory here." Before, the program ended in both cases.
+- GUI: the window could hang when a connection to the handler of `yacoin:` URIs ended before it had sent one; it no
+  longer does.
+- GUI: a `yacoin://` link on the command line, passed on by the desktop or entered in *Open URI...* keeps the whole
+  address; before, its first character was lost. `yacoin-qt` started with a link that has a wrong address shows a
+  message; before, it ended with an error, as it did with a `yacoin://` link that had a valid address. A link does not
+  choose the chain: `yacoin-qt` started with `-regtest` before a link stays on regtest. Until now it started on the main
+  chain when the link's address was valid.
+- Linux, *Start Yacoin Core on system login* on regtest: the autostart file is named `yacoin-regtest.desktop`; before,
+  it was `yacoin-regtest.lnk`, which desktops do not read. The option shows as off until it is turned on again. An old
+  `.lnk` file has no effect and can be deleted.
+- Linux, *Start Yacoin Core on system login*: the autostart file has the program's path in quotes, so a path with a
+  space is read as one path. An existing file is rewritten when *OK* is pressed in the options with the option on.
+- Windows, *Start Yacoin Core on system login*: the shortcut keeps characters of the program's path that are not in the
+  system code page. An existing shortcut is rewritten when *OK* is pressed in the options with the option on.
 - UPnP support is removed, as Bitcoin Core 29.0 did: the node and the GUI no longer map the listening port with UPnP.
   The help no longer lists `-upnp`; a node started with `-upnp` (with any value, on the command line or in the
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
@@ -68,10 +100,28 @@ Unreleased
   console uses UTF-8.
 - The texts of file system errors in start-up errors, RPC errors and the debug log are those of the C++ standard
   library, for example `filesystem error: cannot create directories: Not a directory [<path>]`.
-- Linux: `backupwallet` and the GUI's *Backup Wallet* onto an existing file give that file the wallet file's
-  permissions; when that file belongs to another user and the node can write to it but not change its permissions, the
-  call fails and that file is left empty. Onto an existing target that is neither a regular file nor a directory (such as
-  `/dev/null` or a named pipe) they fail. A backup into a directory works as before.
+- `backupwallet` and the GUI's *Backup Wallet* also work where the file system refuses a change of permissions, as
+  FAT drives mounted for another user and some network shares do. On Windows the copy goes straight onto the target,
+  as before. On Linux and macOS:
+  - The copy goes to a temporary file (`backup-` and six characters) in the target's folder, which then replaces
+    the target: a failed backup leaves an older one of that name as it was, the folder needs room for both, and a
+    node that is killed can leave the temporary file behind.
+  - The backup is a new file that only the node's user can read, where the file system has permissions.
+  - An existing file that cannot be replaced (its folder refuses it, or the file is on another file system than its
+    folder) is written in place: a failure can leave it incomplete, and it keeps its owner and, where the change is
+    refused, its permissions, so other users may be able to read the keys in it. Where that file belongs to another
+    user and its folder has the sticky bit, as `/tmp` has, the backup fails instead.
+  - A backup onto an existing target that is neither a regular file nor a directory fails.
+- A send leaves out coins whose transaction has a later time than the new transaction, which may not spend them. If the
+  send would be possible with such a coin, the error says so. The balances and `listunspent` still show these coins.
+- A token transaction without YAC change keeps the reserved key when one of its outputs pays to it. Before, the key went
+  back to the key pool and could be used for a later address.
+- `sendtoaddress` and `sendmany` fail with `Transaction too large` when the transaction is too large for the wallet;
+  before, the error message was empty.
+- The immature balance (`immature_balance` of `getwalletinfo`, and the GUI) also counts a stake that is not mature yet,
+  as it counts a coinbase.
+- `sendtoaddress`, `sendmany` and the GUI refuse to take the fee from an amount that is not larger than the part of the
+  fee it pays, with `The transaction amount is too small to pay the fee`. Such a send is no longer stored in the wallet.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
@@ -86,6 +136,74 @@ Unreleased
 - `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
   file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
   their designers, with their files, license and where the license text is.
+- `getaddrmaninfo` lists all entries of the address manager except those of low quality, no longer at most 2500 chosen at
+  random.
+- `getblockbynumber` gives the error "Block not found on disk" when the block cannot be read from disk.
+- `waitfornewblock`, `waitforblock` and `waitforblockheight` end when the client has closed the connection.
+- `setmocktime` works on regtest only; on the main network it gives an error.
+- `createrawtransaction` refuses a fourth argument.
+- `yacoin-cli`: with `-rpcclienttimeout=0` a call waits up to five years for its answer (the help says "0 for no timeout"); before, it
+  ended after 50 seconds without an answer. A negative value now does the same as 0.
+- The generated configuration file has no `port` and `rpcport` lines any more; the ports are the network's defaults. An existing file is
+  not changed: one generated by an earlier version keeps its lines `port=7688` and `rpcport=7687`, which apply to whichever network is
+  started with it. Remove both lines to use the network's defaults.
+- The pid file is in the network's data directory: on regtest the default is `<datadir>/regtest/yacoind.pid`, and a relative `-pid` name
+  is taken from `<datadir>/regtest`. On the main network the pid file stays where it was, and an absolute `-pid` path is used as given.
+  (Windows has no pid file.)
+- `yacoind` ends with an error message and exit status 1 when the data directory given with `-datadir` on the command line cannot be
+  checked (for example because its name is too long) or the default data directory cannot be created.
+- `yacoind` ends with an error message and exit status 1 when the network's directory in the data directory cannot be created (for
+  example because a file has its name), or when the data directory set with `datadir=` in the configuration file cannot be checked (for
+  example because its name is too long).
+- When `debug.log` cannot be opened at start, `yacoind` and `yacoin-qt` stop with an error message that names the file and the reason.
+  `yacoind` ends with exit status 1, and with `-daemon` the message comes before the node goes into the background. With
+  `-printtoconsole`, which sends the log to the console, the node starts all the same.
+- When `debug.log` cannot be opened again after SIGHUP, the node goes on writing to the file it has open and writes one line there with
+  the reason; the next SIGHUP tries again.
+- Windows: `yacoind <command>` initialises Windows networking before it sends the command, as `yacoin-cli` does.
+- `listtransactions` returns the requested entries also when `count` plus `skip` is above 2147483647; before, such a
+  call could end the node.
+- `gettransaction` has `txid` and `time` once. `time` is the wallet's time, which was the second of the two values; the
+  transaction's own time is in `hex`.
+- `listreceivedbyaccount` with `include_watchonly`: `involvesWatchonly` could be missing for an account with several
+  addresses; it is now set when any address counted in the amount is watch-only.
+- `listtransactions`, `listsinceblock` and `gettransaction` give the received entries of a stake the category `generate`,
+  `immature` or `orphan`, as for a coinbase; before, it was `receive`.
+- `getreceivedbyaccount` no longer counts stake outputs, like `getreceivedbyaddress` and the `listreceivedby*` calls;
+  before, they were in its sum.
+- A sent entry of `gettransaction`'s `token_details` has the operation (`transfer_token`) in the new key
+  `token_operation` and the token's type (for example `YA-token`) in `token_type`, as a received entry does; before,
+  `token_type` held the operation.
+- `issue` refuses a `units` value outside 0 to 6, such as 256, with -8 ("Invalid parameter: units must be between
+  0-6."); before, another value was used for some of them, such as 0 for 256.
+- `reissue` refuses a `new_units` value outside -1 to 6, such as 258, with -8 ("Unable to reissue token: unit must be
+  between 6 and -1"); before, the error was -25 with a longer text, or, for some values such as 258, another value was
+  used.
+- `reissue` refuses an invalid `change_address` with -5; before, it was ignored and the change went to a new address of
+  the wallet.
+- `listmytokens` with a token name without `*` lists only the token with that name; before, it listed every token whose
+  name starts with it. `NAME*` lists those, as before.
+- `listmytokens` with a negative `start` that goes back beyond the first token starts at the first token; before, the
+  list was empty.
+- `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
+  with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
+- An address or a private key whose text holds a NUL byte is refused. The text from the NUL byte on used to be ignored.
+- `importprivkey`, `importaddress`, `importpubkey` and `importwallet` end with an error when their rescan was stopped
+  (code -1, "Rescan aborted by user.") or came to a block that could not be read (code -4, "Rescan was unable to fully
+  rescan the blockchain. Some transactions may be missing."); they used to answer as after a complete rescan. What was
+  imported stays in the wallet, and a start with `-rescan` scans the block chain again. The message of the GUI's *Import
+  Keys...* tells when the rescan did not cover every block.
+- `addredeemscript` and `importaddress` with `p2sh=true` refuse a redeem script of more than 520 bytes (code -8).
+  `importwallet` of a dump whose section lines start with `@` imports the key of a line with such a script, but not the
+  script and its label, and ends with the error "Error adding some keys/scripts to wallet" (code -4). This text replaces
+  "Error adding some keys to wallet" in every case.
+  `signrawtransaction` no longer signs with a redeem script of more than 520 bytes; the result was incomplete before too.
+- `importaddress` with `p2sh=true` takes the redeem script of a timelock address whose key is in the wallet, or of a
+  multisig address whose keys are all in the wallet: the address becomes the wallet's own and gets the label. The call
+  used to end with an error.
+- `importprivkey`, `importaddress`, `importpubkey` and `addredeemscript` keep the label of an address that has one when
+  the call gives no label. They used to clear it. An empty label still clears it.
+- `importwallet` of a dump whose section lines start with `@` gives the address of an HD master key no address book entry.
 
 ### Build changes
 
@@ -95,7 +213,9 @@ Unreleased
 - The Linux, Windows and macOS release builds check their programs with `contrib/devtools/security-check.py`
   (`make -C src check-security`; the macOS builds pass `OTOOL=llvm-otool`): ELF programs for PIE, NX, RELRO and Canary, PE
   programs for DYNAMIC_BASE, HIGH_ENTROPY_VA, NX, RELOC_SECTION and Canary, Mach-O programs for PIE, NOUNDEFS, NX,
-  LAZY_BINDINGS, Canary and FIXUP_CHAINS. With `--disable-hardening`, `make -C src check-security` checks nothing.
+  LAZY_BINDINGS, Canary and FIXUP_CHAINS. The command also checks the static libraries in `EXTRA_LIBRARIES` of
+  `src/Makefile.am` that the programs link: Canary, in every object that defines a C++ function. With
+  `--disable-hardening`, `make -C src check-security` checks nothing.
 - `configure` no longer has the `--enable-glibc-back-compat` option and ignores it when it is given (it warns about it
   only with `--enable-option-checking`); `src/compat/glibc_compat.cpp`, which only that option compiled, is deleted.
 - The Windows binaries are built on Ubuntu 22.04 with gcc 10.3 and MinGW-w64 8.0.0.
@@ -133,7 +253,7 @@ Unreleased
 - `configure` no longer has the `--with-libressl` option and ignores it when it is given (it warns about it only with
   `--enable-option-checking`); the option ignored its value, and the check now always stops on an unsupported OpenSSL.
 - `configure` no longer has the `--disable-gui-tests` option and ignores it when it is given (it warns about it only
-  with `--enable-option-checking`); there are no GUI tests.
+  with `--enable-option-checking`); `make` builds the GUI test program only when it is named.
 - `configure` no longer has the `--disable-man` option and ignores it when it is given (it warns about it only with
   `--enable-option-checking`); `make install` installs no man pages.
 - `configure` no longer has the `--with-libs` option and ignores it when it is given (it warns about it only with
@@ -187,6 +307,8 @@ Unreleased
 - The macOS release build includes `yacoin-qt`; depends builds Qt with clang 18 against the macOS 14.0 SDK.
 - depends builds Qt with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of the CI builds;
   with clang as the host compiler (`x86_64_linux_CC`, `x86_64_linux_CXX`), Qt is compiled with that compiler.
+- `yacoin-qt` built on Ubuntu 26.04 with gcc 15 and depends' Qt starts and saves its settings (before, it ended at the
+  start with "buffer overflow detected", a wrong alarm: the buffer is large enough).
 - YACoin's own sources without the GUI build with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the
   compilers of the CI builds.
 - Running `make` in `depends` again with nothing changed leaves the install prefix as it is (before, it was removed

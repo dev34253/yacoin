@@ -9,6 +9,7 @@
 #include "rpc/server.h"
 #include "test/test_bitcoin.h"
 
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -72,6 +73,13 @@ inline void CheckRPCHelp(const std::string& method, const UniValue& params, bool
                             failure.message.compare(0, method.size() + 1, method + "\n") == 0,
                         method + ": help starts with \"" + failure.message.substr(0, 40) + "\"");
 }
+
+/** Takes g_connman away while it lives */
+struct NoConnman {
+    std::unique_ptr<CConnman> saved;
+    NoConnman() { saved.swap(g_connman); }
+    ~NoConnman() { saved.swap(g_connman); }
+};
 
 /** A JSON array of the given values */
 template <typename... Args>

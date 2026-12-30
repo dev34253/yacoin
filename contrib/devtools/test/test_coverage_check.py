@@ -270,6 +270,12 @@ class TargetFileTest(TempDirTest):
             {k: v for k, v in good.items() if k != "group"},
             dict(good, file=""),
             dict(good, group="guarded"),                              # guarded files are met
+            dict(good, no_branches=False),                            # the mark is there or not
+            dict(good, no_branches="true"),
+            dict(good, no_branches=1),
+            # a mark that no metric of the entry needs
+            dict(good, target={"unit_lines": 90.0}, no_branches=True),
+            {"group": "g", "file": "src/a.cpp", "recorded": {"all_lines": 1.0}, "no_branches": True},
         ]
         for entry in bad:
             with self.subTest(entry=entry):
@@ -287,6 +293,17 @@ class TargetFileTest(TempDirTest):
             self.load(targets([good, dict(good)]))                     # duplicate entry
         with self.assertRaises(cc.InputError):
             cc.load_targets(self.write("broken.json", '{"tolerance": 0.1,}'))
+
+    def test_the_mark_of_a_file_without_branches(self):
+        t = self.load(targets([
+            {"group": "guarded", "file": "src/a.h", "target": "tier-1", "met": True, "no_branches": True},
+            {"group": "g", "file": "src/b.h", "recorded": {"all_lines": 1.0, "all_branches": 1.0}, "no_branches": True},
+            {"group": "g", "file": "src/c.h", "target": "tier-1", "met": True}]))
+        self.assertEqual([e.no_branches for e in t.entries], [True, True, False])
+
+    def test_a_file_without_entries_is_an_error(self):
+        with self.assertRaisesRegex(cc.InputError, "files must be a non-empty list"):
+            self.load(targets([]))
 
 
 class CheckTest(TempDirTest):
@@ -321,6 +338,8 @@ class CheckTest(TempDirTest):
     def run_check(self, files, overall=None, tolerance=0.1):
         # 76.9: the overall value of these tracefiles, so it adds no notice.
         overall = overall if overall is not None else {"unit_lines": 76.9}
+        # Without files, one entry that is met.
+        files = files or [{"group": "g", "file": "src/a.cpp", "recorded": {"all_lines": 100.0}}]
         t = cc.load_targets(self.write_json("targets.json", targets(files, overall, tolerance)))
         return cc.check(t, self.unit, self.all, self.extents)
 
@@ -381,7 +400,8 @@ class CheckTest(TempDirTest):
         self.assertIn("89.99 % (22499/25000) < 90.00", report.failures[0])
 
     def test_unmet_target_below_is_reported_without_failing(self):
-        report = self.run_check([{"group": "tier-1", "file": "src/b.cpp", "target": "tier-1", "met": False}])
+        report = self.run_check([{"group": "tier-1", "file": "src/b.cpp", "target": {"unit_lines": 90.0},
+                                  "met": False}])
         self.assertEqual(report.failures, [])
         self.assertEqual(self.statuses(report), [("src/b.cpp", "below target")])
         self.assertFalse(report.rows[0].failed)
@@ -394,10 +414,88 @@ class CheckTest(TempDirTest):
         self.assertEqual(len(report.notices), 1)
         self.assertIn("record as met", report.notices[0])
 
-    def test_nothing_instrumented_counts_as_met(self):
-        report = self.run_check([{"group": "prerequisite", "file": "src/nobranch.h", "target": "tier-1", "met": True}])
-        self.assertEqual(report.failures, [])
-        self.assertEqual(self.statuses(report), [("src/nobranch.h", "met")])
+    UNMARKED = ": check the capture, or give an entry of code without branches \"no_branches\": true"
+
+    def assert_no_data(self, entry, message, status="FAIL: no data"):
+        """entry alone fails with the one message, and its row with status."""
+        report = self.run_check([entry])
+        self.assertEqual(report.failures, [message])
+        self.assertEqual(report.notices, [])
+        self.assertEqual([(row.status, row.failed) for row in report.rows], [(status, True)])
+        self.assertIn("FAIL  " + message, cc.check_tables(report)[0])
+
+    def test_a_metric_without_data_fails(self):
+        # src/nobranch.h has one line, hit, and no branch.
+        self.unit["src/empty.h"] = self.all["src/empty.h"] = self.cov({}, {})
+        self.extents["src/nobranch.h"] = [cc.Function("k()", 1, 1), cc.Function("m()", 5, 6)]
+        h = {"group": "prerequisite", "file": "src/nobranch.h"}
+        message = "src/nobranch.h: no data for unit branches in the tracefile" + self.UNMARKED
+        for name, entry, want in [
+                ("tier", dict(h, target="tier-1", met=True), message),
+                ("own target", dict(h, target={"unit_branches": 0}, met=True), message),
+                ("recorded", dict(h, recorded={"unit_lines": 100.0, "unit_branches": 50.0}), message),
+                ("target not met", dict(h, target="tier-1", met=False), message),
+                ("combined", dict(h, target={"all_branches": 1}, met=True),
+                 "src/nobranch.h: no data for all branches in the tracefile" + self.UNMARKED),
+                ("functions", dict(h, functions=["k"], target={"unit_lines": 90.0, "unit_branches": 60.0}, met=True),
+                 "src/nobranch.h [k]: no data for unit branches in the tracefile" + self.UNMARKED),
+                ("lines of functions", dict(h, functions=["m"], target={"unit_lines": 90.0}, met=True),
+                 "src/nobranch.h [m]: no data for unit lines in the tracefile: check the capture"),
+                ("lines", {"group": "g", "file": "src/empty.h", "recorded": {"all_lines": 0}},
+                 "src/empty.h: no data for all lines in the tracefile: check the capture"),
+                ("two metrics", {"group": "g", "file": "src/empty.h", "target": "tier-1", "met": True},
+                 "src/empty.h: no data for unit lines, unit branches in the tracefile" + self.UNMARKED)]:
+            with self.subTest(name=name):
+                self.assert_no_data(entry, want)
+
+    def test_an_overall_value_without_data_fails(self):
+        for metric, text in (("unit_branches", "unit branches"), ("all_lines", "all lines")):
+            with self.subTest(metric=metric):
+                for cov in list(self.unit.values()) + list(self.all.values()):
+                    (cov.branches if metric == "unit_branches" else cov.lines).clear()
+                t = cc.load_targets(self.write_json("targets.json", targets(
+                    [{"group": "g", "file": "src/a.cpp", "recorded": {"all_branches": 100.0}}], {metric: 0})))
+                self.all["src/a.cpp"].branches[(1, 0, 0)] = 1
+                report = cc.check(t, self.unit, self.all, self.extents)
+                message = "overall %s of src/: no data in the tracefile, recorded 0.00" % text
+                self.assertEqual(report.failures, [message])
+                table = cc.check_tables(report)[0]
+                self.assertIn("overall %s of src/: - (0/0), recorded 0.00: FAIL: no data" % text, table)
+                self.assertIn("FAIL  " + message, table)
+
+    def test_an_entry_marked_as_without_branches(self):
+        h = {"group": "prerequisite", "file": "src/nobranch.h", "no_branches": True}
+        for entry in (dict(h, target="tier-1", met=True),
+                      dict(h, recorded={"unit_lines": 100.0, "unit_branches": 50.0})):
+            report = self.run_check([entry])
+            self.assertEqual((report.failures, report.notices), ([], []))
+            self.assertFalse(report.rows[0].failed)
+        # The mark is for branches only.
+        self.unit["src/empty.h"] = self.all["src/empty.h"] = self.cov({}, {})
+        self.assert_no_data(dict(h, file="src/empty.h", target="tier-1", met=True),
+                            "src/empty.h: no data for unit lines in the tracefile: check the capture")
+        self.assert_no_data(dict(h, file="src/a.cpp", target="tier-1", met=True),
+                            "src/a.cpp: marked as without branches, but the tracefile has some (unit 4, all 4)",
+                            "FAIL: has branches")
+        # Branches in one of the two tracefiles are enough.
+        self.all["src/nobranch.h"].branches[(1, 0, 0)] = 0
+        self.assert_no_data(dict(h, target="tier-1", met=True),
+                            "src/nobranch.h: marked as without branches, but the tracefile has some (unit 0, all 1)",
+                            "FAIL: has branches")
+
+    def test_a_fall_below_a_recorded_value_names_both_and_the_rule(self):
+        report = self.run_check([{"group": "g", "file": "src/a.cpp", "recorded": {"unit_branches": 100.0}}])
+        self.assertEqual(report.failures, [
+            "src/a.cpp: fell more than 0.1 points: unit branches 75.00 % (3/4), recorded 100.00; "
+            "when a recorded branch value may be lowered: doc/developer-build.md, \"Coverage targets\""])
+        # The rule is about unit branch values.
+        for metric, text in (("unit_lines", "unit lines 90.00 % (9/10), recorded 95.00"),
+                             ("all_branches", "all branches 75.00 % (3/4), recorded 95.00")):
+            self.all["src/a.cpp"].branches[(7, 0, 1)] = 0
+            report = self.run_check([{"group": "g", "file": "src/a.cpp", "recorded": {metric: 95.0}}])
+            self.assertEqual(report.failures, ["src/a.cpp: fell more than 0.1 points: " + text])
+        with open(os.path.join(cc.REPO_ROOT, "doc", "developer-build.md"), encoding="utf8") as f:
+            self.assertIn("\n### Coverage targets\n", f.read())
 
     def test_recorded_value(self):
         files = [{"group": "prerequisite", "file": "src/a.cpp", "recorded": {"unit_lines": 90.1}}]
@@ -494,6 +592,17 @@ class CommandLineTest(TempDirTest):
         status, out, err = self.main(*args, "--targets", self.targets_file(False, overall=80.0))
         self.assertEqual(status, 1)
 
+    def test_tracefiles_without_branch_records_exit_with_1(self):
+        unit = self.write("unit2.info", record("/src/src/a.cpp", [(1, 1), (2, 1), (3, 1)]))
+        md = os.path.join(self.dir, "summary.md")
+        status, out, err = self.main("--root", "/src", "--unit", unit, "--all", unit, "--functions", self.functions,
+                                     "--targets", self.targets_file(True, overall=100.0), "--markdown", md)
+        self.assertEqual((status, err), (1, ""))
+        self.assertIn("FAIL  src/a.cpp: no data for unit branches in the tracefile: check the capture, or ", out)
+        self.assertIn("coverage check: 1 failure(s), 0 to record", out)
+        with open(md, encoding="utf8") as f:
+            self.assertIn("**FAIL: no data**", f.read())
+
     def test_markdown_is_appended(self):
         md = self.write("summary.md", "# Earlier step\n")
         status, out, err = self.main("--root", "/src", "--unit", self.unit, "--all", self.all,
@@ -546,11 +655,49 @@ class CommittedTargetFileTest(unittest.TestCase):
         for entry in t.entries:
             groups.setdefault(entry.group, []).append(entry)
         # Every tier-1 and tier-2 file is guarded, so both tier groups are empty
-        self.assertEqual(sorted(groups), ["guarded", "prerequisite"])
+        self.assertEqual(sorted(groups), ["consensus", "guarded", "prerequisite"])
         self.assertEqual(len(groups.get("tier-1", [])), 0)
         self.assertEqual(len(groups.get("tier-2", [])), 0)
         self.assertTrue(all(e.met for e in groups["guarded"]))
         self.assertFalse(any(e.met for e in groups.get("tier-1", []) + groups.get("tier-2", [])))
+
+    # The files of the group consensus
+    CONSENSUS = ["src/primitives/block.cpp", "src/primitives/block.h", "src/primitives/transaction.cpp",
+                 "src/script/interpreter.cpp", "src/script/sigcache.cpp", "src/consensus/consensus.cpp",
+                 "src/consensus/tx_verify.cpp", "src/chainparams.cpp", "src/chainparamsbase.cpp", "src/scrypt.cpp",
+                 "src/kernel.cpp", "src/pow.cpp", "src/coins.cpp", "src/coins.h", "src/undo.h", "src/tokens/tokens.cpp",
+                 "src/tokens/tokendb.cpp", "src/validation.cpp"]
+
+    def test_the_consensus_files_have_a_recorded_branch_value_and_a_tier(self):
+        t = cc.load_targets(cc.DEFAULT_TARGETS)
+        entries = [e for e in t.entries if e.group == "consensus"]
+        self.assertEqual([e.file for e in entries], self.CONSENSUS)
+        met = {e.file for e in t.entries if e.group in ("guarded", "prerequisite") and e.tier == "tier-1" and e.met}
+        for e in entries:
+            with self.subTest(file=e.file):
+                self.assertEqual((list(e.recorded or {}), e.functions), (["unit_branches"], None))
+                self.assertGreaterEqual(e.recorded["unit_branches"], t.tiers["tier-1"]["unit_branches"])
+                self.assertIn(e.file, met)
+
+    def test_a_consensus_file_that_falls_above_the_floor_of_its_tier_fails(self):
+        t = cc.load_targets(cc.DEFAULT_TARGETS)
+        t.overall = {}
+        for file in self.CONSENSUS:
+            with self.subTest(file=file):
+                t.entries = [e for e in cc.load_targets(cc.DEFAULT_TARGETS).entries if e.file == file]
+                recorded = [e.recorded["unit_branches"] for e in t.entries if e.recorded][0]
+                for hit, failures in ((round(recorded * 100), 0), (round(recorded * 100) - 20, 1)):
+                    cov = cc.Coverage()
+                    cov.lines[1] = 1
+                    cov.branches.update({(1, 0, i): int(i < hit) for i in range(10000)})
+                    self.assertGreater(hit, 7000)
+                    report = cc.check(t, {file: cov}, {file: cov}, {})
+                    self.assertEqual(len(report.failures), failures, report.failures)
+                    self.assertEqual([r.status for r in report.rows], ["met", "FAIL: fell" if failures else "ok"])
+
+    def test_the_files_marked_as_without_branches(self):
+        t = cc.load_targets(cc.DEFAULT_TARGETS)
+        self.assertEqual([e.file for e in t.entries if e.no_branches], ["src/validation.h", "src/chainparams.h"])
 
 
 if __name__ == "__main__":

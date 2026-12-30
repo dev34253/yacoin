@@ -9,6 +9,7 @@
 #include "addressbookpage.h"
 #include "addresstablemodel.h"
 #include "bitcoinunits.h"
+#include "editaddressdialog.h"
 #include "guiutil.h"
 #include "optionsmodel.h"
 #include "platformstyle.h"
@@ -154,6 +155,14 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     } else {
         /* Generate new receiving address */
         address = model->getAddressTableModel()->addRow(AddressTableModel::Receive, label, "");
+        if (address.isEmpty()) {
+            const bool locked = model->getAddressTableModel()->getEditStatus() == AddressTableModel::WALLET_UNLOCK_FAILURE;
+            // The texts of the dialog for a new address
+            QMessageBox::critical(this, EditAddressDialog::tr("New receiving address"),
+                locked ? EditAddressDialog::tr("Could not unlock wallet.") : EditAddressDialog::tr("New key generation failed."),
+                QMessageBox::Ok, QMessageBox::Ok);
+            return;
+        }
     }
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());

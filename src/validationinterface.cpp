@@ -71,6 +71,7 @@ void CMainSignals::UnregisterBackgroundSignalScheduler() {
 }
 
 void CMainSignals::FlushBackgroundCallbacks() {
+    if (!m_internals) return;
     m_internals->m_schedulerClient.EmptyQueue();
 }
 
@@ -115,6 +116,7 @@ void RegisterValidationInterface(CValidationInterface* pwalletIn) {
 }
 
 void UnregisterValidationInterface(CValidationInterface* pwalletIn) {
+    if (!g_signals.m_internals) return;
     MainSignalsInstance& internals = *g_signals.m_internals;
     LOCK(internals.cs_connMainSignals);
     // Erases every set of connections of the pointer; an unknown pointer has none.
@@ -122,6 +124,7 @@ void UnregisterValidationInterface(CValidationInterface* pwalletIn) {
 }
 
 void UnregisterAllValidationInterfaces() {
+    if (!g_signals.m_internals) return;
     LOCK(g_signals.m_internals->cs_connMainSignals);
     g_signals.m_internals->BlockChecked.disconnect_all_slots();
     g_signals.m_internals->Broadcast.disconnect_all_slots();

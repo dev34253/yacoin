@@ -17,13 +17,18 @@ for it. Three mininode connections:
   "version handshake timeout" for no_verack_node and
   "socket no message in first 60 seconds" for the other two (with flags for
   whether anything was received / sent).
+- With yacoin-cli built: yacoin-cli -rpcclienttimeout=0 gives the result of a
+  call of 52 s, which runs during these waits.
 """
 
+import json
+import subprocess
 from time import sleep
 
 from test_framework.messages import msg_ping
 from test_framework.mininode import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import assert_equal
 
 
 class TestP2PConn(P2PInterface):
@@ -46,6 +51,13 @@ class TimeoutsTest(BitcoinTestFramework):
         # Wait until we got the verack in response to the version. Though, don't wait for the other node to receive the
         # verack, since we never sent one
         no_verack_node.wait_for_verack()
+
+        cli = None
+        if self.is_cli_compiled():
+            # yacoin-cli -rpcclienttimeout=0: a call of 52 s, run during the waits below, gives its result.
+            cli = subprocess.Popen([self.options.bitcoincli, '-datadir=' + self.nodes[0].datadir, '-rpcclienttimeout=0',
+                                    'waitfornewblock', '52000'],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 
         sleep(1)
 
@@ -77,6 +89,11 @@ class TimeoutsTest(BitcoinTestFramework):
             no_verack_node.wait_for_disconnect(timeout=45)
             no_version_node.wait_for_disconnect(timeout=5)
             no_send_node.wait_for_disconnect(timeout=5)
+
+        if cli is not None:
+            out, err = cli.communicate(timeout=60)
+            assert_equal((cli.returncode, err), (0, ''))
+            assert_equal(json.loads(out)['height'], 0)
 
 
 if __name__ == '__main__':

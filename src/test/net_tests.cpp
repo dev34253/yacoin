@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include "addrman.h"
 #include "test/p2p_test_util.h"
+#include "test/rpc_test_util.h"
 #include "test/test_bitcoin.h"
 #include <string>
 #include <boost/test/unit_test.hpp>
@@ -12,11 +13,19 @@
 #include "net.h"
 #include "netbase.h"
 #include "chainparams.h"
+#include "rpc/protocol.h"
 #include "ui_interface.h"
 #include "util.h"
+#include "utiltime.h"
 
+#include <atomic>
+#include <map>
 #include <memory>
+#include <set>
+#include <thread>
 #include <vector>
+
+#include <univalue.h>
 
 class CAddrManSerializationMock : public CAddrMan
 {
@@ -98,6 +107,41 @@ static int MedianStartingHeightOf(const std::vector<int>& heights)
     const int nMedian = nMedianStartingHeight;
     return nMedian;
 }
+
+/** Switches the mock time between two times on a thread of its own while it lives. On destruction
+ * the thread ends and the mock time is as before. */
+class SwitchingMockTime
+{
+public:
+    SwitchingMockTime(int64_t first, int64_t second)
+        : m_thread([this, first, second] {
+              // Counting after each switch lets the other thread see both times about equally often
+              while (!m_stop) {
+                  SetMockTime(second);
+                  ++m_switches;
+                  SetMockTime(first);
+                  ++m_switches;
+              }
+          })
+    {
+        while (m_switches < 1000) {
+            std::this_thread::yield();
+        }
+    }
+    ~SwitchingMockTime()
+    {
+        m_stop = true;
+        m_thread.join();
+    }
+    SwitchingMockTime(const SwitchingMockTime&) = delete;
+    SwitchingMockTime& operator=(const SwitchingMockTime&) = delete;
+
+private:
+    const MockTimeGuard m_saved;
+    std::atomic<bool> m_stop{false};
+    std::atomic<int> m_switches{0};
+    std::thread m_thread; // last: it uses the members above
+};
 
 CDataStream AddrmanToStream(CAddrManSerializationMock& _addrman)
 {
@@ -287,6 +331,63 @@ BOOST_AUTO_TEST_CASE(socket_handler_median_starting_height_full_connection_set)
     for (int nHeight = (int)DEFAULT_MAX_PEER_CONNECTIONS - 1; nHeight >= 0; nHeight--)
         heights.push_back(nHeight);
     BOOST_CHECK_EQUAL(MedianStartingHeightOf(heights), 62);
+}
+
+/* The order and "chance" use the same time: the clock switches between a time shortly after the
+ * last try of half the entries and a time a day later, and each answer belongs to one of them */
+BOOST_FIXTURE_TEST_CASE(getaddrmaninfo_order_and_chance_use_the_same_time, TestingSetup)
+{
+    const int64_t now = 1700000000;
+    std::map<std::string, bool> tried; // by address: marked good at the time now
+    {
+        MockTimeGuard clock(now);
+        for (int i = 0; i < 100; ++i) {
+            CAddress address(LookupNumeric(strprintf("%d.%d.1.1", 20 + i, i + 1).c_str(), 7688), NODE_NETWORK);
+            address.nTime = now;
+            const CAddress source(LookupNumeric(strprintf("%d.1.1.1", 20 + i).c_str(), 7688), NODE_NETWORK);
+            g_connman->AddNewAddresses({address}, source);
+            tried[address.ToString()] = i % 2 == 0;
+            if (i % 2 == 0) g_connman->MarkAddressGood(address);
+        }
+    }
+
+    SwitchingMockTime clock(now, now + 24 * 60 * 60);
+    for (int call = 0; call < 50; ++call) {
+        const UniValue result = CallRPCHandler("getaddrmaninfo");
+        BOOST_REQUIRE(result.size() > 0);
+        std::set<double> tried_chances;
+        int tried_count = 0;
+        int untried_count = 0;
+        double previous = 1;
+        // The last element is the size
+        for (size_t i = 0; i + 1 < result.size(); ++i) {
+            const double chance = find_value(result[i], "chance").get_real();
+            BOOST_REQUIRE_LE(chance, previous);
+            previous = chance;
+            const auto it = tried.find(find_value(result[i], "address").get_str());
+            BOOST_REQUIRE(it != tried.end());
+            if (it->second) {
+                ++tried_count;
+                tried_chances.insert(chance);
+            } else {
+                ++untried_count;
+                BOOST_REQUIRE_EQUAL(chance, 1);
+            }
+        }
+        // The address manager can drop an address whose place is taken
+        BOOST_REQUIRE_GE(tried_count, 30);
+        BOOST_REQUIRE_GE(untried_count, 30);
+        BOOST_REQUIRE_EQUAL(tried_chances.size(), 1U);
+        BOOST_REQUIRE(*tried_chances.begin() == 1 || *tried_chances.begin() == 0.01);
+    }
+}
+
+/* getaddrmaninfo without a connection manager gives error -31 */
+BOOST_FIXTURE_TEST_CASE(getaddrmaninfo_without_connection_manager, TestingSetup)
+{
+    NoConnman no_connman;
+    CheckRPCError("getaddrmaninfo", UniValue(UniValue::VARR), RPC_CLIENT_P2P_DISABLED,
+        "Error: Peer-to-peer functionality missing or disabled");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

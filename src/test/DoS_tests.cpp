@@ -11,6 +11,7 @@
 #include "pow.h"
 #include "script/sign.h"
 #include "serialize.h"
+#include "ui_interface.h"
 #include "util.h"
 #include "validation.h"
 
@@ -275,6 +276,32 @@ BOOST_AUTO_TEST_CASE(DoS_bantime)
 
     bool dummy;
     peerLogic->FinalizeNode(dummyNode.GetId(), dummy);
+}
+
+BOOST_AUTO_TEST_CASE(ban_list_changed_when_a_ban_has_expired)
+{
+    CConnman::Options options;
+    options.uiInterface = &uiInterface;
+    connman->Init(options);
+    const int64_t start = GetTime();
+    MockTimeGuard mockTime(start);
+    connman->Ban(ip(0xa0b0c001), BanReasonManuallyAdded, 60);
+    connman->Ban(ip(0xa0b0c002), BanReasonManuallyAdded, 600);
+
+    int changes = 0;
+    const boost::signals2::scoped_connection connection = uiInterface.BannedListChanged.connect([&changes] { ++changes; });
+    banmap_t bans;
+    connman->GetBanned(bans);
+    BOOST_CHECK_EQUAL(bans.size(), 2U);
+    BOOST_CHECK_EQUAL(changes, 0);
+
+    // Only the read after the end of the first ban changes the list
+    mockTime.Set(start + 100);
+    for (int read = 0; read < 2; ++read) {
+        connman->GetBanned(bans);
+        BOOST_CHECK_EQUAL(bans.size(), 1U);
+        BOOST_CHECK_EQUAL(changes, 1);
+    }
 }
 
 CTransactionRef RandomOrphan()

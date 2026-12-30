@@ -8,7 +8,8 @@
 - logging: turning categories off and on changes what is logged; bad
   categories; a non-array argument is ignored; the values are booleans
   (known failure).
-- setmocktime with a string.
+- setmocktime: sets and resets the clock on regtest, a string argument, and
+  the error on main.
 - getinfo agrees with the other RPCs.
 - createmultisig (adapted from Core's rpc_createmultisig.py): the same
   address and script as addmultisigaddress, from public keys or wallet
@@ -16,11 +17,14 @@
 """
 
 from decimal import Decimal
+import time
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
+    assert_greater_than,
     assert_raises_rpc_error,
+    connect_nodes,
     peers,
 )
 
@@ -80,7 +84,30 @@ class RpcMiscTest(BitcoinTestFramework):
 
     def test_setmocktime(self):
         self.log.info("setmocktime takes a number")
-        assert_raises_rpc_error(-3, "Expected type number, got string", self.nodes[0].setmocktime, "x")
+        node = self.nodes[0]
+        assert_raises_rpc_error(-3, "Expected type number, got string", node.setmocktime, "x")
+
+        self.log.info("setmocktime sets and resets the clock on regtest")
+        # uptime is the node's time now less its time at the start.
+        uptime = node.uptime()
+        assert_equal(node.setmocktime(int(time.time()) + 1000000), None)
+        assert_greater_than(node.uptime(), uptime + 900000)
+        assert_equal(node.setmocktime(0), None)
+        assert_greater_than(uptime + 900000, node.uptime())
+
+        self.log.info("setmocktime works on regtest only")
+        self.stop_node(0)
+        main_node = self.main_test_node()
+        main_node.start()
+        main_node.wait_for_rpc_connection()
+        assert_equal(main_node.gettimechaininfo()['chain'], 'main')
+        for timestamp in [int(time.time()) + 1000000, 0]:
+            assert_raises_rpc_error(-1, "setmocktime for regression testing (-regtest mode) only", main_node.setmocktime, timestamp)
+            assert_greater_than(900000, main_node.uptime())
+        main_node.stop_node()
+        main_node.wait_until_stopped()
+        self.start_node(0)
+        connect_nodes(self.nodes[1], 0)
 
     def test_getinfo(self):
         node = self.nodes[0]

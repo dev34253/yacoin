@@ -19,6 +19,7 @@
 #include <boost/signals2/signal.hpp>
 
 #include <memory> // for unique_ptr
+#include <mutex>
 #include <unordered_map>
 
 static bool fRPCRunning = false;
@@ -49,15 +50,13 @@ struct RPCCommandExecution
     std::list<RPCCommandExecutionInfo>::iterator it;
     explicit RPCCommandExecution(const std::string& method)
     {
-        g_rpc_server_info.mtx.lock();
+        std::lock_guard<std::mutex> lock(g_rpc_server_info.mtx);
         it = g_rpc_server_info.active_commands.insert(g_rpc_server_info.active_commands.end(), {method, GetTimeMicros()});
-        g_rpc_server_info.mtx.unlock();
     }
     ~RPCCommandExecution()
     {
-        g_rpc_server_info.mtx.lock();
+        std::lock_guard<std::mutex> lock(g_rpc_server_info.mtx);
         g_rpc_server_info.active_commands.erase(it);
-        g_rpc_server_info.mtx.unlock();
     }
 };
 
@@ -311,7 +310,7 @@ UniValue getrpcinfo(const JSONRPCRequest& jsonRequest)
                 + HelpExampleRpc("getrpcinfo", "")
         );
 
-    g_rpc_server_info.mtx.lock();
+    std::lock_guard<std::mutex> lock(g_rpc_server_info.mtx);
     UniValue active_commands(UniValue::VARR);
     for (const RPCCommandExecutionInfo& info : g_rpc_server_info.active_commands) {
         UniValue entry(UniValue::VOBJ);
@@ -324,7 +323,6 @@ UniValue getrpcinfo(const JSONRPCRequest& jsonRequest)
     result.pushKV("active_commands", active_commands);
     result.pushKV("logpath",GetDebugLogPathName());
     result.pushKV("RPCport", gArgs.GetArg("-rpcport", BaseParams().RPCPort()));
-    g_rpc_server_info.mtx.unlock();
 
     return result;
 }

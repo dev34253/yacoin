@@ -211,6 +211,11 @@ EXTENDED_SCRIPTS = [
 # Place EXTENDED_SCRIPTS first since it has the two longest running tests
 ALL_SCRIPTS = EXTENDED_SCRIPTS + BASE_SCRIPTS
 
+# The entries of ALL_SCRIPTS that may be skipped (exit status 77). Any other
+# script that is skipped fails the run, unless --allow-skips is given.
+EXPECTED_SKIPS = [
+]
+
 # The options of the sanitizer runtimes (AddressSanitizer with LeakSanitizer,
 # UBSan). With log_path=<prefix> a process writes its reports to
 # <prefix>.<exe>.<pid> (log_exe_name=1) instead of its stderr.
@@ -240,10 +245,11 @@ def main():
                                      epilog='''
     Help text and arguments for individual test script:''',
                                      formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument('--allow-skips', action='store_true', help='let every script skip itself, for a build without an optional part; without it a skipped script fails the run unless it is in EXPECTED_SKIPS of this file')
     parser.add_argument('--ansi', action='store_true', default=sys.stdout.isatty(), help="Use ANSI colors and dots in output (enabled by default when standard output is a TTY)")
     parser.add_argument('--combinedlogslen', '-c', type=int, default=0, metavar='n', help='On failure, print a log (of length n lines) to the console, combined from the test framework and all test nodes.')
     parser.add_argument('--coverage', action='store_true', help='generate a basic coverage report for the RPC interface')
-    parser.add_argument('--ci', action='store_true', help='Run checks and code that are usually only enabled in a continuous integration environment')
+    parser.add_argument('--ci', action='store_true', help='interrupt a script that runs longer than 40 minutes')
     parser.add_argument('--exclude', '-x', help='specify a comma-separated-list of scripts to exclude.')
     parser.add_argument('--extended', action='store_true', help='run the extended test suite in addition to the basic tests')
     parser.add_argument('--help', '-h', '-?', action='store_true', help='print help text and exit')
@@ -289,7 +295,7 @@ def main():
     if not enable_bitcoind:
         print("No functional tests to run.")
         print("Rerun ./configure with --with-daemon and then make")
-        sys.exit(0)
+        sys.exit(1)
 
     # Build list of tests
     test_list = []
@@ -381,8 +387,9 @@ def main():
         subprocess.check_call([sys.executable, os.path.join(config["environment"]["SRCDIR"], 'test', 'functional', test_list[0].split()[0]), '-h'])
         sys.exit(0)
 
-    check_script_list(src_dir=config["environment"]["SRCDIR"], fail_on_warn=args.ci)
+    check_script_list(src_dir=config["environment"]["SRCDIR"])
     check_script_prefixes()
+    check_expected_skips()
 
     if not args.keepcache:
         shutil.rmtree("%s/test/cache" % config["environment"]["BUILDDIR"], ignore_errors=True)
@@ -406,6 +413,7 @@ def main():
         use_term_control=args.ansi,
         sanitizer_logs=args.sanitizer_logs,
         chain=args.chain,
+        allow_skips=args.allow_skips,
     )
 
 def parse_shard(value):
@@ -501,7 +509,7 @@ def read_sanitizer_reports(paths):
             text += "Sanitizer report {}:\n{}\n".format(path, f.read())
     return text
 
-def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=False, args=None, combined_logs_len=0, failfast=False, runs_ci, use_term_control, sanitizer_logs=None, chain=None):
+def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=False, args=None, combined_logs_len=0, failfast=False, runs_ci, use_term_control, sanitizer_logs=None, chain=None, allow_skips=False):
     args = args or []
 
     if sanitizer_logs:
@@ -561,6 +569,7 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
         timeout_duration=40 * 60 if runs_ci else float('inf'),  # in seconds
         use_term_control=use_term_control,
         sanitizer_logs=sanitizer_logs,
+        allow_skips=allow_skips,
     )
     start_time = time.time()
     test_results = []
@@ -573,6 +582,8 @@ def run_tests(*, test_list, src_dir, build_dir, tmpdir, jobs=1, enable_coverage=
         done_str = "{}/{} - {}{}{}".format(i + 1, test_count, BOLD[1], test_result.name, BOLD[0])
         if test_result.status == "Passed":
             logging.debug("%s passed, Duration: %s s" % (done_str, test_result.time))
+            if test_result.name in EXPECTED_SKIPS:
+                print("NOTE: %s is in EXPECTED_SKIPS but was not skipped" % test_result.name)
         elif test_result.status == "Skipped":
             logging.debug("%s skipped" % (done_str))
         else:
@@ -655,7 +666,7 @@ class TestHandler:
     Trigger the test scripts passed in via the list.
     """
 
-    def __init__(self, *, num_tests_parallel, tests_dir, tmpdir, test_list, flags, timeout_duration, use_term_control, sanitizer_logs=None):
+    def __init__(self, *, num_tests_parallel, tests_dir, tmpdir, test_list, flags, timeout_duration, use_term_control, sanitizer_logs=None, allow_skips=False):
         assert num_tests_parallel >= 1
         self.num_jobs = num_tests_parallel
         self.tests_dir = tests_dir
@@ -667,6 +678,7 @@ class TestHandler:
         self.jobs = []
         self.use_term_control = use_term_control
         self.sanitizer_logs = sanitizer_logs
+        self.allow_skips = allow_skips
         # The sanitizer report files already shown with their scripts.
         self.reported = set()
         # Whether the scripts get --nocleanup and the handler removes the test
@@ -723,10 +735,12 @@ class TestHandler:
                     log_out.close(), log_err.close()
                     if proc.returncode == TEST_EXIT_PASSED and stderr == "":
                         status = "Passed"
-                    elif proc.returncode == TEST_EXIT_SKIPPED:
+                    elif proc.returncode == TEST_EXIT_SKIPPED and (self.allow_skips or name in EXPECTED_SKIPS):
                         status = "Skipped"
                     else:
                         status = "Failed"
+                        if proc.returncode == TEST_EXIT_SKIPPED:
+                            stderr += "%s was skipped and is not in EXPECTED_SKIPS of test_runner.py (--allow-skips accepts every skip)\n" % name
                     if self.sanitizer_logs:
                         reports = sorted(glob.glob(os.path.join(glob.escape(self.sanitizer_logs), glob.escape(os.path.basename(testdir)) + ".*")))
                         if reports:
@@ -808,19 +822,26 @@ def check_script_prefixes():
         raise AssertionError("Some tests are not following naming convention!")
 
 
-def check_script_list(*, src_dir, fail_on_warn):
+def check_expected_skips():
+    """Stop the run with an error on an entry of EXPECTED_SKIPS that is not in
+    ALL_SCRIPTS."""
+    unknown = sorted(set(EXPECTED_SKIPS) - set(ALL_SCRIPTS))
+    if unknown:
+        print("%sERROR!%s In EXPECTED_SKIPS but not in the script lists of test_runner.py: %s" % (BOLD[1], BOLD[0], ", ".join(unknown)))
+        sys.exit(1)
+
+
+def check_script_list(*, src_dir):
     """Check scripts directory.
 
-    Check that there are no scripts in the functional tests directory which are
-    not being run by pull-tester.py."""
+    A Python file in the functional tests directory that is in neither
+    ALL_SCRIPTS nor NON_SCRIPTS stops the run with an error."""
     script_dir = src_dir + '/test/functional/'
     python_files = set([test_file for test_file in os.listdir(script_dir) if test_file.endswith(".py")])
-    missed_tests = list(python_files - set(map(lambda x: x.split()[0], ALL_SCRIPTS + NON_SCRIPTS)))
+    missed_tests = sorted(python_files - set(map(lambda x: x.split()[0], ALL_SCRIPTS + NON_SCRIPTS)))
     if len(missed_tests) != 0:
-        print("%sWARNING!%s The following scripts are not being run: %s. Check the test lists in test_runner.py." % (BOLD[1], BOLD[0], str(missed_tests)))
-        if fail_on_warn:
-            # On CI this warning is an error to prevent merging incomplete commits into master
-            sys.exit(1)
+        print("%sERROR!%s In none of the script lists of test_runner.py: %s" % (BOLD[1], BOLD[0], ", ".join(missed_tests)))
+        sys.exit(1)
 
 
 class RPCCoverage():

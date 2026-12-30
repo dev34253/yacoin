@@ -30,7 +30,9 @@
 #include "shlwapi.h"
 #endif
 
+#include <map>
 #include <memory>
+#include <type_traits>
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -188,9 +190,9 @@ bool parseBitcoinURI(QString uri, SendCoinsRecipient *out)
     //
     //    Cannot handle this later, because yacoin:// will cause Qt to see the part after // as host,
     //    which will lower-case it (and thus invalidate the address).
-    if(uri.startsWith("yacoin://", Qt::CaseInsensitive))
-    {
-        uri.replace(0, 10, "yacoin:");
+    const QString prefix("yacoin://");
+    if (uri.startsWith(prefix, Qt::CaseInsensitive)) {
+        uri.replace(0, prefix.length(), "yacoin:");
     }
     QUrl uriInstance(uri);
     return parseBitcoinURI(uriInstance, out);
@@ -599,40 +601,33 @@ bool SetStartOnSystemStartup(bool fAutoStart)
         CoInitialize(nullptr);
 
         // Get a pointer to the IShellLink interface.
-        IShellLink* psl = nullptr;
+        IShellLinkW* psl = nullptr;
         HRESULT hres = CoCreateInstance(CLSID_ShellLink, nullptr,
-            CLSCTX_INPROC_SERVER, IID_IShellLink,
+            CLSCTX_INPROC_SERVER, IID_IShellLinkW,
             reinterpret_cast<void**>(&psl));
 
         if (SUCCEEDED(hres))
         {
             // Get the current executable path
-            TCHAR pszExePath[MAX_PATH];
-            GetModuleFileName(nullptr, pszExePath, sizeof(pszExePath));
+            WCHAR pszExePath[MAX_PATH];
+            const DWORD exe_path_length = GetModuleFileNameW(nullptr, pszExePath, ARRAYSIZE(pszExePath));
 
             // Start client minimized
             QString strArgs = "-min";
             // Set -testnet /-regtest options
             strArgs += QString::fromStdString(strprintf(" -testnet=%d -regtest=%d", gArgs.GetBoolArg("-testnet", false), gArgs.GetBoolArg("-regtest", false)));
 
-#ifdef UNICODE
-            std::unique_ptr<TCHAR[]> args(new TCHAR[strArgs.length() + 1]);
-            // Convert the QString to TCHAR*
-            strArgs.toWCharArray(args.get());
-            // Add missing '\0'-termination to string
-            args[strArgs.length()] = '\0';
-#endif
-
             // Set the path to the shortcut target
-            psl->SetPath(pszExePath);
-            PathRemoveFileSpec(pszExePath);
+            // The length is 0 on an error, and the size of the buffer if the path does not fit
+            if (exe_path_length == 0 || exe_path_length == ARRAYSIZE(pszExePath) || FAILED(psl->SetPath(pszExePath))) {
+                psl->Release();
+                CoUninitialize();
+                return false;
+            }
+            PathRemoveFileSpecW(pszExePath);
             psl->SetWorkingDirectory(pszExePath);
             psl->SetShowCmd(SW_SHOWMINNOACTIVE);
-#ifndef UNICODE
-            psl->SetArguments(strArgs.toStdString().c_str());
-#else
-            psl->SetArguments(args.get());
-#endif
+            psl->SetArguments(strArgs.toStdWString().c_str());
 
             // Query IShellLink for the IPersistFile interface for
             // saving the shortcut in persistent storage.
@@ -673,7 +668,7 @@ fs::path static GetAutostartFilePath()
     std::string chain = ChainNameFromCommandLine();
     if (chain == CBaseChainParams::MAIN)
         return GetAutostartDir() / "yacoin.desktop";
-    return GetAutostartDir() / fs::PathFromString(strprintf("yacoin-%s.lnk", chain));
+    return GetAutostartDir() / fs::PathFromString(strprintf("yacoin-%s.desktop", chain));
 }
 
 bool GetStartOnSystemStartup()
@@ -695,6 +690,47 @@ bool GetStartOnSystemStartup()
     return true;
 }
 
+/** A quoted argument of the Exec key, as the Desktop Entry Specification describes it */
+static std::string QuoteExecArgument(const std::string& argument)
+{
+    // The quoting rule puts a backslash before the first four, and a value has two for each backslash
+    static const std::map<char, std::string> WRITTEN = {
+        {'"', R"(\\")"},
+        {'`', R"(\\`)"},
+        {'$', R"(\\$)"},
+        {'\\', R"(\\\\)"},
+        {'%', "%%"},
+        {'\n', R"(\n)"},
+        {'\t', R"(\t)"},
+        {'\r', R"(\r)"},
+    };
+    std::string quoted = "\"";
+    for (const char c : argument) {
+        const auto it = WRITTEN.find(c);
+        if (it == WRITTEN.end()) {
+            quoted += c;
+        } else {
+            quoted += it->second;
+        }
+    }
+    return quoted + "\"";
+}
+
+std::string AutostartFileContent(const std::string& exe_path, const std::string& chain)
+{
+    std::string content = "[Desktop Entry]\n";
+    content += "Type=Application\n";
+    if (chain == CBaseChainParams::MAIN) {
+        content += "Name=Yacoin\n";
+    } else {
+        content += strprintf("Name=Yacoin (%s)\n", chain);
+    }
+    content += strprintf("Exec=%s -min -testnet=%d -regtest=%d\n", QuoteExecArgument(exe_path), chain == CBaseChainParams::TESTNET, chain == CBaseChainParams::REGTEST);
+    content += "Terminal=false\n";
+    content += "Hidden=false\n";
+    return content;
+}
+
 bool SetStartOnSystemStartup(bool fAutoStart)
 {
     if (!fAutoStart)
@@ -711,17 +747,7 @@ bool SetStartOnSystemStartup(bool fAutoStart)
         fs::ofstream optionFile(GetAutostartFilePath(), std::ios_base::out|std::ios_base::trunc);
         if (!optionFile.good())
             return false;
-        std::string chain = ChainNameFromCommandLine();
-        // Write a bitcoin.desktop file to the autostart directory:
-        optionFile << "[Desktop Entry]\n";
-        optionFile << "Type=Application\n";
-        if (chain == CBaseChainParams::MAIN)
-            optionFile << "Name=Yacoin\n";
-        else
-            optionFile << strprintf("Name=Yacoin (%s)\n", chain);
-        optionFile << "Exec=" << pszExePath << strprintf(" -min -testnet=%d -regtest=%d\n", gArgs.GetBoolArg("-testnet", false), gArgs.GetBoolArg("-regtest", false));
-        optionFile << "Terminal=false\n";
-        optionFile << "Hidden=false\n";
+        optionFile << AutostartFileContent(pszExePath, ChainNameFromCommandLine());
         optionFile.close();
     }
     return true;
@@ -736,11 +762,23 @@ bool SetStartOnSystemStartup(bool fAutoStart)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreServices/CoreServices.h>
 
-LSSharedFileListItemRef findStartupItemInList(LSSharedFileListRef list, CFURLRef findUrl);
-LSSharedFileListItemRef findStartupItemInList(LSSharedFileListRef list, CFURLRef findUrl)
+/** Releases a Core Foundation object. std::unique_ptr calls it only for one that is not null. */
+struct CFReleaser {
+    void operator()(CFTypeRef object) const { CFRelease(object); }
+};
+template <typename T>
+using CFHolder = std::unique_ptr<std::remove_pointer_t<T>, CFReleaser>;
+
+static CFHolder<CFURLRef> CopyAppUrl()
+{
+    CFBundleRef bundle = CFBundleGetMainBundle();
+    return CFHolder<CFURLRef>(bundle ? CFBundleCopyBundleURL(bundle) : nullptr);
+}
+
+/** The item with the given URL, or null. It belongs to the snapshot. */
+static LSSharedFileListItemRef findStartupItemInList(CFArrayRef listSnapshot, CFURLRef findUrl)
 {
     // loop through the list of startup items and try to find the bitcoin app
-    CFArrayRef listSnapshot = LSSharedFileListCopySnapshot(list, nullptr);
     for(int i = 0; i < CFArrayGetCount(listSnapshot); i++) {
         LSSharedFileListItemRef item = (LSSharedFileListItemRef)CFArrayGetValueAtIndex(listSnapshot, i);
         UInt32 resolutionFlags = kLSSharedFileListNoUserInteraction | kLSSharedFileListDoNotMountVolumes;
@@ -771,25 +809,28 @@ LSSharedFileListItemRef findStartupItemInList(LSSharedFileListRef list, CFURLRef
 
 bool GetStartOnSystemStartup()
 {
-    CFURLRef bitcoinAppUrl = CFBundleCopyBundleURL(CFBundleGetMainBundle());
-    LSSharedFileListRef loginItems = LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr);
-    LSSharedFileListItemRef foundItem = findStartupItemInList(loginItems, bitcoinAppUrl);
-    return !!foundItem; // return boolified object
+    const CFHolder<CFURLRef> app_url = CopyAppUrl();
+    const CFHolder<LSSharedFileListRef> login_items(LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr));
+    const CFHolder<CFArrayRef> snapshot(login_items ? LSSharedFileListCopySnapshot(login_items.get(), nullptr) : nullptr);
+    return app_url && snapshot && findStartupItemInList(snapshot.get(), app_url.get());
 }
 
 bool SetStartOnSystemStartup(bool fAutoStart)
 {
-    CFURLRef bitcoinAppUrl = CFBundleCopyBundleURL(CFBundleGetMainBundle());
-    LSSharedFileListRef loginItems = LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr);
-    LSSharedFileListItemRef foundItem = findStartupItemInList(loginItems, bitcoinAppUrl);
+    const CFHolder<CFURLRef> app_url = CopyAppUrl();
+    const CFHolder<LSSharedFileListRef> login_items(LSSharedFileListCreate(nullptr, kLSSharedFileListSessionLoginItems, nullptr));
+    const CFHolder<CFArrayRef> snapshot(login_items ? LSSharedFileListCopySnapshot(login_items.get(), nullptr) : nullptr);
+    if (!app_url || !snapshot) return false;
 
+    LSSharedFileListItemRef foundItem = findStartupItemInList(snapshot.get(), app_url.get());
     if(fAutoStart && !foundItem) {
         // add bitcoin app to startup item list
-        LSSharedFileListInsertItemURL(loginItems, kLSSharedFileListItemBeforeFirst, nullptr, nullptr, bitcoinAppUrl, nullptr, nullptr);
+        const CFHolder<LSSharedFileListItemRef> added(LSSharedFileListInsertItemURL(login_items.get(), kLSSharedFileListItemBeforeFirst, nullptr, nullptr, app_url.get(), nullptr, nullptr));
+        return added != nullptr;
     }
     else if(!fAutoStart && foundItem) {
         // remove item
-        LSSharedFileListItemRemove(loginItems, foundItem);
+        LSSharedFileListItemRemove(login_items.get(), foundItem);
     }
     return true;
 }

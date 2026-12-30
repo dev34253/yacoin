@@ -24,6 +24,27 @@ example, to run just the getarg_tests verbosely:
 
 Run `test_bitcoin --help` for the full list.
 
+A suite declared with `*boost::unit_test::disabled()` is off by default: `test_bitcoin --list_content` prints it without a `*`,
+and it runs only when it is named. Each case of `initial_download_cases` needs a process of its own; `initial_download_tests` starts
+the program again for each of them. To run one directly:
+
+    test_bitcoin --run_test=initial_download_cases/no_tip
+
+`contrib/devtools/run-unit-suites.sh`, which runs the suites in CI and for `./dev.sh unit`, stops when a suite or a case is off by
+default, because it would not run. A suite whose cases another suite starts goes on its list `STARTED_SUITES`, with the suite that starts it.
+
+### GUI tests
+
+The tests that need Qt are in `src/qt/test/`, in the program `test_yacoin-qt`.
+It needs a build with the GUI, the wallet and the tests,
+and no display. Only the suite `settings_file_tests` writes a settings file, in a temporary directory; in the other
+tests the settings stay in memory. `make` builds the program only when it is named
+(`make -C src qt/test/test_yacoin-qt`). A new test file goes to `qt_test_test_yacoin_qt_SOURCES` in `src/Makefile.test.include`; the fixture
+`GuiWalletTestingSetup` (`src/qt/test/gui_test_setup.h`) holds a wallet and what a dialog needs. A case that may open a modal dialog
+needs a `DialogCloser` (`src/qt/test/gui_test_util.h`), or it waits for the user. `WaitUntil` in the same file runs the event loop until
+a condition holds, for at most 10 s. A step that may not return needs a `HangGuard`, which ends the program with status 1 and prints the
+case's name after 20 s; `WaitUntil` has one.
+
 ### Known defects
 
 A test that pins a known defect uses the known-failure checks of `known_failure.h` instead of asserting today's wrong value.
@@ -44,7 +65,7 @@ configure some other framework (we want as few impediments to creating
 unit tests as possible).
 
 The build system is setup to compile an executable called `test_bitcoin`
-that runs all of the unit tests.  The main source file is called
+that runs all of the unit tests but the GUI tests.  The main source file is called
 test_bitcoin.cpp. To add a new unit test file to our test suite you need 
 to add the file to `src/Makefile.test.include`. The pattern is to create 
 one test file for each class or source file for which you want to create 

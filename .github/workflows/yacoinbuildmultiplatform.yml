@@ -1179,7 +1179,8 @@ jobs:
     # depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt built
     # with gcc 15 and the release build's configure options, then every unit
     # test suite (unit-tests-gcc15 mode of the yacoin-build image, the
-    # Ubuntu 26.04 image's only mode; it prints the compilers it used).
+    # Ubuntu 26.04 image's only mode; it prints the compilers it used), then
+    # the GUI tests (ci/containers/gui-tests.sh in the same image).
     # Cached and saved like the build jobs, in a depends entry and a ccache
     # entry of its own. Publishes the ubuntu.26.04 image on master.
     runs-on: ubuntu-latest
@@ -1240,11 +1241,20 @@ jobs:
           mkdir -p "$GCC_CACHE"
           docker run --rm --init --name unit-tests-gcc15 -v "$GITHUB_WORKSPACE":/src -v "$GCC_CACHE":/cache \
             -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=250M "$IMAGE_TAG" unit-tests-gcc15
+      - name: build and run the GUI tests
+        # In the build directory of the step before; no display.
+        timeout-minutes: 10
+        env:
+          IMAGE_TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          docker run --rm --init --name gui-tests -v "$GITHUB_WORKSPACE":/src -v "$GCC_CACHE":/cache \
+            -e CCACHE_COMPRESS=1 -e CCACHE_MAXSIZE=250M \
+            --entrypoint /src/ci/containers/gui-tests.sh "$IMAGE_TAG"
       - name: stop the container and make the cache readable for saving and the logs for uploading
         if: always()
         run: |
           # A step timeout may kill docker run without stopping the container.
-          docker rm -f unit-tests-gcc15 2>/dev/null || true
+          docker rm -f unit-tests-gcc15 gui-tests 2>/dev/null || true
           if [ -d "$GCC_CACHE" ]; then sudo chown -R "$(id -u):$(id -g)" "$GCC_CACHE"; fi
           if [ -d build ]; then sudo chown -R "$(id -u):$(id -g)" build; fi
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25  # v5.1.0
@@ -1265,6 +1275,7 @@ jobs:
           name: unit-test-logs-gcc15
           path: |
             build/docker-*/unit-tests-gcc15/unit-test-logs/
+            build/docker-*/unit-tests-gcc15/gui-test-logs/
             build/docker-*/unit-tests-gcc15/config.log
           retention-days: 14
   unit-tests-clang19:

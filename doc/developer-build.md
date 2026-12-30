@@ -79,7 +79,7 @@ the first time) and runs one mode of it with this checkout mounted:
 ./dev.sh container functional-tests-asan     # the functional tests of functional-tests except those listed in test/sanitizer_suppressions/asan-excluded-scripts, under ASan/LSan/UBSan (see AddressSanitizer below)
 SANITIZE=undefined ./dev.sh container unit-tests-asan     # one leg of CI's unit-tests-asan: UBSan only (address: ASan and LSan only)
 FTEST_SHARD=2/2 ./dev.sh container functional-tests-asan  # one shard of CI's functional-tests-asan
-./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites
+./dev.sh container unit-tests-gcc15          # ubuntu.26.04 image: depends with Qt, yacoind, yacoin-cli, test_bitcoin and yacoin-qt with gcc 15, then all unit test suites (the GUI tests need a second command, see GUI tests below)
 ./dev.sh container unit-tests-clang19        # debian.13 image: depends without Qt, yacoind, yacoin-cli and test_bitcoin with clang 19, then all unit test suites
 ./dev.sh container compdb                    # debian.13 image: compile_commands.json for clangd (see Code intelligence below)
 ./dev.sh container static-analysis           # debian.13 image: clang-tidy and cppcheck, count lines per check; full reports in build/docker-debian.13/static-analysis/reports/
@@ -117,8 +117,9 @@ cross-arm64 images refuse `build` and `build-low-difficulty`.
   `build/docker-<image>/functional-tests/test/tmp/`. `warnings` writes the build's output to `build/docker-ubuntu.22.04/warnings/build.log`
   and prints the counts of `contrib/devtools/warning-count.py` (see `ci/containers/README.md`).
 - The `build` mode does what the CI release jobs do: depends with Qt into `depends/<host>/` in the checkout (not into the
-  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol and security checks of the
-  programs (`make -C src check-symbols` and `make -C src check-security`, see `doc/cross-compilation-with-depends-system.md`), and
+  shared cache of `./dev.sh depends`), configure in the source tree, make, the symbol check of the programs and the
+  security check of the programs and of the static libraries in `EXTRA_LIBRARIES` of `src/Makefile.am` that they link
+  (`make -C src check-symbols` and `make -C src check-security`, see `doc/cross-compilation-with-depends-system.md`), and
   `make install` into `release-root/`. `build-low-difficulty` does the same with
   `--enable-low-difficulty-for-development` and then runs all unit test suites of that build's `src/test/test_bitcoin` and the
   functional test scripts listed in `test/functional/regtest-excluded-scripts`, as the CI job `build-low-difficulty` does;
@@ -338,8 +339,11 @@ the same paths. To clear the cache, remove the directory; the next
 
 ### Unit tests in parallel
 
-`./dev.sh unit` lists the Boost test suites and runs each in its own process
-(`UNIT_JOBS`, default: `JOBS`). The test fixtures create their data
+`./dev.sh unit` lists the Boost test suites that are on by default and runs each
+in its own process (`contrib/devtools/run-unit-suites.sh`; `UNIT_JOBS`, default:
+`JOBS`). A suite that is off by default runs when it or one of its cases is named
+(`./dev.sh unit <suite>/<case>`). The runner sets `TEST_BITCOIN_PROGRAM` to the
+path of the test program. The test fixtures create their data
 directories under the temp directory, so every process gets its own `TMPDIR`.
 The suites don't use network ports or other shared state. Results are the
 same as a serial run. Per-suite logs and `summary.txt` are written to
@@ -355,6 +359,21 @@ debugging, such as a log level, need `test_bitcoin` run directly with its
 options (see `src/test/README.md`). In `test_bitcoin`, a node shutdown request
 (`StartShutdown`, for example after a failed release-mode assertion) prints a
 message to stderr and ends the process with a failure status.
+
+### GUI tests
+
+`src/qt/test/test_yacoin-qt` holds the tests that need Qt.
+`make` builds it only when it is named, and `make install` does not
+install it. It needs a build with the GUI, the wallet and the tests, and no display. These commands build and run it as CI's
+`unit-tests-gcc15` job does:
+
+```sh
+./dev.sh container unit-tests-gcc15
+docker run --rm --init -v "$PWD":/src --entrypoint /src/ci/containers/gui-tests.sh "$(ci/containers/run.sh --print-tag ubuntu.26.04)"
+```
+
+The second command can be repeated after a change, and takes suites to run as arguments (e.g. `editaddressdialog_tests`). The logs are in
+`build/docker-ubuntu.26.04/unit-tests-gcc15/gui-test-logs/`. The files it writes belong to root until the next `./dev.sh container` run.
 
 ### AddressSanitizer, LeakSanitizer and UBSan
 
@@ -385,7 +404,8 @@ reason in a comment above it (`#` starts a comment). `run-unit-suites.sh
 cases of their suites still run, and the other unit test runs (`./dev.sh unit`,
 the `unit-tests`, `unit-tests-tsan` and coverage jobs) run them as usual. A
 listed case that is not a test case of `test_bitcoin` fails the run before any
-suite runs. `run-unit-suites.sh` runs under bash 3.2 and newer; `--exclude-cases`
+suite runs. A case of a suite that is off by default cannot be listed; list the
+case that starts it. `run-unit-suites.sh` runs under bash 3.2 and newer; `--exclude-cases`
 needs bash 4 or newer and is refused under an older bash.
 
 CI runs the same sanitizers, runtime options and left-out list in the
@@ -509,12 +529,20 @@ error. The sharded CI jobs (`functional-tests-asan`, `coverage-functional-1`
 and `-2`) use it through `FTEST_SHARD`. A selection that ends without a
 script (for example `--include-file L --exclude-file L`, only names that are
 no script of the runner, or a `--filter` that matches none) fails the run.
+A Python file in `test/functional/` that is in none of the runner's lists
+(`BASE_SCRIPTS`, `EXTENDED_SCRIPTS`, and `NON_SCRIPTS` for files that are no
+test scripts) stops a run with an error before its first script. `--ci`
+interrupts a script that runs longer than 40 minutes; without it a script has
+no time limit.
 
-A script fails when it exits with a code other than 0 and 77 (77: skipped),
-when it exits with 0 but writes to stderr, or when it has a sanitizer report
-(see "AddressSanitizer, LeakSanitizer and UBSan" above), whatever its exit
-code. The runner prints
-its stdout and stderr under a header with its exit code,
+A script fails when it exits with a code other than 0, when it exits with 0
+but writes to stderr, or when it has a sanitizer report (see
+"AddressSanitizer, LeakSanitizer and UBSan" above), whatever its exit code. A
+script that skips itself (exit code 77) fails as well, unless it is in
+`EXPECTED_SKIPS` of `test_runner.py`; for a build without an optional part,
+`--allow-skips` lets every script skip itself (`./dev.sh ftest --allow-skips`).
+A build without `yacoind` fails the run. The runner prints
+the stdout and stderr of a failed script under a header with its exit code,
 `<script> failed (exit code N), Duration: T s`; a script ended by a signal
 shows the negative code and the signal's name (`exit code -15, signal
 SIGTERM`). A failed script keeps its test directory (`test_framework.log` and
@@ -667,9 +695,11 @@ tolerance, the recorded overall unit line coverage of `src/`, the tiers
 of lines from unit and functional tests together and 50 % from unit tests),
 and one entry per file, or per named functions of a file, with a target and a
 `met` flag, or with recorded values. Entries are grouped: `tier-1`, `tier-2`,
-`guarded` (files already at the Tier 1 target; they must be recorded as met)
-and `prerequisite` (further files with their own targets). It is strict JSON
-and holds nothing else.
+`guarded` (files already at the Tier 1 target; they must be recorded as met),
+`prerequisite` (further files with their own targets) and `consensus` (the
+recorded unit branch values of 18 consensus-critical files, each beside the
+file's entry with a target). An entry whose code has no branches says so with
+`"no_branches": true`. The file is strict JSON and holds nothing else.
 `contrib/devtools/coverage-check.py` checks the tracefiles against it:
 
 ```sh
@@ -684,10 +714,17 @@ when a recorded value (or the overall value) is more than the tolerance (0.1
 percentage point) below the recorded value. It only reports entries below
 their target, entries that meet their target but are not recorded as met
 ("record as met"), and recorded values that rose by at least the tolerance
-("record the new value"). A metric with nothing instrumented (no branches)
-counts as met. Recording is manual: the change that meets a target sets
-`"met": true`, and the one that raises a recorded value writes the new value,
-in the same change.
+("record the new value"). It also **fails** when the tracefiles have no data
+for a metric an entry names or for the overall value, and when an entry marked
+`"no_branches": true` has branches. Recording is manual: the change that meets
+a target sets `"met": true`, and the one that raises a recorded value writes
+the new value, in the same change.
+
+A file's recorded unit branch value may be lowered only when tested dead code
+is deleted, no branch outside the deleted code loses a hit, and the file stays
+at its tier's target; the pull request's description gives the arithmetic
+(covered and total branches, before and after). Any other fall needs a test,
+not a lower number.
 
 A function target, and `--per-function`, count the lines and branches inside
 each function's extent as gcov reports it (`*_functions.json`), so a lambda's
@@ -763,3 +800,5 @@ Each line says when and on which state of `master` it was measured.
   - `UNIT_JOBS`: parallel unit test suites, default `JOBS`.
   - `FTEST_JOBS`: parallel functional test scripts, default 4 (`ftest` and
     `cov`).
+  - `FTEST_TIMEOUT_FACTOR`: the `--timeout-factor` of the functional test
+    scripts of `cov` and of the container mode `cov-functional`, default 4.

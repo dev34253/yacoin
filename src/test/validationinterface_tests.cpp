@@ -233,4 +233,14 @@ BOOST_AUTO_TEST_CASE(register_and_unregister_on_several_threads)
     }
 }
 
+/* Without a registered scheduler there is nothing to unregister or to flush: the calls return */
+BOOST_FIXTURE_TEST_CASE(calls_without_scheduler, BasicTestingSetup)
+{
+    CountingInterface listener;
+    UnregisterValidationInterface(&listener);
+    UnregisterAllValidationInterfaces();
+    GetMainSignals().FlushBackgroundCallbacks();
+    CheckEach(listener, 0, "without a scheduler");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

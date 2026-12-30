@@ -6,11 +6,25 @@
 #include "rpc/client.h"
 
 #include "base58.h"
+#include "chainparams.h"
 #include "core_io.h"
+#include "fs.h"
 #include "netbase.h"
+#include "util.h"
 #include "utilstrencodings.h"
 
 #include "test/test_bitcoin.h"
+
+#include <fstream>
+#include <functional>
+
+#ifndef WIN32
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <boost/test/unit_test.hpp>
 
@@ -341,6 +355,23 @@ BOOST_AUTO_TEST_CASE(rpc_convert_values_generatetoaddress)
     BOOST_CHECK_EQUAL(result[2].get_int(), 9);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_client_timeout)
+{
+    const std::string option = "-rpcclienttimeout";
+    {
+        ArgGuard not_set(option);
+        BOOST_CHECK_EQUAL(GetHTTPClientTimeout(), 900);
+    }
+    const int five_years = 157784760;
+    const std::vector<std::pair<std::string, int>> cases = {
+        {"1", 1}, {"900", 900}, {"0", five_years}, {"-1", five_years}, {"-5", five_years}};
+    for (const auto& [value, timeout] : cases) {
+        ArgGuard guard(option, value);
+        BOOST_CHECK_MESSAGE(GetHTTPClientTimeout() == timeout,
+            option + "=" + value + " gives " + std::to_string(GetHTTPClientTimeout()));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(rpc_table_list_commands)
 {
     // A new table holds the four control commands; appended commands are
@@ -363,5 +394,57 @@ BOOST_AUTO_TEST_CASE(rpc_table_list_commands)
     BOOST_CHECK(table.listCommands() == expected);
     BOOST_CHECK(table["alpha"] == &alpha);
 }
+
+#ifndef WIN32
+/** Runs two calls in a child process. In the first one the path of debug.log cannot be built: a
+ * file stands at the chain's data directory. Returns 0 if the first call threw and the second one
+ * was answered, 1 if the first call did not throw, 2 if the second one threw or gave no list of
+ * active commands, and minus the number of the signal that ended the child otherwise. The child
+ * ends after 30 seconds at the latest, by SIGALRM. */
+static int CallAfterFailure(const fs::path& data_dir, const std::function<UniValue()>& call)
+{
+    fs::create_directories(data_dir);
+    std::ofstream(data_dir / "regtest") << "not a directory";
+    fflush(nullptr);
+    const pid_t pid = fork();
+    BOOST_REQUIRE(pid >= 0);
+    if (pid == 0) {
+        signal(SIGALRM, SIG_DFL);
+        alarm(30);
+        if (RPCIsInWarmup(nullptr)) SetRPCWarmupFinished();
+        SelectParams(CBaseChainParams::REGTEST);
+        gArgs.ForceSetArg("-datadir", fs::PathToString(data_dir));
+        ClearDatadirCache();
+        int status = 1;
+        try {
+            call();
+        } catch (...) {
+            status = 2;
+        }
+        if (status == 2) {
+            try {
+                if (find_value(call(), "active_commands").isArray()) status = 0;
+            } catch (...) {
+            }
+        }
+        _exit(status);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        BOOST_REQUIRE_EQUAL(errno, EINTR);
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
+}
+
+/* getrpcinfo answers after a call that threw while it built its answer */
+BOOST_AUTO_TEST_CASE(rpc_getrpcinfo_after_failure)
+{
+    JSONRPCRequest request;
+    request.strMethod = "getrpcinfo";
+    request.params = UniValue(UniValue::VARR);
+    BOOST_CHECK_EQUAL(CallAfterFailure(pathTemp / "handler", [&] { return tableRPC["getrpcinfo"]->actor(request); }), 0);
+    BOOST_CHECK_EQUAL(CallAfterFailure(pathTemp / "execute", [&] { return tableRPC.execute(request); }), 0);
+}
+#endif
 
 BOOST_AUTO_TEST_SUITE_END()

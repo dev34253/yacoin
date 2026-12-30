@@ -21,11 +21,14 @@ one entry per file (or per named functions of a file). An entry has either a
 target (a tier name or {metric: percent}) and a "met" flag, or recorded values
 ({metric: percent}). Entries of the group "guarded" are files already at their
 target and must have "met": true. Metrics: unit_lines, unit_branches, all_lines,
-all_branches. A metric with nothing instrumented counts as met.
+all_branches. "no_branches": true marks an entry whose code has no branches; its
+branch metrics are then not checked.
 
 The check fails (exit status 1) if an entry recorded as met is below its target
 (no tolerance), or if a recorded value or an overall value (over all files
-under src/) is more than the tolerance below the value recorded. It reports,
+under src/) is more than the tolerance below the value recorded. It also fails
+if the tracefiles have no data for a metric an entry names or for an overall
+value, or have branches for an entry marked as without. It reports,
 without failing, entries below their target, entries that meet their target
 but are not recorded as met, and recorded values that rose by at least the
 tolerance. Bad input (a missing or malformed file, a negative count in a
@@ -62,6 +65,7 @@ DEFAULT_TARGETS = os.path.join(REPO_ROOT, "contrib", "devtools", "coverage-targe
 METRICS = ("unit_lines", "unit_branches", "all_lines", "all_branches")
 METRIC_TEXT = {"unit_lines": "unit lines", "unit_branches": "unit branches",
                "all_lines": "all lines", "all_branches": "all branches"}
+LOWERING = "; when a recorded branch value may be lowered: doc/developer-build.md, \"Coverage targets\""
 # Comparisons of percentages allow for floating point rounding only.
 EPS = 1e-9
 
@@ -299,9 +303,10 @@ class Targets:
 
 
 class Entry:
-    def __init__(self, group, file, functions, tier, target, met, recorded):
+    def __init__(self, group, file, functions, tier, target, met, recorded, no_branches):
         self.group, self.file, self.functions = group, file, functions
         self.tier, self.target, self.met, self.recorded = tier, target, met, recorded
+        self.no_branches = no_branches
 
 
 def _is_percent(v):
@@ -334,14 +339,14 @@ def load_targets(path):
     if not isinstance(data["tiers"], dict):
         raise InputError("%s: tiers must be an object" % path)
     tiers = {name: _metrics(value, "%s: tier %s" % (path, name)) for name, value in data["tiers"].items()}
-    if not isinstance(data["files"], list):
-        raise InputError("%s: files must be a list" % path)
+    if not isinstance(data["files"], list) or not data["files"]:
+        raise InputError("%s: files must be a non-empty list" % path)
     entries, seen = [], set()
     for n, e in enumerate(data["files"]):
         where = "%s: files[%d]" % (path, n)
         if not isinstance(e, dict):
             raise InputError("%s: expected an object" % where)
-        unknown = set(e) - {"group", "file", "functions", "target", "met", "recorded"}
+        unknown = set(e) - {"group", "file", "functions", "target", "met", "recorded", "no_branches"}
         if unknown:
             raise InputError("%s: unknown keys %s" % (where, ", ".join(sorted(unknown))))
         for k in ("group", "file"):
@@ -370,13 +375,16 @@ def load_targets(path):
             if "met" in e:
                 raise InputError("%s: met belongs to an entry with a target" % where)
             recorded = _metrics(e["recorded"], where + ": recorded")
+        if "no_branches" in e and (e["no_branches"] is not True
+                                   or not any(m.endswith("_branches") for m in target or recorded)):
+            raise InputError("%s: no_branches must be true, on an entry that names a branch metric" % where)
         if e["group"] == "guarded" and met is not True:
             raise InputError("%s: a guarded file is at its target: it needs a target and met: true" % where)
         key = (e["file"], tuple(functions or ()), "target" if target else "recorded")
         if key in seen:
             raise InputError("%s: a second %s entry for %s" % (where, key[2], e["file"]))
         seen.add(key)
-        entries.append(Entry(e["group"], e["file"], functions, tier, target, met, recorded))
+        entries.append(Entry(e["group"], e["file"], functions, tier, target, met, recorded, "no_branches" in e))
     return Targets(float(tolerance), overall, tiers, entries)
 
 
@@ -425,7 +433,22 @@ def _fmt(value):
 
 def _exact(hit, found):
     """For failure, notice and overall lines: the counts and two decimals rounded down, so a value below a target never reads as equal to it."""
+    if not found:
+        return cell(hit, found)
     return "%.2f %% (%d/%d)" % (math.floor(percent(hit, found) * 100 + 1e-6) / 100, hit, found)
+
+
+def data_problem(entry, unit, total):
+    """(status, text) if the tracefiles have no data for a metric of the entry, or
+    branches although the entry is marked as without; otherwise None."""
+    if entry.no_branches and (unit.branches_found or total.branches_found):
+        return "FAIL: has branches", ("marked as without branches, but the tracefile has some (unit %d, all %d)"
+                                      % (unit.branches_found, total.branches_found))
+    missing = [METRIC_TEXT[m] for m in entry.target or entry.recorded
+               if not metric_value(m, unit, total)[1] and not (entry.no_branches and m.endswith("_branches"))]
+    text = "no data for %s in the tracefile: check the capture" % ", ".join(missing)
+    text += ", or give an entry of code without branches \"no_branches\": true" if "branches" in text else ""
+    return ("FAIL: no data", text) if missing else None
 
 
 def check(targets, unit, total, extents):
@@ -436,6 +459,7 @@ def check(targets, unit, total, extents):
         ranges = function_ranges(e, extents) if e.functions else None
         us, as_ = stats(ucov, ranges), stats(acov, ranges)
         label = e.file + (" [%s]" % ", ".join(e.functions) if e.functions else "")
+        problem = data_problem(e, us, as_)
         failed = False
         if e.target is not None:
             below = []
@@ -445,7 +469,9 @@ def check(targets, unit, total, extents):
                 if value is not None and value < want - EPS:
                     below.append("%s %s < %.2f" % (METRIC_TEXT[metric], _exact(*counts), want))
             target_text = e.tier or ", ".join("%s >= %s" % (METRIC_TEXT[m], _fmt(v)) for m, v in e.target.items())
-            if e.met and below:
+            if problem:
+                pass
+            elif e.met and below:
                 status, failed = "FAIL: below target", True
                 failures.append("%s: recorded as met, but %s" % (label, "; ".join(below)))
             elif e.met:
@@ -456,25 +482,31 @@ def check(targets, unit, total, extents):
                 status = "record as met"
                 notices.append("%s: meets its target (%s); record as met" % (label, target_text))
         else:
-            fell, rose = [], []
+            fell, rose, rule = [], [], ""
             for metric, rec in e.recorded.items():
                 counts = metric_value(metric, us, as_)
                 value = percent(*counts)
                 if value is None:
-                    continue
+                    continue    # data_problem reports it, if it is not marked
                 if value < rec - tol - EPS:
+                    rule = LOWERING if metric == "unit_branches" else rule
                     fell.append("%s %s, recorded %.2f" % (METRIC_TEXT[metric], _exact(*counts), rec))
                 elif value >= rec + tol - EPS:
                     rose.append("%s %s, recorded %.2f" % (METRIC_TEXT[metric], _exact(*counts), rec))
             target_text = ", ".join("%s %s recorded" % (METRIC_TEXT[m], _fmt(v)) for m, v in e.recorded.items())
-            if fell:
+            if problem:
+                pass
+            elif fell:
                 status, failed = "FAIL: fell", True
-                failures.append("%s: fell more than %s points: %s" % (label, _fmt(tol), "; ".join(fell)))
+                failures.append("%s: fell more than %s points: %s%s" % (label, _fmt(tol), "; ".join(fell), rule))
             elif rose:
                 status = "record the new value"
                 notices.append("%s: rose: %s; record the new value" % (label, "; ".join(rose)))
             else:
                 status = "ok"
+        if problem:
+            status, failed = problem[0], True
+            failures.append("%s: %s" % (label, problem[1]))
         rows.append(Row(e.group, e.file, e.functions, us, as_, target_text, status, failed))
 
     # Overall: every file under src/ of the tracefiles.
@@ -486,7 +518,8 @@ def check(targets, unit, total, extents):
         value = percent(hit, found)
         status = "ok"
         if value is None:
-            pass
+            status = "FAIL: no data"
+            failures.append("overall %s of src/: no data in the tracefile, recorded %.2f" % (METRIC_TEXT[metric], rec))
         elif value < rec - tol - EPS:
             status = "FAIL: fell"
             failures.append("overall %s of src/: %s, recorded %.2f: more than %s points below"

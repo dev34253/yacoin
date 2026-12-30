@@ -5,6 +5,7 @@
 
 #include "rpc/server.h"
 
+#include "addrman.h"
 #include "chainparams.h"
 #include "clientversion.h"
 #include "core_io.h"
@@ -21,6 +22,8 @@
 #include "utilstrencodings.h"
 #include "version.h"
 #include "warnings.h"
+
+#include <algorithm>
 
 #include <univalue.h>
 
@@ -66,29 +69,24 @@ UniValue ping(const JSONRPCRequest& request)
     return NullUniValue;
 }
 
-struct addrManItemSort 
-{
-    bool operator()(const CAddrInfo &leftItem, const CAddrInfo &rightItem) 
-    {
-        int64_t 
-            nTime = GetTime();
-
-        return leftItem.GetChance(nTime) > rightItem.GetChance(nTime);
-    }
-};
-
 UniValue getaddrmaninfo(const JSONRPCRequest& request)
 {
     if (request.fHelp || request.params.size() > 1)
         throw std::runtime_error(
             "getaddrmaninfo [networkType]\n"
-            "Returns a dump of addrman data.");
+            "Returns a dump of addrman data: all entries except those of low quality.");
+
+    if (!g_connman)
+        throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer functionality missing or disabled");
 
     // Get a full list of "online" address items
     std::vector<CAddrInfo> vAddr = g_connman->GetAddressesInfo();
 
     // Sort by the GetChance result backwardly
-    sort(vAddr.begin(), vAddr.end(), addrManItemSort());
+    const int64_t now = GetTime();
+    std::sort(vAddr.begin(), vAddr.end(), [now](const CAddrInfo& left, const CAddrInfo& right) {
+        return left.GetChance(now) > right.GetChance(now);
+    });
 
     std::string strFilterNetType = "";
 
@@ -123,7 +121,7 @@ UniValue getaddrmaninfo(const JSONRPCRequest& request)
         if (strFilterNetType.size() != 0 && strNetType != strFilterNetType)
             continue;
 
-        addrManItem.push_back(Pair("chance", addr.GetChance(GetTime())));
+        addrManItem.push_back(Pair("chance", addr.GetChance(now)));
         addrManItem.push_back(Pair("type", strNetType));
         addrManItem.push_back(Pair("time", DateTimeStrFormat("%Y-%m-%d %H:%M:%S", addr.nTime) ) );
 

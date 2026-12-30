@@ -8,19 +8,23 @@
 # ccache and cache leave an image named *.arm64 out with a SKIP line, and on
 # a Docker that reports an architecture other than amd64 an image named
 # *.cross-arm64; ccache and cache leave the arm64 image out on an arm64 Docker
-# too, and cache the cross-arm64 image on an amd64 one):
+# too, and cache the cross-arm64 image on an amd64 one; an empty LIST and a
+# name in it that is no step are refused):
 #   lint    bash -n and shellcheck --severity=warning on the scripts of
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
 #           and coverage-capture.sh, ci/depends-sources.sh, the image
 #           action's registry-state.sh), no grep -q at the end of a pipe in
-#           them (pipefail and SIGPIPE), actionlint on .github/workflows/*.yml
-#           (its shellcheck on the run: scripts at the same severity), the
+#           them (pipefail and SIGPIPE), no other shell script under ci/,
+#           .github/ and contrib/devtools/ (lint-tree.py), actionlint on
+#           .github/workflows/*.yml and *.yaml (its shellcheck on the run:
+#           scripts at the same severity) and, with the pipe check, on the
+#           steps of the composite actions, whose shell is bash, the
 #           versions of both tools, and every uses: under .github/ names a
 #           local action or a published action by full commit SHA with its
 #           version in a comment (first on planted copies, each with its
 #           expected result: an archive with another SHA-256 refused; a
 #           warning of shellcheck, workflow errors and a grep -q in dev.sh
-#           and run-unit-suites.sh reported; notes passed); lint-tree.py after
+#           and run-unit-suites.sh and in an action reported; notes passed); lint-tree.py after
 #           its tests (in src/: include guards and using namespace in headers
 #           less lint-allow.txt, Boost includes; doc/assets-attribution.txt:
 #           paths, license files), ruff on the Python files of
@@ -97,7 +101,8 @@
 #           seccomp option for unit-tests-tsan only and CCACHE_DISABLE=1 for
 #           the sanitizer modes (unit-tests-asan, unit-tests-tsan,
 #           fuzz-corpus, functional-tests-asan) only and passing SANITIZE,
-#           FTEST_SHARD and STATIC_ANALYSIS_TIMEOUT on when set (stub docker), run.sh passing the
+#           FTEST_SHARD, FTEST_TIMEOUT_FACTOR and
+#           STATIC_ANALYSIS_TIMEOUT on when set (stub docker), run.sh passing the
 #           macOS image's build-arm64 mode on, no mode for its build mode,
 #           and refusing build-arm64 for the Windows image (first on
 #           planted copies of run.sh, each failing its named check), cov
@@ -144,7 +149,8 @@
 #           one holding "," or "=" refused
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
-#   smoke   tools present (ccache as /usr/bin/ccache with the system config
+#   smoke   tools present (bison in the Ubuntu 22.04 and gperf in the 26.04
+#           image, then each removed in the container; ccache as /usr/bin/ccache with the system config
 #           /etc/ccache.conf; bear, clangd-19, clang-format-19, clang-tidy-19,
 #           run-clang-tidy-19 and cppcheck in the Debian 13 image (their
 #           version lines printed), and file, llvm-lipo, llvm-otool, clang, ld64.lld
@@ -369,14 +375,23 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=run.sh
 source "$HERE/run.sh"
 
+STEPS=(lint format tag static depends openssl devsh build smoke ccache cache)
 steps=lint,format,tag,static,depends,openssl,devsh,build,smoke,ccache
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --steps) steps="$2"; shift 2 ;;
+        --steps)
+            [[ -n "${2:-}" ]] || { echo "--steps needs a comma-separated list of steps" >&2; exit 2; }
+            steps="$2"; shift 2 ;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         -*) echo "unknown option '$1'" >&2; exit 2 ;;
         *) break ;;
     esac
+done
+[[ ",$steps," != *,,* ]] || { echo "empty step name in '--steps $steps'" >&2; exit 2; }
+mapfile -t -d , step_names < <(printf '%s' "$steps")
+for s in "${step_names[@]}"; do
+    [[ " ${STEPS[*]} " == *" $s "* && "$s" != *" "* ]] ||
+        { known="${STEPS[*]}"; echo "unknown step '$s' (known: ${known// /, })" >&2; exit 2; }
 done
 if [[ $# -gt 0 ]]; then
     images=("$@")
@@ -438,7 +453,7 @@ LINT_SCRIPTS=(ci/containers/entrypoint.sh ci/containers/entrypoint.windows.sh ci
               ci/containers/run.sh ci/containers/clangd.sh ci/containers/parity.sh ci/containers/check.sh
               ci/containers/image-tag.sh ci/containers/test-image-tag.sh ci/containers/all-jobs-passed.sh
               ci/containers/macos-arm64-tests.sh ci/containers/macos-arm64-choose-run.sh
-              ci/containers/macos-arm64-watch-runner.sh ci/containers/dist-check.sh dev.sh contrib/devtools/run-unit-suites.sh
+              ci/containers/macos-arm64-watch-runner.sh ci/containers/dist-check.sh ci/containers/gui-tests.sh dev.sh contrib/devtools/run-unit-suites.sh
               .github/actions/yacoin-build-image/registry-state.sh ci/depends-sources.sh
               contrib/devtools/coverage-capture.sh)
 # The commands of the lint step; actionlint runs shellcheck over the run:
@@ -526,19 +541,21 @@ lint_tools() {
         _ "$SHELLCHECK_ARCHIVE" "$ACTIONLINT_ARCHIVE" "$SHELLCHECK_VERSION" "$RUFF_ARCHIVE" "$@"
 }
 
-# lint_pipes <root>: prints "<script>:<line>: <text>" for each grep -q at the
-# end of a pipe in the scripts of LINT_SCRIPTS under <root>. Under pipefail,
+# lint_pipes <root> <file>...: prints "<file>:<line>: <text>" for each grep -q
+# at the end of a pipe in the files under <root>. Under pipefail,
 # grep -q may exit on the first match, the command before it gets SIGPIPE and
 # the pipe reads as no match. A pipe continued on the next line counts too;
-# comments do not.
+# comments and YAML's "<key>: |" do not. Without a file it prints that it has
+# none.
 lint_pipes() {
+    (( $# > 1 )) || { echo "no files to check"; return 1; }
     (cd "$1" && awk '
         FNR == 1 { prev = "" }
-        { line = $0; if (prev ~ /(^|[^|])\|[[:space:]]*$/) line = "|" line; prev = $0 }
+        { line = $0; if (prev ~ /(^|[^|])\|[[:space:]]*$/ && prev !~ /^[- ]*[a-z]+: *\|$/) line = "|" line; prev = $0 }
         $0 !~ /^[[:space:]]*#/ &&
         line ~ /(^|[^|])\|[[:space:]]*grep[[:space:]]+(-[A-Za-z]+[[:space:]]+)*(-[A-Za-z]*q|--quiet|--silent)/ {
             print FILENAME ":" FNR ": " $0
-        }' "${LINT_SCRIPTS[@]}")
+        }' "${@:2}")
 }
 
 # lint_archive_plant <archive>: a copy of the archives with <archive>
@@ -630,7 +647,7 @@ lint_pipe_plant() {
     line="printf 'x\\n' $bar grep -q x"
     echo "$line" >> "$dir/$1"
     want="$1:$(wc -l < "$dir/$1"): $line"
-    out=$(lint_pipes "$dir" 2>&1) || true
+    out=$(lint_pipes "$dir" "${LINT_SCRIPTS[@]}" 2>&1) || true
     [[ "$out" == "$want" ]] && pass "lint: the pipe check reports a planted grep -q in $1: $out" ||
         fail "lint: the pipe check on a planted grep -q in $1 gives '$out', want '$want'"
 }
@@ -641,6 +658,8 @@ step_lint() {
         [[ -f "$ROOT/$f" ]] || { fail "lint: $f of LINT_SCRIPTS is missing"; missing=1; }
     done
     (( missing )) || pass "lint: the ${#LINT_SCRIPTS[@]} scripts of LINT_SCRIPTS exist"
+    out=$("${LINT_TREE[@]}" --root "$ROOT" shell-scripts "${LINT_SCRIPTS[@]}" 2>&1) && missing=0 || missing=$?
+    lint_report "$missing" "$out"
     if ! docker info > /dev/null 2>&1; then
         fail "lint: docker info fails; shellcheck, actionlint and ruff run in a container"
         tools=0
@@ -661,12 +680,18 @@ step_lint() {
     fi
     lint_pipe_plant dev.sh
     lint_pipe_plant contrib/devtools/run-unit-suites.sh
+    out=$(lint_pipes "$ROOT" < /dev/null 2>&1) || true
+    [[ "$out" == "no files to check" ]] && pass "lint: the pipe check reports a call without files" ||
+        fail "lint: the pipe check without files gives '$out'"
+    out=$(lint_report 0 "neither")
+    [[ "$out" == "FAIL  lint: "*": neither" ]] && pass "lint: an output without a PASS or FAIL line fails" ||
+        fail "lint: an output without a PASS or FAIL line gives '$out'"
 
     for f in "${LINT_SCRIPTS[@]}"; do
         bash -n "$ROOT/$f" && pass "lint: bash -n $f" || fail "lint: bash -n $f"
     done
     lint_source "$archives" "$tools"
-    out=$(lint_pipes "$ROOT" 2>&1) || true
+    out=$(lint_pipes "$ROOT" "${LINT_SCRIPTS[@]}" 2>&1) || true
     if [[ -z "$out" ]]; then
         pass "lint: no grep -q at the end of a pipe in ${#LINT_SCRIPTS[@]} scripts"
     else
@@ -697,32 +722,91 @@ lint_tool_cases() {
     [[ "$out" == "ruff $RUFF_VERSION" ]] && pass "lint: ruff version $RUFF_VERSION" ||
         fail "lint: ruff --version gives '$out', want ruff $RUFF_VERSION"
     lint_ruff_plant "$1"
+    lint_yaml_plant "$1"
 }
 
 # lint_tools_on_tree <archive dir>: shellcheck on the scripts of LINT_SCRIPTS
-# and actionlint on .github/workflows/*.yml, one FAIL line per finding.
+# and actionlint on the workflows and actions, one FAIL line per finding.
 lint_tools_on_tree() {
-    local archives="$1" f out st workflows=()
+    local archives="$1" f out st
     out=$(lint_tools "$archives" "$ROOT" "${LINT_SHELLCHECK[@]}" "${LINT_SCRIPTS[@]}" 2>&1) && st=0 || st=$?
     if [[ "$st" == 0 && -z "$out" ]]; then
         pass "lint: shellcheck --severity=warning ${LINT_SCRIPTS[*]}"
     else
         while IFS= read -r f; do fail "lint: shellcheck (status $st): $f"; done <<< "$out"
     fi
-    mapfile -t workflows < <(cd "$ROOT" && printf '%s\n' .github/workflows/*.yml)
-    out=$(lint_tools "$archives" "$ROOT" "${LINT_ACTIONLINT[@]}" "${workflows[@]}" 2>&1) && st=0 || st=$?
-    if [[ "$st" == 0 && -z "$out" ]]; then
-        pass "lint: actionlint ${workflows[*]}"
-    else
-        while IFS= read -r f; do fail "lint: actionlint (status $st): $f"; done <<< "$out"
-    fi
+    for f in lint_workflows lint_actions; do
+        out=$("$f" "$archives" "$ROOT" 2>&1) && st=0 || st=$?
+        lint_report "$st" "$out"
+    done
+}
+
+# lint_actionlint <archive dir> <tree> <file>...: actionlint on the files,
+# relative to <tree>; prints a PASS line or one FAIL line per finding.
+lint_actionlint() {
+    local out st=0
+    out=$(lint_tools "$1" "$2" "${LINT_ACTIONLINT[@]}" "${@:3}" 2>&1) || st=$?
+    [[ "$st" != 0 || -n "$out" ]] || { echo "PASS actionlint ${*:3}"; return; }
+    sed "s/^/FAIL actionlint (status $st): /" <<< "$out"
+    return 1
+}
+
+# lint_workflows <archive dir> <tree>: actionlint on .github/workflows/*.yml
+# and *.yaml of <tree>.
+lint_workflows() {
+    local list paths=()
+    list=$(cd "$2" && find .github/workflows -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) | LC_ALL=C sort)
+    [[ -n "$list" ]] || { echo "FAIL no workflows under .github/workflows/"; return 1; }
+    mapfile -t paths <<< "$list"
+    lint_actionlint "$1" "$2" "${paths[@]}"
+}
+
+# lint_actions <archive dir> <tree>: actionlint and the pipe check on the
+# steps of the composite actions of the git work tree <tree>. actionlint reads
+# workflows only, so lint-tree.py action-workflows writes each action as one,
+# with every step on its line of the action file.
+lint_actions() {
+    local dir="$work/lint-actions" list paths=() out st=0
+    rm -rf "$dir"; mkdir -p "$dir/.github"
+    "${LINT_TREE[@]}" --root "$2" action-workflows "$dir" || st=1
+    list=$(cd "$dir" && find .github -type f | LC_ALL=C sort)
+    [[ -n "$list" ]] || return 1
+    mapfile -t paths <<< "$list"
+    lint_actionlint "$1" "$dir" "${paths[@]}" || st=1
+    out=$(lint_pipes "$2" "${paths[@]}" 2>&1) || true
+    [[ -n "$out" ]] || { echo "PASS no grep -q at the end of a pipe in ${paths[*]}"; return "$st"; }
+    sed 's/^/FAIL grep -q at the end of a pipe (capture the output first): /' <<< "$out"
+    return 1
+}
+
+# lint_yaml_plant <archive dir>: lint_workflows and lint_actions on a git work
+# tree with a planted .yaml workflow and contrib/devtools/test/data/
+# planted-action.yml; they must report exactly the errors, each on its line.
+lint_yaml_plant() {
+    local dir="$work/lint-plant/yaml" action=.github/actions/planted/action.yml bar='|' out want unused
+    unused="shellcheck reported issue in this script: SC2034:warning:1:1: x appears unused. Verify use (or export if used externally) [shellcheck]"
+    rm -rf "$dir"; mkdir -p "$dir/.github/workflows" "$dir/${action%/*}"
+    printf '%s\n' 'on: push' 'jobs:' '  build:' '    runs-on: ubuntu-latest' '    steps:' '      - run: echo' |
+        tee "$dir/.github/workflows/plain.yml" > "$dir/.github/workflows/planted.yaml"
+    echo '      - run: x=1' >> "$dir/.github/workflows/planted.yaml"
+    cp "$ROOT/contrib/devtools/test/data/planted-action.yml" "$dir/$action"
+    git -C "$dir" init -q && git -C "$dir" add -A || { fail "lint: actionlint: cannot make the plant tree"; return; }
+    want=$(printf 'FAIL actionlint (status 1): %s\n' ".github/workflows/planted.yaml:7:9: $unused" \
+        "$action:10:7: $unused" "$action:13:7: $unused" "$action:16:7: $unused" "$action:17:22: $unused" \
+        "$action:22:22: property \"wrod\" is not defined in object type {word: string} [expression]"
+        echo "FAIL grep -q at the end of a pipe (capture the output first): $action:20:         printf 'x\n' $bar grep -q x")
+    out=$({ lint_workflows "$1" "$dir"; lint_actions "$1" "$dir"; } 2>&1 | grep -v '^PASS ') || true
+    [[ "$out" == "$want" ]] && pass "lint: actionlint: the planted errors in a .yaml workflow and in an action fail, on their lines" ||
+        fail "lint: actionlint: the planted workflow and action give '$out', want '$want'"
 }
 
 # lint_report <status> <output>: one PASS or FAIL line per line of
-# lint-tree.py's output; a failure without a FAIL line fails with the output.
+# lint-tree.py's output; a failure without a FAIL line, and an output with
+# neither, fail with the output.
 lint_report() {
     local line
-    [[ "$1" == 0 || "$2" == *"FAIL "* ]] || fail "lint: lint-tree.py (status $1): ${2//$'\n'/ | }"
+    [[ $'\n'"$2" == *$'\n'"FAIL "* || ( "$1" == 0 && $'\n'"$2" == *$'\n'"PASS "* ) ]] ||
+        fail "lint: lint-tree.py (status $1): ${2//$'\n'/ | }"
     while IFS= read -r line; do
         case "$line" in
             "PASS "*) pass "lint: ${line#PASS }" ;;
@@ -2154,12 +2238,12 @@ step_devsh() {
         fail "devsh: container no-such-mode gave no line \"unknown image 'no-such-mode'\""
     [[ ! -s "$dlog" ]] && pass "devsh: container no-such-mode runs no docker command" ||
         fail "devsh: container no-such-mode ran docker: $(head -n 1 "$dlog")"
-    # run.sh passes SANITIZE, FTEST_SHARD and STATIC_ANALYSIS_TIMEOUT on to
-    # the container when set.
+    # run.sh passes SANITIZE, FTEST_SHARD, FTEST_TIMEOUT_FACTOR and
+    # STATIC_ANALYSIS_TIMEOUT on to the container when set.
     local v
-    for v in SANITIZE FTEST_SHARD STATIC_ANALYSIS_TIMEOUT; do
+    for v in SANITIZE FTEST_SHARD FTEST_TIMEOUT_FACTOR STATIC_ANALYSIS_TIMEOUT; do
         rm -f "$dlog"
-        PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u SANITIZE -u FTEST_SHARD -u STATIC_ANALYSIS_TIMEOUT \
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u SANITIZE -u FTEST_SHARD -u FTEST_TIMEOUT_FACTOR -u STATIC_ANALYSIS_TIMEOUT \
             "$a/dev.sh" container \
             --no-image-build --no-cache unit-tests-asan > "$work/devsh/a.log" 2>&1 || fail "devsh: container without $v"
         got=$(grep -m1 -- '--cidfile' "$dlog" 2>/dev/null || echo "no docker run")
@@ -2557,17 +2641,17 @@ snapshot_sources_plant() {
 }
 
 step_smoke() {
-    local image tag mode status fake="$work/fake-src"
+    local image tag mode status tool tools_check fake="$work/fake-src"
     rm -rf "$fake"; mkdir -p "$fake"; printf 'all:\n' > "$fake/Makefile.am"
     for image in "${images[@]}"; do
         runs_here smoke "$image" || continue
         tag="$LOCAL_REPO:$image"
         # shellcheck disable=SC2016 # expanded inside the container
-        expect_status 0 "smoke: $image: environment and tools" docker run --rm -e WANT="$image" --entrypoint bash "$tag" -c '
+        tools_check='
             set -e
             test "$YACOIN_BUILD_IMAGE" = "$WANT"
-            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.22.04 ]; then bison --version | head -1; fi
-            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.26.04 ]; then gperf --version | head -1; fi
+            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.22.04 ]; then bison --version > /tmp/tool; head -n 1 /tmp/tool; fi
+            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.26.04 ]; then gperf --version > /tmp/tool; head -n 1 /tmp/tool; fi
             test "$(command -v ccache)" = /usr/bin/ccache
             ccache --version > /tmp/ccache-version; head -n 1 /tmp/ccache-version
             CCACHE_DIR=/tmp/ccache ccache -sv > /tmp/ccache-sv
@@ -2578,6 +2662,14 @@ step_smoke() {
                 bear --version; clangd-19 --version | head -n 1; clang-format-19 --version
                 clang-tidy-19 --version | head -n 1; cppcheck --version
             fi'
+        expect_status 0 "smoke: $image: environment and tools" \
+            docker run --rm -e WANT="$image" --entrypoint bash "$tag" -c "$tools_check"
+        case "$image" in ubuntu.22.04) tool=bison ;; ubuntu.26.04) tool=gperf ;; *) tool="" ;; esac
+        if [[ -n "$tool" ]]; then
+            expect_status 127 "smoke: $image: the tools check fails without $tool" docker run --rm -e WANT="$image" \
+                --entrypoint bash "$tag" -c "rm \"\$(command -v $tool)\"; $tools_check"
+            grep -q "$tool: command not found" "$work/out.txt" || fail "smoke: $image: the tools check without $tool does not name it"
+        fi
         if [[ "$image" == "$TEST_IMAGE" ]]; then
             # The tools of the compdb mode, clangd.sh, the format step and
             # the static-analysis mode, each on its own (first with a name
@@ -5137,7 +5229,7 @@ step_cache() {
     done
 }
 
-for s in lint format tag static depends openssl devsh build smoke ccache cache; do
+for s in "${STEPS[@]}"; do
     if has_step "$s"; then echo "== $s =="; "step_$s"; fi
 done
 echo "== ${#failures[@]} failure(s) =="

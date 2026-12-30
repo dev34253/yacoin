@@ -17,6 +17,7 @@
 #include "init.h"
 #include "noui.h"
 #include "scheduler.h"
+#include "ui_interface.h"
 #include "util.h"
 #include "httpserver.h"
 #include "httprpc.h"
@@ -24,6 +25,7 @@
 
 #include <boost/thread.hpp>
 #include <stdio.h>
+#include <string>
 #include <tuple>
 
 /* Introduction text for doxygen: */
@@ -101,9 +103,14 @@ bool AppInit(int argc, char* argv[])
 
     try
     {
-        if (!fs::is_directory(GetDataDir(false)))
-        {
-            fprintf(stderr, "Error: Specified data directory \"%s\" does not exist.\n", gArgs.GetArg("-datadir", "").c_str());
+        try {
+            if (!fs::is_directory(GetDataDir(false))) {
+                fprintf(stderr, "Error: Specified data directory \"%s\" does not exist.\n", gArgs.GetArg("-datadir", "").c_str());
+                return false;
+            }
+        } catch (const std::exception& e) {
+            // Nothing has been started yet, so there is nothing to shut down.
+            PrintExceptionContinue(&e, "AppInit()");
             return false;
         }
 
@@ -135,6 +142,10 @@ bool AppInit(int argc, char* argv[])
 
         if (fCommandLine)
         {
+            if (!SetupNetworking()) {
+                fprintf(stderr, "Error: Initializing networking failed\n");
+                return false;
+            }
             int ret = CommandLineRPC(argc, argv);
             exit(ret);
         }
@@ -162,6 +173,12 @@ bool AppInit(int argc, char* argv[])
             if (gArgs.GetBoolArg("-daemon", false))
             {
 #if HAVE_DECL_DAEMON
+                // After daemonization an error message no longer reaches the console.
+                std::string error;
+                if (!CheckDebugLog(error)) {
+                    InitError(error);
+                    exit(EXIT_FAILURE);
+                }
                 fprintf(stdout, "Yacoin server starting\n");
 
                 // Daemonize

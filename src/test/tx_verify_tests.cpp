@@ -164,7 +164,7 @@ BOOST_AUTO_TEST_CASE(check_transaction_duplicate_inputs)
     CTransaction tx = SimpleTx(Hash(1));
     tx.vin.push_back(tx.vin[0]);
     CheckTxRejected(tx, 100, "bad-txns-inputs-duplicate");
-    // The check is skipped on request (CheckBlock does it once for the block).
+    // The check can be turned off by the caller; CheckBlock leaves it on.
     BOOST_CHECK(Check(tx, false));
 
     // The same hash with another index is not a duplicate.

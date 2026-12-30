@@ -115,8 +115,17 @@ std::string EncodeBase58(const std::vector<unsigned char>& vch)
     return EncodeBase58(vch.data(), vch.data() + vch.size());
 }
 
+/** Whether str holds no NUL byte, so that str.c_str() is the whole text. */
+static bool ValidAsCString(const std::string& str)
+{
+    return str.size() == strlen(str.c_str());
+}
+
 bool DecodeBase58(const std::string& str, std::vector<unsigned char>& vchRet)
 {
+    if (!ValidAsCString(str)) {
+        return false;
+    }
     return DecodeBase58(str.c_str(), vchRet);
 }
 
@@ -148,6 +157,9 @@ bool DecodeBase58Check(const char* psz, std::vector<unsigned char>& vchRet)
 
 bool DecodeBase58Check(const std::string& str, std::vector<unsigned char>& vchRet)
 {
+    if (!ValidAsCString(str)) {
+        return false;
+    }
     return DecodeBase58Check(str.c_str(), vchRet);
 }
 
@@ -187,9 +199,10 @@ bool CBase58Data::SetString(const char* psz, unsigned int nVersionBytes)
     return true;
 }
 
-bool CBase58Data::SetString(const std::string& str)
+bool CBase58Data::SetString(const std::string& str, unsigned int nVersionBytes)
 {
-    return SetString(str.c_str());
+    // The empty text is refused too, and clears the data
+    return SetString(ValidAsCString(str) ? str.c_str() : "", nVersionBytes);
 }
 
 std::string CBase58Data::ToString() const
@@ -341,7 +354,7 @@ bool CBitcoinSecret::SetString(const char* pszSecret)
 
 bool CBitcoinSecret::SetString(const std::string& strSecret)
 {
-    return SetString(strSecret.c_str());
+    return CBase58Data::SetString(strSecret) && IsValid();
 }
 
 std::string EncodeDestination(const CTxDestination& dest)

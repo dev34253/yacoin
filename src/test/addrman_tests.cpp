@@ -3,12 +3,16 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #include "addrman.h"
 #include "test/test_bitcoin.h"
+#include <set>
 #include <string>
+#include <vector>
 #include <boost/test/unit_test.hpp>
 
 #include "hash.h"
 #include "netbase.h"
 #include "random.h"
+#include "timedata.h"
+#include "utilstrencodings.h"
 
 class CAddrManTest : public CAddrMan
 {
@@ -403,6 +407,52 @@ BOOST_AUTO_TEST_CASE(addrman_getaddr)
     BOOST_CHECK_EQUAL(addrman.size(), 2006);
 }
 
+// GetAddrInfo returns every entry but those of low quality. GetAddr returns
+// at most ADDRMAN_GETADDR_MAX of the same entries.
+BOOST_AUTO_TEST_CASE(addrman_getaddrinfo_returns_all_entries)
+{
+    CAddrManTest addrman;
+    BOOST_CHECK(addrman.GetAddrInfo().empty());
+
+    const int64_t now = GetAdjustedTime();
+    std::vector<CAddress> addresses;
+    for (int i = 0; i < 16000; ++i) {
+        const std::string ip = strprintf("%d.%d.%d.1", 20 + i / 6400, i / 25 % 256, i % 25 + 1);
+        CAddress address(ResolveService(ip, 7688), NODE_NONE);
+        address.nTime = now;
+        addrman.Add(address, ResolveIP(strprintf("250.%d.1.1", i % 40)));
+        addresses.push_back(address);
+        // Some entries move to the tried table.
+        if (i % 160 == 0) addrman.Good(address);
+    }
+
+    CAddress old_address(ResolveService("60.1.1.1", 7688), NODE_NONE);
+    old_address.nTime = now - 2 * ADDRMAN_HORIZON_DAYS * 24 * 60 * 60;
+    addrman.Add(old_address, ResolveIP("250.60.1.1"));
+    const CAddrInfo* old_entry = addrman.Find(old_address);
+    BOOST_REQUIRE(old_entry);
+    BOOST_CHECK(old_entry->IsTerrible());
+
+    // An address whose place in the table is taken is not stored.
+    std::set<std::string> stored;
+    for (const CAddress& address : addresses) {
+        if (addrman.Find(address)) stored.insert(address.ToStringIPPort());
+    }
+    BOOST_CHECK_EQUAL(stored.size() + 1, addrman.size());
+    // Enough for GetAddr to reach its limit
+    BOOST_REQUIRE_GT(stored.size() * ADDRMAN_GETADDR_MAX_PCT / 100, size_t(ADDRMAN_GETADDR_MAX));
+
+    for (int call = 0; call < 2; ++call) {
+        const std::vector<CAddrInfo> entries = addrman.GetAddrInfo();
+        BOOST_CHECK_EQUAL(entries.size(), stored.size());
+        std::set<std::string> listed;
+        for (const CAddrInfo& entry : entries) {
+            listed.insert(entry.ToStringIPPort());
+        }
+        BOOST_CHECK(listed == stored);
+    }
+    BOOST_CHECK_EQUAL(addrman.GetAddr().size(), size_t(ADDRMAN_GETADDR_MAX));
+}
 
 BOOST_AUTO_TEST_CASE(caddrinfo_get_tried_bucket)
 {
