@@ -10,7 +10,8 @@
 // coinbase pays the block reward. The genesis block index carries the main
 // network's money supply of a recent epoch (BENCH_MONEY_SUPPLY), so the
 // block's reward and size limit are the main network's of that epoch. The
-// set-up checks that the block passes TestBlockValidity().
+// set-up checks that a block with a wrong signature does not pass
+// TestBlockValidity() and that this block does.
 //
 // - CheckBlock1000Tx: CheckBlock() without the proof-of-work check, with the
 //   merkle root check, and the block's checked flag cleared before each call.
@@ -32,12 +33,12 @@
 #include "consensus/validation.h"
 #include "hash.h"
 #include "key.h"
-#include "keystore.h"
 #include "pow.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
+#include "pubkey.h"
+#include "script/interpreter.h"
 #include "script/script.h"
-#include "script/sign.h"
 #include "script/standard.h"
 #include "sync.h"
 #include "util.h"
@@ -45,6 +46,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 /** The number of transactions after the coinbase */
@@ -61,18 +63,14 @@ std::string StateText(const CValidationState& state)
     return state.GetRejectReason().empty() ? state.GetDebugMessage() : state.GetRejectReason();
 }
 
-CBlock BuildBlock()
+/** The block at height 1; its transactions are signed with key, the first of
+ * them with firstKey */
+CBlock BuildBlock(const CKey& key, const CKey& firstKey)
 {
-    InitBenchNode();
-    LOCK(cs_main);
     CBlockIndex* pindexPrev = chainActive.Tip();
     const int nHeight = pindexPrev->nHeight + 1;
-
-    CKey key;
-    key.MakeNewKey(true);
-    CBasicKeyStore keystore;
-    benchmark::Require(keystore.AddKey(key), "cannot add the key to the key store");
-    const CScript scriptPubKey = GetScriptForDestination(key.GetPubKey().GetID());
+    const CPubKey pubkey = key.GetPubKey();
+    const CScript scriptPubKey = GetScriptForDestination(pubkey.GetID());
 
     CBlock block;
     block.nVersion = VERSION_of_block_for_yac_05x_new;
@@ -95,7 +93,7 @@ CBlock BuildBlock()
     for (int i = 0; i < BLOCK_TX_COUNT; ++i) {
         // A coin of an earlier transaction, which is not a coinbase
         const COutPoint prevout(Hash(BEGIN(i), END(i)), 0);
-        pcoinsTip->AddCoin(prevout, Coin(CTxOut(COIN_VALUE, scriptPubKey), 0, false, false, BENCH_NODE_TIME - 3600), false);
+        pcoinsTip->AddCoin(prevout, Coin(CTxOut(COIN_VALUE, scriptPubKey), 0, false, false, BENCH_NODE_TIME - 3600), true);
 
         CMutableTransaction mtx;
         mtx.nVersion = CTransaction::CURRENT_VERSION;
@@ -107,14 +105,33 @@ CBlock BuildBlock()
         mtx.vout[0].nValue = COIN_VALUE / 2;
         mtx.vout[1].scriptPubKey = scriptPubKey;
         mtx.vout[1].nValue = COIN_VALUE - COIN_VALUE / 2 - TX_FEE;
-        CTransaction tx(mtx);
-        benchmark::Require(SignSignature(keystore, scriptPubKey, tx, 0, SIGHASH_ALL), "cannot sign a transaction");
-        block.vtx.push_back(tx);
+        const uint256 hash = SignatureHash(scriptPubKey, CTransaction(mtx), 0, SIGHASH_ALL);
+        std::vector<unsigned char> vchSig;
+        benchmark::Require((i == 0 ? firstKey : key).Sign(hash, vchSig), "cannot sign a transaction");
+        vchSig.push_back(SIGHASH_ALL);
+        mtx.vin[0].scriptSig = CScript() << vchSig << ToByteVector(pubkey);
+        block.vtx.push_back(CTransaction(mtx));
     }
     block.hashMerkleRoot = block.BuildMerkleTree();
+    return block;
+}
 
+/** The block, after the checks of the set-up */
+CBlock BuildCheckedBlock()
+{
+    InitBenchNode();
+    LOCK(cs_main);
+    CKey key, otherKey;
+    key.MakeNewKey(true);
+    otherKey.MakeNewKey(true);
+
+    CValidationState wrongState;
+    const bool fWrongValid = TestBlockValidity(wrongState, Params(), BuildBlock(key, otherKey), chainActive.Tip(), false, true);
+    benchmark::Require(!fWrongValid, "the block with a wrong signature passes TestBlockValidity");
+
+    const CBlock block = BuildBlock(key, key);
     CValidationState state;
-    const bool fValid = TestBlockValidity(state, Params(), block, pindexPrev, false, true);
+    const bool fValid = TestBlockValidity(state, Params(), block, chainActive.Tip(), false, true);
     benchmark::Require(fValid, "the block does not pass TestBlockValidity: " + StateText(state));
     return block;
 }
@@ -123,7 +140,7 @@ CBlock BuildBlock()
 CBlock& Block()
 {
     static std::unique_ptr<CBlock> pblock;
-    if (!pblock) pblock.reset(new CBlock(BuildBlock()));
+    if (!pblock) pblock.reset(new CBlock(BuildCheckedBlock()));
     return *pblock;
 }
 } // namespace

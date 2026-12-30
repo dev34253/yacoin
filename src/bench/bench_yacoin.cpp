@@ -111,7 +111,7 @@ int main(int argc, char** argv)
     ECC_Start();
     SetupEnvironment();
     ECCVerifyHandle globalVerifyHandle;
-    SelectParams(CBaseChainParams::MAIN);
+    SelectParams(CBaseChainParams::REGTEST);
     fPrintToDebugLog = false; // don't want to write to debug.log file
 
     const int nFailed = benchmark::BenchRunner::RunAll(filter, nTime);
