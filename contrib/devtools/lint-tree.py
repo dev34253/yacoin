@@ -184,7 +184,7 @@ def debian(root):
     names, files, patterns = "\n".join(tracked(root)), False, []
     for where, line in lines(DEBIAN + "copyright"):
         files = line.startswith("Files:") or files and line[:1].isspace() and bool(line.strip())
-        patterns += [(where, p) for p in re.split(r"[\s,]+", line.replace("Files:", "")) if p] if files else []
+        patterns += [(where, p) for p in line.replace("Files:", "").split()] if files else []
     globs = [re.escape(re.sub("^debian/", DEBIAN, p)).replace(r"\*", ".*").replace(r"\?", ".") for _, p in patterns]
     failed = ["%s%s: no tracked file matches" % (where, p) for (where, p), glob in zip(patterns, globs) if not re.search("^%s$" % glob, names, re.M)]
     report(failed if patterns else [DEBIAN + "copyright has no Files: pattern"],

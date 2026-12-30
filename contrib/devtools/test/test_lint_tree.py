@@ -636,17 +636,24 @@ class DebianTest(LintTreeTest):
                 self.assertIn(path, self.fails(lines)[0])
 
     def test_copyright_patterns(self):
-        text = ("Upstream-Name: nosuchfile.c\n\nFiles: *\nLicense: Expat\n\nFiles: debian/*, lib/*.png,\n       lib/one?.c\nLicense: Expat\n"
+        text = ("Upstream-Name: nosuchfile.c\n\nFiles: *\nLicense: Expat\n\nFiles: debian/*  lib/*.png\n\tlib/one?.c\nLicense: Expat\n"
                 "Comment: nosuchfile.c\n nosuchfile.h\n")
         status, lines = self.check({COPYRIGHT: text, "lib/sub/a.png": "", "lib/one1.c": ""})
         self.assert_clean((status, lines))
         self.assertIn("PASS contrib/debian/copyright: 4 patterns match tracked files", lines)
 
     def test_copyright_pattern_without_a_file_fails_with_its_line(self):
-        text = "Files: *\nLicense: Expat\n\nFiles: lib/one.c, lib/nosuch.c,\n       debian/nosuch*\nLicense: Expat\n"
+        text = "Files: *\nLicense: Expat\n\nFiles: lib/one.c lib/nosuch.c\n       debian/nosuch*\nLicense: Expat\n"
         status, lines = self.check({COPYRIGHT: text, "lib/one.c": ""}, untracked={"lib/nosuch.c": ""})
         self.assertEqual(status, 1)
         self.assertEqual(self.fails(lines), ["%s:4: lib/nosuch.c: %s" % (COPYRIGHT, NO_MATCH), "%s:5: debian/nosuch*: %s" % (COPYRIGHT, NO_MATCH)])
+
+    def test_a_comma_is_part_of_a_copyright_pattern(self):
+        files = {"lib/one.c": "", "lib/two.c": "", "lib/three.c": ""}
+        status, lines = self.check({COPYRIGHT: "Files: lib/one.c, lib/two.c\n       lib/two.c,lib/three.c\nLicense: Expat\n", **files})
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["%s:%s: %s" % (COPYRIGHT, text, NO_MATCH) for text in ("1: lib/one.c,", "2: lib/two.c,lib/three.c")])
+        self.assert_clean(self.check({COPYRIGHT: "Files: lib/one.c,\nLicense: Expat\n", "lib/one.c,": ""}))
 
     def test_copyright_pattern_of_a_directory_fails(self):
         for pattern in ("lib/sub", "lib/sub/", "lib/su?", "debian/manpages", "debian/manpages/"):
