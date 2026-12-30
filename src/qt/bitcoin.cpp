@@ -515,6 +515,14 @@ WId BitcoinApplication::getMainWinId() const
 }
 
 #ifndef BITCOIN_QT_TEST
+/** Shows an error of the start as plain text, since it can hold a file name */
+static void ShowStartError(const std::string& error)
+{
+    QMessageBox box(QMessageBox::Critical, QObject::tr(PACKAGE_NAME), QObject::tr("Error: %1").arg(QString::fromStdString(error)), QMessageBox::Ok);
+    box.setTextFormat(Qt::PlainText);
+    box.exec();
+}
+
 int main(int argc, char *argv[])
 {
 #ifdef WIN32
@@ -583,14 +591,12 @@ int main(int argc, char *argv[])
 
     /// 6. Determine availability of data directory and parse bitcoin.conf
     /// - Do not call GetDataDir(true) before this step finishes
-    if (!fs::is_directory(GetDataDir(false)))
-    {
-        QMessageBox::critical(0, QObject::tr(PACKAGE_NAME),
-                              QObject::tr("Error: Specified data directory \"%1\" does not exist.").arg(QString::fromStdString(gArgs.GetArg("-datadir", ""))));
-        return EXIT_FAILURE;
-    }
     try {
-        gArgs.ReadConfigFile(gArgs.GetArg("-conf", YACOIN_CONF_FILENAME));
+        std::string error;
+        if (!CheckDataDirAndReadConfigFile(error)) {
+            ShowStartError(error);
+            return EXIT_FAILURE;
+        }
     } catch (const std::exception& e) {
         QMessageBox::critical(0, QObject::tr(PACKAGE_NAME),
                               QObject::tr("Error: Cannot parse configuration file: %1. Only use key=value syntax.").arg(e.what()));
@@ -621,6 +627,14 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(networkStyle->getAppName());
     // Re-initialize translations after changing application name (language in network-specific settings can be different)
     initTranslations(qtTranslatorBase, qtTranslator, translatorBase, translator);
+
+    // Create the network's data directory: the steps below use it
+    try {
+        GetDataDir();
+    } catch (const std::exception& e) {
+        ShowStartError(strprintf("The data directory cannot be used: %s", e.what()));
+        return EXIT_FAILURE;
+    }
 
 #ifdef ENABLE_WALLET
     /// 8. URI IPC sending

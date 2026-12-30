@@ -16,11 +16,15 @@
 
 #include <stdint.h>
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <ctime>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <string>
+#include <system_error>
 #include <vector>
 
 #ifndef WIN32
@@ -1463,6 +1467,132 @@ BOOST_FIXTURE_TEST_CASE(util_ReadConfigFile_datadir, UtilDataDirSetup)
     gArgs.ReadConfigFile(fs::PathToString(conf));
     BOOST_CHECK(GetDataDir(false).empty());
     BOOST_CHECK(!fs::exists(pathTemp / "missing"));
+}
+
+/** A data directory that cannot be used: the start of the message for it, and a text in the rest of the message
+ *  (empty when there is no rest) */
+struct UnusableDataDir {
+    std::string value;
+    std::string message;
+    std::string reason;
+};
+
+/** Data directories that cannot be used, made below dir */
+static std::vector<UnusableDataDir> UnusableDataDirs(const fs::path& dir)
+{
+    const std::string missing = fs::PathToString(dir / "missing");
+    const std::string file = fs::PathToString(dir / "file");
+    WriteFile(fs::PathFromString(file), "");
+    const std::string relative = "util_tests_missing";
+    std::vector<UnusableDataDir> result{
+        {missing, "Specified data directory \"" + missing + "\" does not exist.", ""},
+        {file, "Specified data directory \"" + file + "\" is not a directory.", ""},
+        {"", "Specified data directory \"\" does not exist.", ""},
+        {relative, "Specified data directory \"" + relative + "\" (" + fs::PathToString(fs::absolute(fs::PathFromString(relative))) + ") does not exist.", ""},
+    };
+#ifndef WIN32
+    const std::string loop = fs::PathToString(dir / "loop");
+    fs::create_symlink(fs::PathFromString(loop), fs::PathFromString(loop));
+    const std::string too_long = fs::PathToString(dir / fs::PathFromString(std::string(300, 'x')));
+    result.push_back({loop, "Data directory \"" + loop + "\" cannot be used: ", std::generic_category().message(ELOOP)});
+    result.push_back({too_long, "Data directory \"" + too_long + "\" cannot be used: ", std::generic_category().message(ENAMETOOLONG)});
+#endif
+    return result;
+}
+
+/** Checks that CheckDataDirAndReadConfigFile refuses the data directory with the message of unusable, after origin */
+static void CheckRefused(const UnusableDataDir& unusable, const std::string& origin)
+{
+    std::string error;
+    BOOST_CHECK(!CheckDataDirAndReadConfigFile(error));
+    const std::string message = origin + unusable.message;
+    if (unusable.reason.empty()) {
+        BOOST_CHECK_EQUAL(error, message);
+    } else {
+        BOOST_CHECK_EQUAL(error.substr(0, message.size()), message);
+        BOOST_CHECK_MESSAGE(error.find(unusable.reason, message.size()) != std::string::npos, error);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(util_CheckDataDir_command_line, UtilDataDirSetup)
+{
+    const fs::path conf = pathTemp / "test.conf";
+    WriteFile(conf, "uacomment=read\n");
+    ArgGuard conf_arg("-conf", fs::PathToString(conf));
+    ArgGuard no_comment("-uacomment");
+    for (const UnusableDataDir& unusable : UnusableDataDirs(pathTemp)) {
+        BOOST_TEST_CONTEXT("-datadir=" << unusable.value)
+        {
+            gArgs.ForceSetArg("-datadir", unusable.value);
+            ClearDatadirCache();
+            CheckRefused(unusable, "");
+            BOOST_CHECK(!gArgs.IsArgSet("-uacomment")); // the file was not read
+        }
+    }
+
+    gArgs.ForceSetArg("-datadir", fs::PathToString(pathTemp));
+    ClearDatadirCache();
+    std::string error;
+    BOOST_CHECK(CheckDataDirAndReadConfigFile(error));
+    BOOST_CHECK_EQUAL(error, "");
+    BOOST_CHECK_EQUAL(gArgs.GetArg("-uacomment", ""), "read");
+}
+
+BOOST_FIXTURE_TEST_CASE(util_CheckDataDir_config_file, UtilDataDirSetup)
+{
+    const fs::path conf = pathTemp / "test.conf";
+    const fs::path other = pathTemp / "other";
+    fs::create_directories(other);
+    ArgGuard conf_arg("-conf", fs::PathToString(conf));
+
+    // Runs check without -datadir. The cached data directory stands for the default one, which the test must not
+    // touch, so the cache is filled before and again after each run.
+    const auto without_datadir = [&](const std::string& line, const std::function<void()>& check) {
+        WriteFile(conf, line + "\n");
+        ClearDatadirCache();
+        BOOST_REQUIRE(GetDataDir(false) == pathTemp);
+        {
+            ArgGuard no_datadir("-datadir");
+            check();
+        }
+        ClearDatadirCache();
+        BOOST_REQUIRE(GetDataDir(false) == pathTemp);
+    };
+
+    for (const UnusableDataDir& unusable : UnusableDataDirs(pathTemp)) {
+        const std::string line = "datadir=" + unusable.value;
+        BOOST_TEST_CONTEXT(line)
+        {
+            without_datadir(line, [&] {
+                CheckRefused(unusable, "The line \"" + line + "\" in the configuration file " + fs::PathToString(conf) + ": ");
+            });
+
+            // -datadir on the command line wins, and the line is not looked at
+            ClearDatadirCache();
+            std::string error;
+            BOOST_CHECK(CheckDataDirAndReadConfigFile(error));
+            BOOST_CHECK_EQUAL(error, "");
+            BOOST_CHECK(GetDataDir(false) == pathTemp);
+        }
+    }
+
+    without_datadir("datadir=" + fs::PathToString(other), [&] {
+        std::string error;
+        BOOST_CHECK(CheckDataDirAndReadConfigFile(error));
+        BOOST_CHECK_EQUAL(error, "");
+        BOOST_CHECK(GetDataDir(false) == other);
+    });
+    without_datadir("uacomment=x", [&] {
+        std::string error;
+        BOOST_CHECK(CheckDataDirAndReadConfigFile(error));
+        BOOST_CHECK_EQUAL(error, "");
+        BOOST_CHECK(!gArgs.IsArgSet("-datadir"));
+    });
+    without_datadir("novalue", [&] {
+        std::string error;
+        BOOST_CHECK_THROW(CheckDataDirAndReadConfigFile(error), std::runtime_error);
+        BOOST_CHECK_EQUAL(error, "");
+    });
 }
 
 /** Saves and restores the logging globals. */

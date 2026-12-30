@@ -156,11 +156,16 @@ Unreleased
 - The pid file is in the network's data directory: on regtest the default is `<datadir>/regtest/yacoind.pid`, and a relative `-pid` name
   is taken from `<datadir>/regtest`. On the main network the pid file stays where it was, and an absolute `-pid` path is used as given.
   (Windows has no pid file.)
-- `yacoind` ends with an error message and exit status 1 when the data directory given with `-datadir` on the command line cannot be
-  checked (for example because its name is too long) or the default data directory cannot be created.
-- `yacoind` ends with an error message and exit status 1 when the network's directory in the data directory cannot be created (for
-  example because a file has its name), or when the data directory set with `datadir=` in the configuration file cannot be checked (for
-  example because its name is too long).
+- `yacoind`, `yacoin-qt` and `yacoin-cli` end with an error message and exit status 1 when the data directory cannot be used: the one
+  given with `-datadir`, the one a `datadir=` line in the configuration file sets, or the default one. The message gives the directory and
+  the reason, and for a `datadir=` line the line and the configuration file. Before, a node with a `datadir=` line that was empty or named
+  a missing directory used the current directory. Without `-datadir`, `yacoin-qt` opens the dialog for choosing a data directory when the
+  saved one, or the default one when none is saved, is missing or cannot be checked.
+- When the configuration file has a `datadir=` line, `yacoin-cli` and `yacoind <command>` must be able to see its directory from where they
+  run. If they cannot, for example because it is below a directory they may not enter, give them `-datadir=<existing directory>` and the
+  absolute path of the configuration file with `-conf` on the command line; the `datadir=` line then does not count.
+- `yacoind` and `yacoin-qt` end with an error message and exit status 1 when the network's directory in the data directory cannot be
+  created (for example because a file has its name).
 - When `debug.log` cannot be opened at start, `yacoind` and `yacoin-qt` stop with an error message that names the file and the reason.
   `yacoind` ends with exit status 1, and with `-daemon` the message comes before the node goes into the background. With
   `-printtoconsole`, which sends the log to the console, the node starts all the same.

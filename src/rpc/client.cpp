@@ -362,12 +362,12 @@ int AppInitRPC(int argc, char* argv[])
         }
         return EXIT_SUCCESS;
     }
-    if (!fs::is_directory(GetDataDir(false))) {
-        fprintf(stderr, "Error: Specified data directory \"%s\" does not exist.\n", gArgs.GetArg("-datadir", "").c_str());
-        return EXIT_FAILURE;
-    }
     try {
-        gArgs.ReadConfigFile(gArgs.GetArg("-conf", YACOIN_CONF_FILENAME));
+        std::string error;
+        if (!CheckDataDirAndReadConfigFile(error)) {
+            fprintf(stderr, "Error: %s\n", error.c_str());
+            return EXIT_FAILURE;
+        }
     } catch (const std::exception& e) {
         fprintf(stderr,"Error reading configuration file: %s\n", e.what());
         return EXIT_FAILURE;
