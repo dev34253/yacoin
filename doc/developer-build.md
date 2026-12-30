@@ -692,8 +692,9 @@ of lines from unit and functional tests together and 50 % from unit tests),
 and one entry per file, or per named functions of a file, with a target and a
 `met` flag, or with recorded values. Entries are grouped: `tier-1`, `tier-2`,
 `guarded` (files already at the Tier 1 target; they must be recorded as met)
-and `prerequisite` (further files with their own targets). It is strict JSON
-and holds nothing else.
+and `prerequisite` (further files with their own targets). An entry whose
+code has no branches says so with `"no_branches": true`. The file is strict
+JSON and holds nothing else.
 `contrib/devtools/coverage-check.py` checks the tracefiles against it:
 
 ```sh
@@ -708,10 +709,17 @@ when a recorded value (or the overall value) is more than the tolerance (0.1
 percentage point) below the recorded value. It only reports entries below
 their target, entries that meet their target but are not recorded as met
 ("record as met"), and recorded values that rose by at least the tolerance
-("record the new value"). A metric with nothing instrumented (no branches)
-counts as met. Recording is manual: the change that meets a target sets
-`"met": true`, and the one that raises a recorded value writes the new value,
-in the same change.
+("record the new value"). It also **fails** when the tracefiles have no data
+for a metric an entry names or for the overall value, and when an entry marked
+`"no_branches": true` has branches. Recording is manual: the change that meets
+a target sets `"met": true`, and the one that raises a recorded value writes
+the new value, in the same change.
+
+A file's recorded unit branch value may be lowered only when tested dead code
+is deleted, no branch outside the deleted code loses a hit, and the file stays
+at its tier's target; the pull request's description gives the arithmetic
+(covered and total branches, before and after). Any other fall needs a test,
+not a lower number.
 
 A function target, and `--per-function`, count the lines and branches inside
 each function's extent as gcov reports it (`*_functions.json`), so a lambda's
