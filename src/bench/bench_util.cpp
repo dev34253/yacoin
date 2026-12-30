@@ -55,6 +55,8 @@ void SetUpNode()
     nFactorAtHardfork = 21;
     SetMockTime(BENCH_NODE_TIME);
 
+    // The two caches at their smallest size, two entries each
+    gArgs.ForceSetArg("-maxsigcachesize", "0");
     InitSignatureCache();
     InitScriptExecutionCache();
     BenchDataDir();

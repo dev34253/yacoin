@@ -12,8 +12,8 @@
 // byte (an index into the node's message types, and one command the node does
 // not know), a 2-byte little-endian payload size and the payload; a size past
 // the end of the input takes the rest. It sends every message type except
-// headers, block, cmpctblock and blocktxn. Each message is framed with the
-// main network's magic and its checksum, queued as the node queues a
+// headers, block, cmpctblock and blocktxn. Each message is framed as the
+// node frames it, with its checksum, queued as the node queues a
 // received message, and processed until the peer has nothing left to
 // process or is disconnected; what the node sends to the peer is dropped.
 // Each run has a new peer and a new PeerLogicValidation; after the run the

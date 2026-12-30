@@ -32,13 +32,15 @@ Six targets, one file each in `src/test/fuzz/`, feed YACoin's own formats:
 | `tokendb_record_deserialize` | `tokendb.cpp` | A record of the token database (`CTokensDB`), its key followed by its value; the key's first byte chooses the record kind (`A`, `B`, `C`, `U`, `Z`), other inputs are ignored |
 | `addressindex_deserialize` | `addressindex.cpp` | An address index record, its key followed by its value: `a` (`CAddressIndexKey` and the amount) or `u` (`CAddressUnspentKey`, `CAddressUnspentValue`); the key is also read as each of the keys the index lookups seek to |
 | `mempool_load` | `mempool_load.cpp` | A `mempool.dat` file, which `LoadMempool()` reads as the node does at start |
-| `p2p_process_messages` | `process_messages.cpp` | The messages of one inbound peer, processed by `PeerLogicValidation::ProcessMessages()`. The first byte chooses whether the peer first completes the handshake (bit 0); then each message is a command byte (an index into the node's message types and one unknown command), a 2-byte little-endian payload size and the payload. The target frames each message with the main network's magic and its checksum. It sends every message type except headers, block, cmpctblock and blocktxn |
+| `p2p_process_messages` | `process_messages.cpp` | The messages of one inbound peer, processed by `PeerLogicValidation::ProcessMessages()`. The first byte chooses whether the peer first completes the handshake (bit 0); then each message is a command byte (an index into the node's message types and one unknown command), a 2-byte little-endian payload size and the payload. The target frames each message as the node frames it, with its checksum. It sends every message type except headers, block, cmpctblock and blocktxn |
 | `block_header_hash` | `block_header_hash.cpp` | A `CBlockHeader` in the input format of the `deserialize.cpp` targets, then its proof-of-work hash (`GetHash()`) and its SHA-256 hash. It hashes at the test networks' N-factor |
 
 The token database and address index targets read records as `CDBWrapper` does (disk serialisation, the client version), without a
 database. `mempool_load` and `p2p_process_messages` run on a node set up once per process (`src/test/fuzz/fuzz_util.cpp`): a temporary data
-directory, removed at exit; the consensus values as the node sets them at start, with the test networks' N-factor; the main network's
-genesis block as the only block, in-memory databases, a fixed mock time, and no threads. After each input the target puts the node's
+directory, removed at exit; the consensus values as the node sets them at start, with the test networks' N-factor; the regression test
+chain's parameters, with the main network's activation heights, and its genesis block as the only block; a few unspent coins
+(`fuzz_util.h`); in-memory databases, a fixed mock time, and no threads. The node has left its initial download. The set-up checks the
+node and stops the binary with a message when a check fails. After each input the target puts the node's
 state back: the mempool is emptied, and the P2P target gives each input a new peer and empties the node's address and ban lists and
 its list of requested transactions.
 
