@@ -279,7 +279,7 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         assert_equal((rec["status"], rec["tip"]["height"], rec["node_exit_status"]), ("complete", self.tip_height, 0))
         out = os.path.join(run_dir, "replay", "out")
         assert_equal(rec["report"], os.path.join(out, "report.json"))
-        self.assert_node_settings(r, rec, 4, None)
+        self.assert_node_settings(r, rec, calls, 4, 4)
         for comparison, with_ in zip(rec["comparisons"], ("digest", "master")):
             assert_equal(comparison["with"], with_)
             assert_equal((comparison["exit_status"], comparison["output"]), (0, "identical\n"))
@@ -294,10 +294,14 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
             assert_equal(entries, [json.loads(line) for line in f])
         assert_equal(len(entries), 1)
 
-    def assert_node_settings(self, r, rec, cpus, threads):
-        """The configuration in the report has node_cpus cpus and
-        node_hash_threads threads; the replay's record has cpus and, as the
-        replay's own report, the number of hash threads the node logged."""
+    def assert_node_settings(self, r, rec, calls, cpus, threads):
+        """The node's container has the CPU limit cpus and the node's last
+        option is -hashcalcthreads=threads; the configuration in the report
+        has both; the replay's record has cpus and, as the replay's own
+        report, the number of hash threads the node logged."""
+        assert_equal(calls[0]["opts"]["--cpus"], [str(cpus)])
+        assert_equal(calls[0]["command"][-len(self.node_args) - 1:],
+                     self.node_args + ["-hashcalcthreads=%d" % threads])
         assert_equal((r.report["config"]["node_cpus"], r.report["config"]["node_hash_threads"]), (cpus, threads))
         out = os.path.join(self.the_run_dir(), "replay", "out")
         with open(os.path.join(out, "datadir", "regtest", "debug.log")) as f:
@@ -306,19 +310,17 @@ class ToolReplayPrReplayTest(ToolReplayPrTest):
         with open(os.path.join(out, "report.json")) as f:
             assert_equal(json.load(f)["hash_threads"], int(logged[0]))
         assert_equal((rec["node_cpus"], rec["node_hash_threads"]), (cpus, int(logged[0])))
-        if threads is not None:
-            assert_equal(int(logged[0]), threads)
+        assert_equal(int(logged[0]), min(threads, os.sysconf("SC_NPROCESSORS_ONLN")))
 
     def test_node_settings(self):
         self.replay_case("node_cpus and node_hash_threads set: identical, both in the report")
-        self.config.update(node_cpus=1, node_hash_threads=1)
+        threads = min(2, os.cpu_count())
+        self.config.update(node_cpus=1, node_hash_threads=threads)
         self.write_config()
         r = self.run(0)
         self.status_posted(r, "success", "full replay of %s: identical" % self.head[:8])
         rec, calls = self.replay_record(r)
-        assert_equal(calls[0]["opts"]["--cpus"], ["1"])
-        assert_equal(calls[0]["command"][-len(self.node_args) - 1:], self.node_args + ["-hashcalcthreads=1"])
-        self.assert_node_settings(r, rec, 1, 1)
+        self.assert_node_settings(r, rec, calls, 1, threads)
 
     def test_replaced_tip(self):
         self.replay_case("the tip's block replaced by another valid block of the same height: failure",

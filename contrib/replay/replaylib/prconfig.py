@@ -23,6 +23,7 @@ REQUIRED = ("reference_dir", "reference_sums_sha256", "state_dir", "free_space_f
             "container_runtime", "container_command")
 RUNTIMES = ("docker", "podman")
 NODE_NUMBERS = ("node_cpus", "node_hash_threads")
+# The defaults; None for node_hash_threads stands for the value of node_cpus.
 OPTIONAL = {"api_url": DEFAULT_API_URL, "git_remote": DEFAULT_GIT_REMOTE, "node_cpus": 4, "node_hash_threads": None}
 SUMS_LINE = re.compile(r"([0-9a-f]{64}) [ *](.+)")
 # The files of the reference folder that the replay and the comparisons read.
@@ -130,6 +131,8 @@ def load(path):
     for key in NODE_NUMBERS:
         if key in values and (type(values[key]) is not int or not 1 <= values[key] <= cpus):
             fail("%s must be an integer from 1 to %d, the number of this machine's CPUs" % (key, cpus))
+    if out["node_hash_threads"] is None:
+        out["node_hash_threads"] = out["node_cpus"]
     try:
         with open(out["token_file"], "rb") as f:
             token = f.read()

@@ -82,13 +82,11 @@ def replay_argv(config, name, image, run_dir, blocks, options=(), node_args=()):
     """The command replaying run_dir/yacoind on the block files blocks into
     run_dir/replay/out with the command's own replay.py on the host under
     nice -n 19, the node in the container name of the image, with
-    node_args and the configuration's node_hash_threads, if set."""
-    if config.node_hash_threads is not None:
-        node_args = list(node_args) + ["-hashcalcthreads=%d" % config.node_hash_threads]
+    node_args and then the configuration's node_hash_threads."""
     return (["nice", "-n", "19", sys.executable, "-I", os.path.join(HARNESS, "replay.py"), "run", "--node-container",
              json.dumps(node_container_argv(config, name, image, run_dir))] + list(options)
             + [os.path.join(run_dir, "yacoind"), blocks, os.path.join(run_dir, "replay", "out")]
-            + (["--"] + list(node_args) if node_args else []))
+            + ["--"] + list(node_args) + ["-hashcalcthreads=%d" % config.node_hash_threads])
 
 
 def compared(code, output):

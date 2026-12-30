@@ -114,8 +114,7 @@ class ConfigTest(TempDirTest):
         self.assertEqual(c.free_space_floor_gb, 10)
         self.assertEqual(c.api_url, "https://api.github.com")
         self.assertEqual(c.git_remote, "https://github.com/dev34253/yacoin.git")
-        self.assertEqual(c.node_cpus, 4)
-        self.assertIsNone(c.node_hash_threads)
+        self.assertEqual((c.node_cpus, c.node_hash_threads), (4, 4))
         self.assertEqual(c.token, TOKEN)
         self.assertNotIn(TOKEN, repr(c))
         self.assertNotIn(TOKEN, str(c))
@@ -151,24 +150,26 @@ class ConfigTest(TempDirTest):
 
     def test_node_settings(self):
         with unittest.mock.patch("os.cpu_count", return_value=16) as cpu_count:
-            for key, default, other, other_default in (("node_cpus", 4, "node_hash_threads", None),
-                                                       ("node_hash_threads", None, "node_cpus", 4)):
+            for key in ("node_cpus", "node_hash_threads"):
                 for bad in (0, -1, 17, True, 4.0, "4", None, [4]):
                     with self.subTest(key=key, value=bad):
                         self.refused(self.changed(**{key: bad}), want="config.json: %s must be an integer from 1 to "
                                      "16, the number of this machine's CPUs" % key)
-                for good in (1, 16):
-                    with self.subTest(key=key, value=good):
-                        c = self.load(self.changed(**{key: good}))
-                        self.assertEqual((getattr(c, key), getattr(c, other)), (good, other_default))
-                # The bound is on values given, not on the default.
-                cpu_count.return_value = 2
-                self.assertEqual(getattr(self.load(), key), default)
                 cpu_count.return_value = None
-                self.assertEqual(getattr(self.load(), key), default)
-                self.assertEqual(getattr(self.load(self.changed(**{key: 1})), key), 1)
                 self.refused(self.changed(**{key: 2}), want="%s must be an integer from 1 to 1," % key)
                 cpu_count.return_value = 16
+            # The number of hash threads is by default the CPU limit; the bound is on values given, not on a default.
+            for cpus, given, want in (
+                    (16, {}, (4, 4)), (2, {}, (4, 4)), (None, {}, (4, 4)),
+                    (16, {"node_cpus": 1}, (1, 1)), (16, {"node_cpus": 16}, (16, 16)), (None, {"node_cpus": 1}, (1, 1)),
+                    (16, {"node_hash_threads": 1}, (4, 1)), (16, {"node_hash_threads": 16}, (4, 16)),
+                    (None, {"node_hash_threads": 1}, (4, 1)),
+                    (16, {"node_cpus": 2, "node_hash_threads": 3}, (2, 3)),
+                    (16, {"node_cpus": 3, "node_hash_threads": 2}, (3, 2))):
+                with self.subTest(cpus=cpus, given=given):
+                    cpu_count.return_value = cpus
+                    c = self.load(self.changed(**given))
+                    self.assertEqual((c.node_cpus, c.node_hash_threads), want)
 
     def test_paths(self):
         self.refused(self.changed(reference_dir="reference"), want="reference_dir")
@@ -788,7 +789,7 @@ class ContainerArgvTest(unittest.TestCase):
         depends = ["make", "-C", "depends", "HOST=x86_64-pc-linux-gnu", "NO_QT=1"]
         for runtime, command, user in (("docker", ["/usr/bin/docker"], ["--user", uid]),
                                        ("podman", ["/usr/bin/podman", "--log-level", "error"], ["--userns", "keep-id"])):
-            c = config(runtime, command, 4, None)
+            c = config(runtime, command, 4, 4)
             own = config(runtime, command, 2, 3)
             for name, network, env, cmd in (
                     ("versions", ["--network", "none"], [],
@@ -819,24 +820,20 @@ class ContainerArgvTest(unittest.TestCase):
             with unittest.mock.patch("os.getgid", return_value=gid):
                 self.assertEqual(build.node_container_argv(c, "n-replay", image, "/s/runs/r1"), node)
                 self.assertEqual(build.replay_argv(c, "n-replay", image, "/s/runs/r1", "/ref/blocks"),
-                                 harness + ["/s/runs/r1/yacoind", "/ref/blocks", "/s/runs/r1/replay/out"])
+                                 harness + ["/s/runs/r1/yacoind", "/ref/blocks", "/s/runs/r1/replay/out", "--",
+                                            "-hashcalcthreads=4"])
                 self.assertEqual(build.replay_argv(c, "n-replay", image, "/s/runs/r1", "/ref/blocks",
                                                    ["--regtest", "--port", "1"], ["-par=1", "-x=2"]),
                                  harness + ["--regtest", "--port", "1", "/s/runs/r1/yacoind", "/ref/blocks",
-                                            "/s/runs/r1/replay/out", "--", "-par=1", "-x=2"])
-                # node_cpus and node_hash_threads, each alone changing its own part only.
+                                            "/s/runs/r1/replay/out", "--", "-par=1", "-x=2", "-hashcalcthreads=4"])
+                # node_cpus and node_hash_threads, each in its own part only.
                 own_node = list(node)
                 own_node[own_node.index("--cpus") + 1] = "2"
                 tail = ["/s/runs/r1/yacoind", "/ref/blocks", "/s/runs/r1/replay/out"]
-                for cfg, node_want, args, args_want in (
-                        (own, own_node, [], ["--", "-hashcalcthreads=3"]),
-                        (own, own_node, ["-par=1"], ["--", "-par=1", "-hashcalcthreads=3"]),
-                        (own._replace(node_hash_threads=None), own_node, [], []),
-                        (own._replace(node_cpus=4), node, [], ["--", "-hashcalcthreads=3"])):
+                for cfg, node_want in ((own, own_node), (own._replace(node_cpus=4), node)):
                     self.assertEqual(build.node_container_argv(cfg, "n-replay", image, "/s/runs/r1"), node_want)
-                    self.assertEqual(
-                        build.replay_argv(cfg, "n-replay", image, "/s/runs/r1", "/ref/blocks", (), args),
-                        harness[:-1] + [json.dumps(node_want)] + tail + args_want)
+                    self.assertEqual(build.replay_argv(cfg, "n-replay", image, "/s/runs/r1", "/ref/blocks"),
+                                     harness[:-1] + [json.dumps(node_want)] + tail + ["--", "-hashcalcthreads=3"])
             # The report directory is in no mount source.
             sources = [node[i + 1].split(":")[0] for i, w in enumerate(node) if w == "-v"]
             self.assertEqual(len(sources), 2)
@@ -1525,7 +1522,7 @@ class MainTest(TempDirTest):
                       reference_sums_sha256="c3" * 32, state_dir=self.state, free_space_floor_gb=1,
                       token_file=self.path("token"), container_runtime="docker", container_command=["/bin/true"],
                       api_url="http://127.0.0.1:1", git_remote=self.path("remote.git"), node_cpus=4,
-                      node_hash_threads=None, token=TOKEN)
+                      node_hash_threads=4, token=TOKEN)
         self.config = prconfig.Config(**values)
 
     def main(self, backend=None):

@@ -409,10 +409,10 @@ The **configuration** is `$XDG_CONFIG_HOME/yacoin-replay/config.json` (`~/.confi
 | `api_url` | optional: `https://api.github.com` (default), or `http://` with a loopback IP address and optionally a port |
 | `git_remote` | optional: an `https://` URL without user, query or fragment, or an absolute path (default `https://github.com/dev34253/yacoin.git`) |
 | `node_cpus` | optional: integer from 1 to the number of the machine's CPUs: the CPU limit of the node's container in the replay (default 4); the build's containers have 4 |
-| `node_hash_threads` | optional: integer from 1 to the number of the machine's CPUs: the node's `-hashcalcthreads` in the replay (without the key the option is not given) |
+| `node_hash_threads` | optional: integer from 1 to the number of the machine's CPUs: the node's `-hashcalcthreads` in the replay (default: the value of `node_cpus`) |
 
-`node_cpus` and `node_hash_threads` are independent: neither changes the other. A node with more busy threads than the
-CPUs its container may use is held back by the runtime's limit.
+Without `node_hash_threads` the node gets as many hash threads as its container may use CPUs. More busy threads than
+that are held back by the runtime's limit, which can slow the replay down considerably.
 
 A configuration file or directory writable by group or others, a key missing or unknown, or a value not as above
 refuses the run before anything is sent. The command adds group and other write to its umask, so the files and
@@ -519,10 +519,10 @@ one, replays it:
 7. with no equal candidate, replays the program with this directory's `replay.py` (of the command, not of the head)
    on the host, under `nice -n 19` and the command's own Python:
    `nice -n 19 <python> -I contrib/replay/replay.py run --node-container ARGV RUN/yacoind <reference folder>/blocks
-   RUN/replay/out [-- -hashcalcthreads=N]`, a full replay on the main chain (`RUN/replay/` is made by the command;
-   `-hashcalcthreads=N` is given when `node_hash_threads` is set to `N`). The node runs in one container of the same
-   image (`ARGV`), with the options of step 3, but the value of `node_cpus` for `--cpus`, with `--network none`,
-   `--stop-signal SIGKILL`, without a working directory, under `nice -n 19`, and with these mounts:
+   RUN/replay/out -- -hashcalcthreads=N`, a full replay on the main chain (`RUN/replay/` is made by the command; `N` is
+   `node_hash_threads`). The node runs in one container of the same image (`ARGV`), with the options of step 3, but the
+   value of `node_cpus` for `--cpus`, with `--network none`, `--stop-signal SIGKILL`, without a working directory, under
+   `nice -n 19`, and with these mounts:
 
    | Host | Container |
    |---|---|
