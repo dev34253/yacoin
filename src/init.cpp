@@ -1165,7 +1165,8 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
     fs::path blocksDir = GetDataDir() / "blocks";
     if (!fs::exists(blocksDir)) {
         if (HasPre101BlockIndex(GetDataDir())) {
-            return InitError(_("This data directory has a block index in the format of versions before 1.0.1, which this version cannot upgrade. A resync is required: start the node with a new, empty data directory."));
+            return InitError(strprintf(_("This data directory has a block index in the format of versions before 1.0.1, which this version cannot upgrade: %s. The block files were not changed, and no wallet was removed. The file wallet.dat holds the keys to your coins: keep it, and leave it and the folder database where they are. To go on with this wallet, move the folder txleveldb and the files blk0001.dat, blk0002.dat and so on out of the directory and start again. The block chain is then downloaded again."),
+                fs::PathToString(GetDataDir())));
         }
         fs::create_directories(blocksDir);
         bool linked = false;

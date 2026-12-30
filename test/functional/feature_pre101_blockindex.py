@@ -10,10 +10,14 @@ tokens/) and writes a block index into txleveldb/ with a record for every
 block, after a database version record and a transaction record:
 
 - records in the format of versions before 1.0.1 (ending after blockHash):
-  the node stops at startup with an error that asks for a resync, exit
+  the node stops at startup with an error that says how to go on, exit
   status 1; it creates no blocks/ and links no block files, the entries of
   the chain directory outside txleveldb/ are the same before and after, and
   a second start stops the same way;
+- the same with the wallet: after a clean stop, a refused start leaves
+  blk0001.dat and wallet.dat byte for byte the same. Then txleveldb/ and
+  blk0001.dat are moved out, as the error says: the node starts, and once it
+  has the blocks again the wallet has its key, transactions and balance;
 - records of versions 1.0.1 to 1.4.0 (with nStatus): the upgrade links the
   block files and runs the fast reindex, and the node has the mined chain;
 - no txleveldb/: the node starts and has the mined chain.
@@ -28,10 +32,13 @@ import tempfile
 from test_framework.leveldb_writer import write_db
 from test_framework.mininode import MAGIC_BYTES
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, read_block_file
+from test_framework.util import assert_equal, read_block_file, wait_until
 
-MESSAGE = ("This data directory has a block index in the format of versions before 1.0.1, which this version cannot "
-           "upgrade. A resync is required: start the node with a new, empty data directory.")
+MESSAGE = ("Error: This data directory has a block index in the format of versions before 1.0.1, which this version "
+           "cannot upgrade: %s. The block files were not changed, and no wallet was removed. The file wallet.dat holds "
+           "the keys to your coins: keep it, and leave it and the folder database where they are. To go on with this "
+           "wallet, move the folder txleveldb and the files blk0001.dat, blk0002.dat and so on out of the directory "
+           "and start again. The block chain is then downloaded again.\n")
 
 
 def ser_string(s):
@@ -51,18 +58,23 @@ class Pre101BlockIndexTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        self.mine_with_mocktime(node, 6)
+        self.mine_with_mocktime(node, 14)  # enough for a mature coinbase
         self.height = node.getblockcount()
         self.tip = node.getbestblockhash()
         self.headers = [node.getblockheader(node.getblockhash(h)) for h in range(self.height + 1)]
         self.coinbase = node.getblock(self.headers[1]['hash'])['tx'][0]
+        if self.is_wallet_compiled():
+            self.address = node.getnewaddress()
+            self.wallet = self.wallet_state()
+            balance, txcount = self.wallet['balance'], self.wallet['txcount']
+            assert balance > 0 and txcount > 0, "balance %s, %s transactions" % (balance, txcount)
         self.stop_node(0)
         _, self.records = read_block_file(node.chain_path('blocks', 'blk00000.dat'), MAGIC_BYTES['regtest'])
         assert_equal(len(self.records), self.height + 1)
         self.saved = os.path.join(self.options.tmpdir, 'saved')
         shutil.copytree(node.chain_path(), self.saved)
 
-        self.log.info("Records without nStatus: the node stops with the resync message")
+        self.log.info("Records without nStatus: the node stops with the message")
         self.legacy_layout(with_status=False)
         before = self.entries()
         block_file = node.chain_path('blk0001.dat')
@@ -75,6 +87,9 @@ class Pre101BlockIndexTest(BitcoinTestFramework):
             with open(block_file, 'rb') as f:
                 assert f.read() == content
             assert_equal(os.stat(block_file).st_nlink, 1)
+
+        if self.is_wallet_compiled():
+            self.test_wallet_is_kept()
 
         self.log.info("Records with nStatus: the upgrade links the block files and runs the fast reindex")
         self.legacy_layout(with_status=True)
@@ -91,6 +106,40 @@ class Pre101BlockIndexTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), self.height)
         assert_equal(node.getbestblockhash(), self.tip)
         self.stop_node(0)
+
+    def wallet_state(self):
+        """The wallet's key of self.address, its balances and its number of transactions."""
+        node = self.nodes[0]
+        info = node.getwalletinfo()
+        return dict({name: info[name] for name in ('balance', 'immature_balance', 'txcount')},
+                    key=node.dumpprivkey(self.address))
+
+    def test_wallet_is_kept(self):
+        self.log.info("The same with the wallet, after a clean stop: blk0001.dat and wallet.dat are not changed")
+        node = self.nodes[0]
+        self.legacy_layout(with_status=False)
+
+        def contents():
+            result = []
+            for name in ('blk0001.dat', 'wallet.dat'):
+                with open(node.chain_path(name), 'rb') as f:
+                    result.append(f.read())
+            return result
+        before = contents()
+        for _ in range(2):
+            self.start_refused(wallet=True)
+            assert contents() == before, "blk0001.dat or wallet.dat was changed"
+
+        self.log.info("txleveldb/ and blk0001.dat moved out: the node starts with the wallet")
+        moved_out = os.path.join(self.options.tmpdir, 'moved_out')
+        os.mkdir(moved_out)
+        for name in ('txleveldb', 'blk0001.dat'):
+            shutil.move(node.chain_path(name), moved_out)
+        for extra_args in (['-loadblock=' + os.path.join(self.saved, 'blocks', 'blk00000.dat')], []):
+            self.start_node(0, extra_args)
+            wait_until(lambda: node.getbestblockhash() == self.tip)
+            wait_until(lambda: self.wallet_state() == self.wallet)
+            self.stop_node(0)
 
     def legacy_layout(self, with_status):
         """The saved chain directory with its block file as blk0001.dat and without
@@ -138,11 +187,12 @@ class Pre101BlockIndexTest(BitcoinTestFramework):
                     found.add(path)
         return found
 
-    def start_refused(self):
-        """Start the node without its wallet and check that it exits with status 1 and the message."""
+    def start_refused(self, wallet=False):
+        """Start the node, without its wallet unless wallet is true, and check
+        that it exits with status 1 and the message."""
         node = self.nodes[0]
         with tempfile.NamedTemporaryFile(dir=node.stderr_dir, delete=False) as stderr:
-            process = subprocess.Popen(node.args + ['-disablewallet'], cwd=node.cwd,
+            process = subprocess.Popen(node.args + ([] if wallet else ['-disablewallet']), cwd=node.cwd,
                                        stdout=subprocess.DEVNULL, stderr=stderr)
             try:
                 status = process.wait(timeout=60 * self.options.timeout_factor)
@@ -153,7 +203,7 @@ class Pre101BlockIndexTest(BitcoinTestFramework):
             stderr.seek(0)
             text = stderr.read().decode('utf-8', 'replace')
         assert_equal(status, 1)
-        assert MESSAGE in text, text
+        assert MESSAGE % node.chain_path() in text, text
 
 
 if __name__ == '__main__':
