@@ -128,15 +128,6 @@ FILE *fopen(const fs::path& p, const char *mode)
 #endif
 }
 
-FILE *freopen(const fs::path& p, const char *mode, FILE *stream)
-{
-#ifndef WIN32
-    return ::freopen(p.c_str(), mode, stream);
-#else
-    return ::_wfreopen(p.wstring().c_str(), Utf8OrAnsiToWide(mode).c_str(), stream);
-#endif
-}
-
 #ifdef WIN32
 std::wstring Utf8OrAnsiToWide(const std::string& str)
 {

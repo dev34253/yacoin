@@ -53,6 +53,19 @@ Unreleased
   a payment request file. Payment request entries already stored with wallet transactions stay in the wallet, and
   the GUI ignores them. Saved receive requests keep their stored format: requests saved by earlier versions are
   listed, and requests saved now are listed by earlier versions.
+- GUI, coin control: the preview computes the fee per byte with the set fee as the minimum, instead of in steps of
+  1000 bytes, and shows change below 0.01 YAC as change instead of adding it to the fee. It stays an estimate, since
+  the size of the transaction is estimated; the size shown counts 8 bytes more than before for the fixed part of a
+  transaction. The tooltip of the fee, after-fee and change fields gives the fee of one byte, or 0 while the fee is the
+  set fee; while no coin is selected, these fields have no tooltip.
+- GUI: the *Edit sending address* dialog shows a message when the address is changed to an invalid one, or to one that
+  is already in the address book, and leaves the entry as it was. A label and an address changed together are both
+  saved.
+- GUI: in a recipient entry, a label filled in from the address book or a `yacoin:` URI is cleared when the address
+  changes to one without a label in the address book. A label the user typed or edited stays in that case.
+- GUI: turning coin control off also unticks *Custom change address*; the address stays in the field.
+- GUI: when no new receiving address can be made, *Request payment* shows a message and keeps the form, instead of
+  opening a request window without an address.
 - UPnP support is removed, as Bitcoin Core 29.0 did: the node and the GUI no longer map the listening port with UPnP.
   The help no longer lists `-upnp`; a node started with `-upnp` (with any value, on the command line or in the
   configuration file) starts and gives the warning "Unsupported argument -upnp ignored." The options dialog no longer
@@ -80,6 +93,16 @@ Unreleased
     refused, its permissions, so other users may be able to read the keys in it. Where that file belongs to another
     user and its folder has the sticky bit, as `/tmp` has, the backup fails instead.
   - A backup onto an existing target that is neither a regular file nor a directory fails.
+- A send leaves out coins whose transaction has a later time than the new transaction, which may not spend them. If the
+  send would be possible with such a coin, the error says so. The balances and `listunspent` still show these coins.
+- A token transaction without YAC change keeps the reserved key when one of its outputs pays to it. Before, the key went
+  back to the key pool and could be used for a later address.
+- `sendtoaddress` and `sendmany` fail with `Transaction too large` when the transaction is too large for the wallet;
+  before, the error message was empty.
+- The immature balance (`immature_balance` of `getwalletinfo`, and the GUI) also counts a stake that is not mature yet,
+  as it counts a coinbase.
+- `sendtoaddress`, `sendmany` and the GUI refuse to take the fee from an amount that is not larger than the part of the
+  fee it pays, with `The transaction amount is too small to pay the fee`. Such a send is no longer stored in the wallet.
 - The start-up error for an invalid line in the configuration file no longer drops the texts `%option%`, `%original_token%` and
   `%prefix%` from the quoted line, and an invalid line containing `%invalid_line%` no longer makes the start-up hang.
 - The `unit-tests-tsan` container mode (`./dev.sh container unit-tests-tsan`, the CI job of that name) also runs
@@ -94,6 +117,12 @@ Unreleased
 - `COPYING` names the code in the source tree whose header gives another license or that has its own LICENSE or COPYING
   file, and points to `doc/assets-attribution.txt`, which lists that code and has entries for icons and images with
   their designers, with their files, license and where the license text is.
+- `getaddrmaninfo` lists all entries of the address manager except those of low quality, no longer at most 2500 chosen at
+  random.
+- `getblockbynumber` gives the error "Block not found on disk" when the block cannot be read from disk.
+- `waitfornewblock`, `waitforblock` and `waitforblockheight` end when the client has closed the connection.
+- `setmocktime` works on regtest only; on the main network it gives an error.
+- `createrawtransaction` refuses a fourth argument.
 - `yacoin-cli`: with `-rpcclienttimeout=0` a call waits up to five years for its answer (the help says "0 for no timeout"); before, it
   ended after 50 seconds without an answer. A negative value now does the same as 0.
 - The generated configuration file has no `port` and `rpcport` lines any more; the ports are the network's defaults. An existing file is
@@ -104,6 +133,14 @@ Unreleased
   (Windows has no pid file.)
 - `yacoind` ends with an error message and exit status 1 when the data directory given with `-datadir` on the command line cannot be
   checked (for example because its name is too long) or the default data directory cannot be created.
+- `yacoind` ends with an error message and exit status 1 when the network's directory in the data directory cannot be created (for
+  example because a file has its name), or when the data directory set with `datadir=` in the configuration file cannot be checked (for
+  example because its name is too long).
+- When `debug.log` cannot be opened at start, `yacoind` and `yacoin-qt` stop with an error message that names the file and the reason.
+  `yacoind` ends with exit status 1, and with `-daemon` the message comes before the node goes into the background. With
+  `-printtoconsole`, which sends the log to the console, the node starts all the same.
+- When `debug.log` cannot be opened again after SIGHUP, the node goes on writing to the file it has open and writes one line there with
+  the reason; the next SIGHUP tries again.
 - Windows: `yacoind <command>` initialises Windows networking before it sends the command, as `yacoin-cli` does.
 - `listtransactions` returns the requested entries also when `count` plus `skip` is above 2147483647; before, such a
   call could end the node.
@@ -118,6 +155,36 @@ Unreleased
 - A sent entry of `gettransaction`'s `token_details` has the operation (`transfer_token`) in the new key
   `token_operation` and the token's type (for example `YA-token`) in `token_type`, as a received entry does; before,
   `token_type` held the operation.
+- `issue` refuses a `units` value outside 0 to 6, such as 256, with -8 ("Invalid parameter: units must be between
+  0-6."); before, another value was used for some of them, such as 0 for 256.
+- `reissue` refuses a `new_units` value outside -1 to 6, such as 258, with -8 ("Unable to reissue token: unit must be
+  between 6 and -1"); before, the error was -25 with a longer text, or, for some values such as 258, another value was
+  used.
+- `reissue` refuses an invalid `change_address` with -5; before, it was ignored and the change went to a new address of
+  the wallet.
+- `listmytokens` with a token name without `*` lists only the token with that name; before, it listed every token whose
+  name starts with it. `NAME*` lists those, as before.
+- `listmytokens` with a negative `start` that goes back beyond the first token starts at the first token; before, the
+  list was empty.
+- `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
+  with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
+- An address or a private key whose text holds a NUL byte is refused. The text from the NUL byte on used to be ignored.
+- `importprivkey`, `importaddress`, `importpubkey` and `importwallet` end with an error when their rescan was stopped
+  (code -1, "Rescan aborted by user.") or came to a block that could not be read (code -4, "Rescan was unable to fully
+  rescan the blockchain. Some transactions may be missing."); they used to answer as after a complete rescan. What was
+  imported stays in the wallet, and a start with `-rescan` scans the block chain again. The message of the GUI's *Import
+  Keys...* tells when the rescan did not cover every block.
+- `addredeemscript` and `importaddress` with `p2sh=true` refuse a redeem script of more than 520 bytes (code -8).
+  `importwallet` of a dump whose section lines start with `@` imports the key of a line with such a script, but not the
+  script and its label, and ends with the error "Error adding some keys/scripts to wallet" (code -4). This text replaces
+  "Error adding some keys to wallet" in every case.
+  `signrawtransaction` no longer signs with a redeem script of more than 520 bytes; the result was incomplete before too.
+- `importaddress` with `p2sh=true` takes the redeem script of a timelock address whose key is in the wallet, or of a
+  multisig address whose keys are all in the wallet: the address becomes the wallet's own and gets the label. The call
+  used to end with an error.
+- `importprivkey`, `importaddress`, `importpubkey` and `addredeemscript` keep the label of an address that has one when
+  the call gives no label. They used to clear it. An empty label still clears it.
+- `importwallet` of a dump whose section lines start with `@` gives the address of an HD master key no address book entry.
 
 ### Build changes
 
@@ -221,6 +288,8 @@ Unreleased
 - The macOS release build includes `yacoin-qt`; depends builds Qt with clang 18 against the macOS 14.0 SDK.
 - depends builds Qt with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the compilers of the CI builds;
   with clang as the host compiler (`x86_64_linux_CC`, `x86_64_linux_CXX`), Qt is compiled with that compiler.
+- `yacoin-qt` built on Ubuntu 26.04 with gcc 15 and depends' Qt starts and saves its settings (before, it ended at the
+  start with "buffer overflow detected", a wrong alarm: the buffer is large enough).
 - YACoin's own sources without the GUI build with gcc 14, gcc 15 and clang 19 on x86_64 Linux, as well as with the
   compilers of the CI builds.
 - Running `make` in `depends` again with nothing changed leaves the install prefix as it is (before, it was removed

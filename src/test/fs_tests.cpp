@@ -369,9 +369,7 @@ BOOST_AUTO_TEST_CASE(fopen_and_streams)
     BOOST_CHECK_EQUAL(ReadAll(f), "yacoin");
     fclose(f);
 
-    f = fsbridge::fopen(tmp.dir / "other.dat", "wb");
-    BOOST_REQUIRE(f);
-    f = fsbridge::freopen(file1, "ab", f);
+    f = fsbridge::fopen(file1, "ab");
     BOOST_REQUIRE(f);
     BOOST_CHECK_EQUAL(fwrite("2", 1, 1, f), 1U);
     fclose(f);

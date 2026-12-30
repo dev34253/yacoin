@@ -4,8 +4,8 @@
 
 // Token transactions built by the wallet (CreateTokenTransaction,
 // CreateReissueTokenTransaction, CreateTransferTokenTransaction), mined on a
-// regtest chain, and the wallet's token balances and the token DB listings
-// that follow from them.
+// regtest chain, the wallet's token balances and the token DB listings that
+// follow from them, and the arguments of the token RPCs that use the wallet.
 
 #include "base58.h"
 #include "consensus/validation.h"
@@ -22,12 +22,13 @@
 #include "wallet/db.h"
 #include "wallet/wallet.h"
 
-#include "test/known_failure.h"
+#include "test/rpc_test_util.h"
 #include "test/test_bitcoin.h"
 #include "test/token_test_util.h"
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 
 #include <boost/test/unit_test.hpp>
 
@@ -49,6 +50,9 @@ struct CreateResult {
 } while (0)
 
 static const std::string FEE_ERROR = "Error: This transaction requires a transaction fee of at least " + FormatMoney(MIN_TX_FEE);
+
+static const std::string LATER_COINS = "Insufficient funds: some coins have a later time than this transaction and cannot be spent yet";
+static const std::string LATER_TOKEN_COINS = "Insufficient token funds: some coins of this token have a later time than this transaction and cannot be spent yet";
 
 static CNewToken TokenA() { return CNewToken("TOKENA", 1000 * COIN, 2, 1, 0, ""); }
 static CNewToken TokenB() { return CNewToken("TOKENB", 10 * COIN, 0, 1, 0, ""); }
@@ -316,6 +320,20 @@ struct TokenWalletSetup : public TestChain100Setup, public TokenGlobalsGuard {
         BOOST_REQUIRE(CreateReissueTokenTransaction(wallet.get(), cc, reissue, address, error, wtx, reservekey, nFee));
         BOOST_CHECK(error == RpcError(0, ""));
         return Commit(wallet.get(), wtx, reservekey, nFee);
+    }
+
+    /** A transfer is created and spends exactly the given token output (and YAC) */
+    bool TransferSpends(const TransferList& transfers, const COutPoint& tokenCoin)
+    {
+        CReserveKey reservekey(wallet.get());
+        CWalletTx wtx;
+        RpcError error(0, "");
+        CAmount nFee = 0;
+        if (!CreateTransferTokenTransaction(wallet.get(), ChangeTo(changeDest), transfers, error, wtx, reservekey, nFee))
+            return false;
+        return Spends(*wtx.tx, tokenCoin) && std::count_if(wtx.tx->vin.begin(), wtx.tx->vin.end(), [this](const CTxIn& in) {
+            return wallet->GetWalletTx(in.prevout.hash)->tx->vout[in.prevout.n].nValue == 0;
+        }) == 1;
     }
 
     CTransactionRef Transfer(const TransferList& transfers)
@@ -614,6 +632,138 @@ BOOST_AUTO_TEST_CASE(transfer_tokens)
     BOOST_CHECK_EQUAL(Balance("TOKENA"), 0);
 }
 
+BOOST_AUTO_TEST_CASE(token_coins_later_than_the_transaction)
+{
+    // Every transaction that is mined here spends a coin of exactly its amount and fee, so none
+    // has YAC change, and the coin of 1 YAC stays
+    Fund({{fundDest, L + MIN_TX_FEE}, {fundDest, L + MIN_TX_FEE}, {fundDest, L + MIN_TX_FEE}, {fundDest, MIN_TX_FEE}, {fundDest, COIN}});
+    const CTransactionRef early = Issue({TokenA()}, tokenAddress);
+    Step();
+    const CTransactionRef late = Reissue(CReissueToken("TOKENA", 100 * COIN, -1, 1, ""), tokenAddress);
+    BOOST_REQUIRE_GT(late->nTime, early->nTime);
+    const COutPoint earlyCoin(early->GetHash(), early->vout.size() - 1);
+    const COutPoint lateCoin(late->GetHash(), late->vout.size() - 1);
+    const CCoinControl cc = ChangeTo(changeDest);
+    const TransferList exact = {{CTokenTransfer("TOKENA", 100 * COIN), addrX}};
+    const TransferList both = {{CTokenTransfer("TOKENA", 1050 * COIN), addrX}};
+    const TransferList tooMuch = {{CTokenTransfer("TOKENA", 1200 * COIN), addrX}};
+
+    // One second before the time of the later coin only the other one is spent
+    SetMockTime(late->nTime - 1);
+    BOOST_CHECK(TransferSpends(exact, earlyCoin));
+    CHECK_FAIL(TryTransfer(wallet.get(), both, cc), RPC_TRANSACTION_ERROR, LATER_TOKEN_COINS);
+    BOOST_CHECK_EQUAL(Balance("TOKENA"), 1100 * COIN);
+
+    // At its time it can be spent
+    SetMockTime(late->nTime);
+    BOOST_CHECK(TransferSpends(exact, lateCoin));
+    BOOST_CHECK(TryTransfer(wallet.get(), both, cc).ok);
+    CHECK_FAIL(TryTransfer(wallet.get(), tooMuch, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+
+    // The reason speaks of later coins only when the token that is short has one
+    Step();
+    const CTransactionRef other = Issue({TokenB()}, tokenAddress);
+    BOOST_REQUIRE_GT(other->nTime, late->nTime);
+    const std::pair<CTokenTransfer, std::string> transferB(CTokenTransfer("TOKENB", COIN), addrX);
+    SetMockTime(other->nTime - 1);
+    CHECK_FAIL(TryTransfer(wallet.get(), tooMuch, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+    CHECK_FAIL(TryTransfer(wallet.get(), {tooMuch[0], transferB}, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+    CHECK_FAIL(TryTransfer(wallet.get(), {transferB}, cc), RPC_TRANSACTION_ERROR, LATER_TOKEN_COINS);
+    CHECK_FAIL(TryTransfer(wallet.get(), {exact[0], transferB}, cc), RPC_TRANSACTION_ERROR, LATER_TOKEN_COINS);
+    SetMockTime(other->nTime);
+    BOOST_CHECK(TryTransfer(wallet.get(), {exact[0], transferB}, cc).ok);
+
+    // A later coin of a token that has enough without it does not change the reason either
+    Step();
+    const CTransactionRef again = Transfer({{CTokenTransfer("TOKENA", 100 * COIN), tokenAddress}});
+    SetMockTime(again->nTime - 1);
+    BOOST_CHECK(TryTransfer(wallet.get(), exact, cc).ok);
+    CHECK_FAIL(TryTransfer(wallet.get(), {exact[0], {CTokenTransfer("TOKENB", 11 * COIN), addrX}}, cc), RPC_TRANSACTION_ERROR, "Insufficient token funds");
+}
+
+BOOST_AUTO_TEST_CASE(fee_coin_later_than_the_token_transfer)
+{
+    // The issue has no YAC change, so the coin that pays the fee of the transfer is the later one
+    Fund({{fundDest, L + MIN_TX_FEE}});
+    const CTransactionRef issue = Issue({TokenA()}, tokenAddress);
+    Step();
+    const CTransaction late = Fund({{fundDest, COIN}});
+    BOOST_REQUIRE_GT(late.nTime, issue->nTime);
+    const TransferList transfer = {{CTokenTransfer("TOKENA", COIN), addrX}};
+    SetMockTime(late.nTime - 1);
+    CHECK_FAIL(TryTransfer(wallet.get(), transfer, ChangeTo(changeDest)), RPC_TRANSACTION_ERROR, LATER_COINS);
+    SetMockTime(late.nTime);
+    BOOST_CHECK(TryTransfer(wallet.get(), transfer, ChangeTo(changeDest)).ok);
+}
+
+BOOST_AUTO_TEST_CASE(reserved_key_without_yac_change)
+{
+    // Coins of exactly the amount and the fee, so no transaction here has YAC change
+    Fund({{fundDest, L + MIN_TX_FEE}, {fundDest, L + MIN_TX_FEE}, {fundDest, MIN_TX_FEE}, {fundDest, MIN_TX_FEE}, {fundDest, MIN_TX_FEE}});
+
+    // The key that the wallet reserves next; it goes back to the key pool
+    auto NextKey = [&]() {
+        CReserveKey reservekey(wallet.get());
+        CPubKey pubkey;
+        BOOST_REQUIRE(reservekey.GetReservedKey(pubkey, true));
+        return CTxDestination(pubkey.GetID());
+    };
+    // Creates a transaction without a YAC change address and commits it (not broadcast, not
+    // mined). A block marks the keys it pays to as used, so the next key is read before one is mined.
+    typedef std::function<bool(CCoinControl&, RpcError&, CWalletTx&, CReserveKey&, CAmount&)> CreateFunction;
+    auto CreateAndCommit = [&](const CTxDestination& tokenChange, CAmount nValueOut, CreateFunction create) {
+        CCoinControl cc;
+        cc.tokenDestChange = tokenChange;
+        CReserveKey reservekey(wallet.get());
+        CWalletTx wtx;
+        RpcError error(0, "");
+        CAmount nFee = 0;
+        BOOST_REQUIRE_MESSAGE(create(cc, error, wtx, reservekey, nFee), error.second);
+        BOOST_REQUIRE_EQUAL(wtx.tx->GetValueOut(), nValueOut);
+        std::string txid;
+        BOOST_REQUIRE(SendTokenTransaction(wallet.get(), wtx, reservekey, error, txid));
+        return wtx.tx;
+    };
+    auto Transfer300 = [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateTransferTokenTransaction(wallet.get(), cc, {{CTokenTransfer("TOKENA", 300 * COIN), addrX}}, error, wtx, reservekey, nFee);
+    };
+
+    // An issue and a reissue have an output that pays to the key: it is kept
+    CTxDestination key = NextKey();
+    CTransactionRef tx = CreateAndCommit(CNoDestination(), L, [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateTokenTransaction(wallet.get(), cc, TokenA(), tokenAddress, error, wtx, reservekey, nFee);
+    });
+    BOOST_CHECK_MESSAGE(NextKey() != key, "the key of an issue went back to the key pool");
+    Mine({*tx});
+    key = NextKey();
+    tx = CreateAndCommit(CNoDestination(), L, [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateReissueTokenTransaction(wallet.get(), cc, CReissueToken("TOKENA", 100 * COIN, -1, 1, ""), tokenAddress, error, wtx, reservekey, nFee);
+    });
+    BOOST_CHECK_MESSAGE(NextKey() != key, "the key of a reissue went back to the key pool");
+    Mine({*tx});
+
+    // The token change of a transfer pays to the key: it is kept
+    key = NextKey();
+    tx = CreateAndCommit(CNoDestination(), 0, Transfer300);
+    TOKEN_CHECK_LIST(TransfersOf(*tx), {TransferOut("TOKENA", 300 * COIN, addrX), TransferOut("TOKENA", 700 * COIN, EncodeDestination(key))});
+    BOOST_CHECK_MESSAGE(NextKey() != key, "the key of a transfer with token change went back to the key pool");
+    Mine({*tx});
+
+    // The token change goes to another address: the key goes back to the key pool
+    key = NextKey();
+    tx = CreateAndCommit(changeDest, 0, Transfer300);
+    TOKEN_CHECK_LIST(TransfersOf(*tx), {TransferOut("TOKENA", 300 * COIN, addrX), TransferOut("TOKENA", 400 * COIN, changeAddress)});
+    BOOST_CHECK(NextKey() == key);
+    Mine({*tx});
+
+    // No token change: the key goes back to the key pool
+    tx = CreateAndCommit(CNoDestination(), 0, [&](CCoinControl& cc, RpcError& error, CWalletTx& wtx, CReserveKey& reservekey, CAmount& nFee) {
+        return CreateTransferTokenTransaction(wallet.get(), cc, {{CTokenTransfer("TOKENA", 500 * COIN), addrX}}, error, wtx, reservekey, nFee);
+    });
+    TOKEN_CHECK_LIST(TransfersOf(*tx), {TransferOut("TOKENA", 500 * COIN, addrX)});
+    BOOST_CHECK(NextKey() == key);
+}
+
 BOOST_AUTO_TEST_CASE(second_wallet_funds_and_ownership)
 {
     Fund({{fundDest, 3 * L + COIN}});
@@ -701,15 +851,10 @@ BOOST_AUTO_TEST_CASE(issue_and_reissue_errors)
     CHECK_FAIL(TryIssue(wallet.get(), {TokenB()}, tokenAddress, ccSmall), RPC_WALLET_ERROR, "Insufficient funds");
     CHECK_FAIL(TryIssue(&locked, {TokenB()}, tokenAddress, CCoinControl()),
                RPC_WALLET_KEYPOOL_RAN_OUT, "Keypool ran out, please call keypoolrefill first");
-    // The destination isn't checked up front; the wallet refuses it with RPC_WALLET_ERROR and
-    // an error that carries no message (known defect MG-046). (TryIssue starts the fee at 0,
-    // so no fee message is added.)
-    {
-        const CreateResult r = TryIssue(wallet.get(), {TokenB()}, "", cc);
-        BOOST_CHECK(!r.ok);
-        const std::string error = strprintf("code %d, message '%s'", r.error.first, r.error.second);
-        KNOWN_FAILURE("MG-046", error, !r.error.second.empty(), r.error.first == RPC_WALLET_ERROR && r.error.second.empty());
-    }
+    // The destination isn't checked up front; the wallet refuses it. (TryIssue starts the fee at
+    // 0, so no fee message is added.)
+    CHECK_FAIL(TryIssue(wallet.get(), {TokenB()}, "", cc), RPC_WALLET_ERROR,
+        "The new token is missing or its destination address is not valid");
 
     const CReissueToken reissue("TOKENA", COIN, -1, 1, "");
     CHECK_FAIL(TryReissue(wallet.get(), reissue, "bad", cc), RPC_INVALID_ADDRESS_OR_KEY, "Invalid Yacoin address: bad");
@@ -999,6 +1144,60 @@ BOOST_AUTO_TEST_CASE(select_token_coins)
             ++nSamePairs;
     }
     BOOST_CHECK_NE(nSamePairs, 5);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_argument_errors)
+{
+    Fund(std::vector<std::pair<CTxDestination, CAmount>>(16, {fundDest, 2 * L}));
+    for (const char* name : {"TOKENA", "TOKENB", "TOKENC"})
+        Issue({CNewToken(name, 10 * COIN, 0, 1, 0, "")}, tokenAddress);
+
+    size_t transaction_count, address_count;
+    {
+        LOCK(wallet->cs_wallet);
+        transaction_count = wallet->mapWallet.size();
+        address_count = wallet->mapAddressBook.size();
+    }
+    for (const int units : {-1, 7, 256, 262})
+        CheckRPCError("issue", RPCParams("UNITS", 1, units, true, false, "", tokenAddress), RPC_INVALID_PARAMETER,
+            "Invalid parameter: units must be between 0-6.");
+    for (const auto& reissue : {std::make_pair("TOKENA", -2), std::make_pair("TOKENA", 7), std::make_pair("TOKENA", 255),
+             std::make_pair("TOKENB", 258)})
+        CheckRPCError("reissue", RPCParams(reissue.first, 1, true, "", "", reissue.second), RPC_INVALID_PARAMETER,
+            "Unable to reissue token: unit must be between 6 and -1");
+    CheckRPCError("reissue", RPCParams("TOKENC", 1, true, "", "notanaddress"), RPC_INVALID_ADDRESS_OR_KEY,
+        "Invalid Change Address: Invalid Yacoin address: notanaddress");
+    CheckRPCError("transfer", RPCParams("TOKENA", 0, addrX), RPC_TRANSACTION_ERROR,
+        "Token Transfer amounts must be greater than 0");
+    LOCK(wallet->cs_wallet);
+    BOOST_CHECK_EQUAL(wallet->mapWallet.size(), transaction_count);
+    BOOST_CHECK_EQUAL(wallet->mapAddressBook.size(), address_count);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_listmytokens)
+{
+    Fund({{fundDest, 2 * L + COIN}});
+    Issue({TokenA()}, tokenAddress);
+    Issue({CNewToken("TOKENAB", 5 * COIN, 0, 1, 0, "")}, tokenAddress);
+    const auto Listed = [](const UniValue& params) { return CallRPCHandler("listmytokens", params).getKeys(); };
+    const std::vector<std::string> all = {"TOKENA", "TOKENA!", "TOKENAB", "TOKENAB!"};
+
+    // The token with that name, or every token whose name starts with the text before the '*'
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA")), {"TOKENA"});
+    TOKEN_CHECK_LIST(Listed(RPCParams("tokena", true)), {"TOKENA"});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA!")), {"TOKENA!"});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKEN")), {});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA*")), all);
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA", false, 1, 1)), {});
+    TOKEN_CHECK_LIST(Listed(RPCParams("TOKENA", false, 1, -1)), {"TOKENA"});
+
+    // A negative start counts back from the end, at most to the first token
+    TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 100, -3)), {"TOKENA!", "TOKENAB", "TOKENAB!"});
+    for (const int start : {-4, -5, std::numeric_limits<int>::min()}) {
+        TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 100, start)), all);
+        TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 2, start)), {"TOKENA", "TOKENA!"});
+    }
+    TOKEN_CHECK_LIST(Listed(RPCParams("*", false, 100, std::numeric_limits<int>::max())), {});
 }
 
 BOOST_AUTO_TEST_SUITE_END()

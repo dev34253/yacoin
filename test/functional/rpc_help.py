@@ -11,10 +11,18 @@
 - Every listed command's help starts with its name.
 - Hidden commands are not listed but have help.
 - Unknown commands and too many arguments.
+- yacoin-cli parses the arguments of every example of four commands, and the
+  JSON-RPC example of waitforblockheight passes the height as a number.
 - Commands missing from help without their index, and a misspelt
   command name in the list (known failures).
 """
 
+import json
+import re
+import shlex
+import subprocess
+
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -83,6 +91,8 @@ class HelpRpcTest(BitcoinTestFramework):
         assert_equal(node.help('nonexistent'), 'help: unknown command: nonexistent')
         assert_raises_rpc_error(-1, 'help ( "command" )', node.help, 'a', 'b')
 
+        self.test_examples(indexed)
+
         self.log.info("Index commands have no help without their index")
         for command in ['getaddressbalance', 'listtokenbalancesbyaddress']:
             def check(command=command):
@@ -90,6 +100,30 @@ class HelpRpcTest(BitcoinTestFramework):
                 assert text.startswith(command), text
             self.known_failure("gmPtMy1i item 2 (%s)" % command, check,
                                expected="help: unknown command: %s" % command)
+
+    def test_examples(self, node):
+        self.log.info("yacoin-cli parses the arguments of the examples")
+        for command in ['getaddressbalance', 'getaddresstxids', 'waitforblock', 'waitforblockheight']:
+            examples = re.findall(r'^> yacoin-cli (.*)$', node.help(command), re.MULTILINE)
+            assert examples, command
+            for example in examples:
+                name, *args = shlex.split(example)
+                assert_equal(name, command)
+                assert not [arg for arg in args if arg.endswith(',')], example
+                try:
+                    node.cli(name, *args).send_cli()
+                except JSONRPCException as e:
+                    # The node got the call and refuses the example's address.
+                    assert_equal(e.error, {'code': -5, 'message': 'Invalid address'})
+                except subprocess.CalledProcessError as e:
+                    raise AssertionError("yacoin-cli %s: %s" % (example, e.output))
+
+        self.log.info("The JSON-RPC example of waitforblockheight passes the height as a number")
+        params = re.findall(r'"params": (\[.*\]) }', node.help('waitforblockheight'))
+        assert_equal(len(params), 1)
+        height, timeout = json.loads(params[0])
+        assert_equal([type(height), type(timeout)], [int, int])
+        assert_equal(node.waitforblockheight(height, timeout)['height'], node.getblockcount())
 
 
 if __name__ == '__main__':

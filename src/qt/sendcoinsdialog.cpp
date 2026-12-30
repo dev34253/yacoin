@@ -520,8 +520,10 @@ void SendCoinsDialog::coinControlFeatureChanged(bool checked)
 {
     ui->frameCoinControl->setVisible(checked);
 
-    if (!checked && model) // coin control features disabled
+    if (!checked && model) { // coin control features disabled
+        ui->checkBoxCoinControlChange->setChecked(false);
         CoinControlDialog::coinControl->SetNull();
+    }
 
     coinControlUpdateLabels();
 }

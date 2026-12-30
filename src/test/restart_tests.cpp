@@ -37,6 +37,7 @@
 #include "validationinterface.h"
 #include "warnings.h"
 
+#include "test/child_test_util.h"
 #include "test/consensus_test_util.h"
 #include "test/known_failure.h"
 #include "test/log_test_util.h"
@@ -51,20 +52,14 @@
 #include <sys/stat.h>
 #else
 #include <signal.h>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #endif
 #ifdef __linux__
-#include <sys/prctl.h>
 #include <sys/stat.h>
 #endif
 
 #include <atomic>
-#include <cerrno>
 #include <cstdio>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <sstream>
 
@@ -106,7 +101,7 @@ bool Contains(const std::string& str, const std::string& part)
     return str.find(part) != std::string::npos;
 }
 
-#ifndef WIN32
+#ifdef __linux__
 std::string ReadFile(const fs::path& path)
 {
     std::ifstream in(fs::PathToString(path));
@@ -114,7 +109,9 @@ std::string ReadFile(const fs::path& path)
     ss << in.rdbuf();
     return ss.str();
 }
+#endif
 
+#ifndef WIN32
 /** The last line of text that isn't empty ("" if there is none) */
 std::string LastLine(const std::string& text)
 {
@@ -123,70 +120,6 @@ std::string LastLine(const std::string& text)
     while (std::getline(in, line))
         if (line.find_first_not_of(" \t\r") != std::string::npos) last = line;
     return last;
-}
-
-/** How a child process of RunInChild ended */
-struct ChildResult {
-    std::string status; // "exit <status>", "abort", "signal <n>", "timed out" or "<call> failed"
-    std::string err;    // what the child wrote to stderr
-};
-
-/** Runs body in a child process (fork). The child's stderr goes to stderrFile; status is body's
- *  return value as "exit <status>", or how the child ended otherwise. The child never returns
- *  into the test framework: its signal handlers are reset to the defaults, so that a crash
- *  ends it, it writes no core file, and it leaves with _exit. body must not use Boost.Test
- *  checks, whose results would stay in the child.
- *
- *  Only the calling thread is copied into the child: the script check workers and LevelDB's
- *  background thread don't exist there, so body must not need a lock that another thread may
- *  hold when fork is called. The script check queue is still usable, as the calling thread
- *  works through it itself. The parent must not rely on files the child writes (a processed
- *  block is appended to the block file). A child that doesn't end within nTimeoutSeconds is
- *  killed. */
-ChildResult RunInChild(const std::function<int()>& body, const fs::path& stderrFile, int nTimeoutSeconds = 30)
-{
-    fflush(nullptr);
-    pid_t pid = fork();
-    if (pid < 0) return {"fork failed", ""};
-    if (pid == 0) {
-        for (int sig : {SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGALRM}) signal(sig, SIG_DFL);
-        struct rlimit noCore = {0, 0};
-        setrlimit(RLIMIT_CORE, &noCore);
-#ifdef __linux__
-        prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
-#endif
-        int fd = open(fs::PathToString(stderrFile).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (fd >= 0) {
-            dup2(fd, STDERR_FILENO);
-            close(fd);
-        }
-        int status = 100;
-        try {
-            status = body();
-        } catch (...) {
-            status = 101;
-        }
-        _exit(status);
-    }
-    int status = 0;
-    std::string result = "timed out";
-    for (int i = 0; i < nTimeoutSeconds * 100; i++) {
-        pid_t done = waitpid(pid, &status, WNOHANG);
-        if (done < 0 && errno == EINTR) continue;
-        if (done < 0) {
-            result = "waitpid failed";
-            break;
-        }
-        if (done == pid) {
-            if (WIFEXITED(status)) return {strprintf("exit %d", WEXITSTATUS(status)), ReadFile(stderrFile)};
-            if (WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT) return {"abort", ReadFile(stderrFile)};
-            return {strprintf("signal %d", WTERMSIG(status)), ReadFile(stderrFile)};
-        }
-        usleep(10000);
-    }
-    kill(pid, SIGKILL);
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    return {result, ReadFile(stderrFile)};
 }
 #endif
 

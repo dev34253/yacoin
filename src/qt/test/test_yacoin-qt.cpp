@@ -13,10 +13,21 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <string>
 
 #include <boost/test/unit_test.hpp>
 
 #include <QApplication>
+#include <QByteArray>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QLockFile>
+#include <QString>
+#include <QStringList>
+#include <QSysInfo>
+#include <QTemporaryDir>
 
 #if defined(QT_STATICPLUGIN)
 #include <QtPlugin>
@@ -100,6 +111,86 @@ BOOST_AUTO_TEST_CASE(a_setting_is_there_for_the_next_object)
 BOOST_AUTO_TEST_CASE(a_setting_is_gone_for_the_next_case)
 {
     SetAndReadSetting();
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+/** QSettings keeps its file in a new directory, which goes with the fixture. */
+struct SettingsFileSetup {
+    QTemporaryDir m_directory;
+    SettingsPath m_settings_path{m_directory.path()};
+    const QString m_settings_file = m_directory.path() + "/Yacoin/test_yacoin-qt.ini";
+    const QString m_lock_file = m_directory.path() + "/test.lock";
+
+    SettingsFileSetup() { BOOST_REQUIRE(m_directory.isValid()); }
+};
+
+static std::string ReadFile(const QString& path)
+{
+    QFile file(path);
+    BOOST_REQUIRE(file.open(QIODevice::ReadOnly));
+    return file.readAll().toStdString();
+}
+
+static void WriteFile(const QString& path, const QByteArray& text)
+{
+    BOOST_REQUIRE(QDir().mkpath(QFileInfo(path).path()));
+    QFile file(path);
+    BOOST_REQUIRE(file.open(QIODevice::WriteOnly));
+    BOOST_REQUIRE_EQUAL(file.write(text), text.size());
+}
+
+/** The text of a lock file whose process does not run: Linux gives no process an id as large as the
+ * largest int. */
+static QByteArray LockOfEndedProcess(const QString& host)
+{
+    return QByteArray::number(std::numeric_limits<int>::max()) + "\ntest_yacoin-qt\n" + host.toUtf8() + "\n";
+}
+
+BOOST_FIXTURE_TEST_SUITE(settings_file_tests, SettingsFileSetup)
+
+BOOST_AUTO_TEST_CASE(a_setting_is_saved_in_the_file)
+{
+    QSettings settings;
+    settings.setValue("first", 7);
+    settings.sync();
+    BOOST_CHECK_EQUAL(settings.status(), QSettings::NoError);
+    BOOST_CHECK_EQUAL(ReadFile(m_settings_file), "[General]\nfirst=7\n");
+    const QStringList files = QDir(m_directory.path() + "/Yacoin").entryList(QDir::Files | QDir::Hidden);
+    BOOST_CHECK_EQUAL(files.join(' ').toStdString(), "test_yacoin-qt.ini");
+}
+
+BOOST_AUTO_TEST_CASE(a_file_is_read_and_its_settings_are_kept)
+{
+    WriteFile(m_settings_file, "[General]\nfirst=7\n");
+    QSettings settings;
+    BOOST_CHECK_EQUAL(settings.value("first").toInt(), 7);
+    settings.setValue("second", 8);
+    settings.sync();
+    BOOST_CHECK_EQUAL(settings.status(), QSettings::NoError);
+    BOOST_CHECK_EQUAL(ReadFile(m_settings_file), "[General]\nfirst=7\nsecond=8\n");
+}
+
+BOOST_AUTO_TEST_CASE(a_lock_of_an_ended_process_is_taken_over)
+{
+    const QString host = QSysInfo::machineHostName();
+    WriteFile(m_lock_file, LockOfEndedProcess(host));
+    QLockFile lock(m_lock_file);
+    lock.setStaleLockTime(0);
+    BOOST_REQUIRE(lock.tryLock(0));
+    BOOST_CHECK_EQUAL(ReadFile(m_lock_file),
+        std::to_string(QCoreApplication::applicationPid()) + "\ntest_yacoin-qt\n" + host.toStdString() + "\n");
+}
+
+BOOST_AUTO_TEST_CASE(a_lock_of_another_host_is_kept)
+{
+    const QByteArray text = LockOfEndedProcess(QSysInfo::machineHostName() + "-other");
+    WriteFile(m_lock_file, text);
+    QLockFile lock(m_lock_file);
+    lock.setStaleLockTime(0);
+    BOOST_CHECK(!lock.tryLock(0));
+    BOOST_CHECK_EQUAL(lock.error(), QLockFile::LockFailedError);
+    BOOST_CHECK_EQUAL(ReadFile(m_lock_file), text.toStdString());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -29,6 +29,7 @@
 #include "wallet/wallet.h"
 #include "wallet/rpcwallet.h"
 
+#include <algorithm>
 #include <map>
 
 std::string TokenValueFromAmountString(const CAmount& amount, const int8_t units)
@@ -147,6 +148,9 @@ UniValue issue(const JSONRPCRequest& request)
     int units = 0;
     if (request.params.size() > 2)
         units = request.params[2].get_int();
+    if (units < MIN_UNIT || units > MAX_UNIT) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter: units must be between 0-6.");
+    }
 
     // reissuable
     bool reissuable = tokenType != ETokenType::UNIQUE;
@@ -226,7 +230,7 @@ UniValue issue(const JSONRPCRequest& request)
 
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
     std::pair<int, std::string> error;
 
     CCoinControl crtl;
@@ -311,7 +315,7 @@ UniValue transfer(const JSONRPCRequest& request)
     vTransfers.emplace_back(std::make_pair(transfer, to_address));
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
 
     CCoinControl ctrl;
     ctrl.destChange = yac_change_dest;
@@ -404,7 +408,7 @@ UniValue transferfromaddress(const JSONRPCRequest& request)
     vTransfers.emplace_back(std::make_pair(CTokenTransfer(token_name, nAmount), address));
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
 
     CCoinControl ctrl;
     std::map<std::string, std::vector<COutput> > mapTokenCoins;
@@ -494,6 +498,23 @@ UniValue reissue(const JSONRPCRequest& request)
         reissuable = request.params[2].get_bool();
     }
 
+    // change_address
+    std::string changeAddress = "";
+    if (request.params.size() > 4)
+        changeAddress = request.params[4].get_str();
+    if (!changeAddress.empty() && !IsValidDestination(DecodeDestination(changeAddress))) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Change Address: Invalid Yacoin address: " + changeAddress);
+    }
+
+    // new_units, where -1 keeps the token's units
+    int newUnits = -1;
+    if (request.params.size() > 5) {
+        newUnits = request.params[5].get_int();
+    }
+    if (newUnits < -1 || newUnits > MAX_UNIT) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unable to reissue token: unit must be between 6 and -1");
+    }
+
     // to_address
     std::string address = "";
     if (request.params.size() > 3)
@@ -524,17 +545,6 @@ UniValue reissue(const JSONRPCRequest& request)
         address = EncodeDestination(keyID);
     }
 
-    // change_address
-    std::string changeAddress =  "";
-    if (request.params.size() > 4)
-        changeAddress = request.params[4].get_str();
-
-    // new_units
-    int newUnits = -1;
-    if (request.params.size() > 5) {
-        newUnits = request.params[5].get_int();
-    }
-
     // new_ipfs
     std::string newipfs = "";
     CIDVersion cidVersion = CIDVersion::UNKNOWN;
@@ -556,7 +566,7 @@ UniValue reissue(const JSONRPCRequest& request)
     std::pair<int, std::string> error;
     CReserveKey reservekey(pwallet);
     CWalletTx transaction;
-    CAmount nRequiredFee;
+    CAmount nRequiredFee = 0;
 
     CCoinControl crtl;
     crtl.destChange = DecodeDestination(changeAddress);
@@ -681,14 +691,19 @@ UniValue listmytokens(const JSONRPCRequest &request)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid token name.");
         if (!GetAllMyTokenBalances(outputs, balances, confs, filter))
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't get token balances. For all tokens");
+        // GetAllMyTokenBalances matches prefixes: keep only the token with this name
+        std::map<std::string, CAmount> named;
+        const auto it = balances.find(filter);
+        if (it != balances.end()) named.insert(*it);
+        balances.swap(named);
     }
 
     // pagination setup
     auto bal = balances.begin();
-    if (start >= 0)
-        safe_advance(bal, balances.end(), (size_t)start);
-    else
-        safe_advance(bal, balances.end(), balances.size() + start);
+    // A negative start counts back from the end, at most to the first token
+    int64_t skip = start;
+    if (start < 0) skip = std::max<int64_t>(0, int64_t(balances.size()) + start);
+    safe_advance(bal, balances.end(), size_t(skip));
     auto end = bal;
     safe_advance(end, balances.end(), count);
 

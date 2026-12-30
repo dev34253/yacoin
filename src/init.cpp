@@ -940,8 +940,12 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         ShrinkDebugFile();
     }
 
-    if (fPrintToDebugLog)
-        OpenDebugLog();
+    if (fPrintToDebugLog) {
+        std::string error;
+        // With -printtoconsole the log goes to the console, so the node also starts when the file
+        // cannot be opened.
+        if (!OpenDebugLog(error) && !fPrintToConsole) return InitError(error);
+    }
 
     if (!fLogTimestamps)
         LogPrintf("Startup time: %s\n", DateTimeStrFormat("%Y-%m-%d %H:%M:%S", GetTime()));
@@ -1198,9 +1202,13 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                 }
 
                 delete pcoinsTip;
+                pcoinsTip = nullptr;
                 delete pcoinsdbview;
+                pcoinsdbview = nullptr;
                 delete pcoinscatcher;
+                pcoinscatcher = nullptr;
                 delete pblocktree;
+                pblocktree = nullptr;
                 pblocktree = new CBlockTreeDB(nBlockTreeDBCache, false, fReset);
 
                 // Build block hash index to avoid hash calculation and speed up the process
@@ -1212,8 +1220,11 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                 {
                     // Basic tokens
                     delete ptokens;
+                    ptokens = nullptr;
                     delete ptokensdb;
+                    ptokensdb = nullptr;
                     delete ptokensCache;
+                    ptokensCache = nullptr;
 
                     // Basic tokens
                     ptokensdb = new CTokensDB(nBlockTreeDBCache, false, fReset);

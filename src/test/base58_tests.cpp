@@ -256,6 +256,62 @@ BOOST_AUTO_TEST_CASE(base58_keys_invalid)
     }
 }
 
+// Every function that takes a std::string refuses a text with a NUL byte
+BOOST_AUTO_TEST_CASE(base58_nul_byte)
+{
+    SelectParams(CBaseChainParams::MAIN);
+    CKey key;
+    key.MakeNewKey(true);
+    CExtKey ext_key;
+    ext_key.SetMaster(key.begin(), key.size());
+    CBitcoinExtKey b58_ext_key;
+    b58_ext_key.SetKey(ext_key);
+    const CTxDestination dest = key.GetPubKey().GetID();
+    const std::string address = CBitcoinAddress(dest).ToString();
+    const std::string secret = CBitcoinSecret(key).ToString();
+    const std::string ext_secret = b58_ext_key.ToString();
+    const std::string nul(1, '\0');
+
+    std::vector<unsigned char> data;
+    for (const std::string& text : {address, secret, ext_secret}) {
+        // Spaces around the text are taken, a NUL byte is not, wherever it is
+        for (const std::string& good : {text, " " + text + "\t"}) {
+            BOOST_CHECK(DecodeBase58(good, data));
+            BOOST_CHECK(DecodeBase58Check(good, data));
+        }
+        for (const std::string& bad : {text + nul, text + nul + "x", text + nul + text, nul + text, text.substr(0, 9) + nul + text.substr(9)}) {
+            BOOST_CHECK(!DecodeBase58(bad, data));
+            BOOST_CHECK(!DecodeBase58Check(bad, data));
+        }
+    }
+
+    for (const std::string& end : {nul, nul + "x"}) {
+        // An object that held a valid text is empty after a refusal
+        CBitcoinAddress held(address);
+        BOOST_CHECK(held.IsValid());
+        BOOST_CHECK(!held.SetString(address + end));
+        BOOST_CHECK(!held.IsValid());
+        BOOST_CHECK_EQUAL(held.ToString(), CBitcoinAddress().ToString());
+        CBitcoinSecret held_secret(key);
+        BOOST_CHECK(!held_secret.SetString(secret + end));
+        BOOST_CHECK(!held_secret.IsValid());
+        BOOST_CHECK_EQUAL(held_secret.ToString(), CBitcoinAddress().ToString());
+
+        BOOST_CHECK(!CBitcoinAddress(address + end).IsValid());
+        BOOST_CHECK(!IsValidDestinationString(address + end));
+        BOOST_CHECK(!IsValidDestinationString(address + end, Params()));
+        BOOST_CHECK(!IsValidDestination(DecodeDestination(address + end)));
+        BOOST_CHECK(!CBitcoinExtKey(ext_secret + end).GetKey().key.IsValid());
+        // A C string ends at its NUL byte
+        BOOST_CHECK(CBitcoinAddress((address + end).c_str()).IsValid());
+    }
+    BOOST_CHECK(CBitcoinExtKey(ext_secret).GetKey() == ext_key);
+    BOOST_CHECK(CBitcoinExtKey(" " + ext_secret + " ").GetKey() == ext_key);
+    BOOST_CHECK(CBitcoinAddress(" " + address + " ").Get() == dest);
+    CBitcoinSecret spaced;
+    BOOST_CHECK(spaced.SetString(" " + secret + " "));
+    BOOST_CHECK(spaced.GetKey() == key);
+}
 
 BOOST_AUTO_TEST_SUITE_END()
 

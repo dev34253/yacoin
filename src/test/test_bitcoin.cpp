@@ -299,8 +299,11 @@ TestingSetup::~TestingSetup()
         peerLogic.reset();
         UnloadBlockIndex();
         delete pcoinsTip;
+        pcoinsTip = nullptr;
         delete pcoinsdbview;
+        pcoinsdbview = nullptr;
         delete pblocktree;
+        pblocktree = nullptr;
         delete ptokens;
         ptokens = nullptr;
         fs::remove_all(pathTemp);

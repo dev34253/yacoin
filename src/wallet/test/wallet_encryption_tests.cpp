@@ -218,6 +218,32 @@ BOOST_AUTO_TEST_CASE(crypted_keys_and_scripts)
     BOOST_CHECK(wallet->HaveCScript(CScriptID(redeem)));
 }
 
+BOOST_AUTO_TEST_CASE(redeem_script_size)
+{
+    // A redeem script of 520 bytes is taken, one of 521 bytes is not
+    CScript largest;
+    largest.insert(largest.end(), MAX_SCRIPT_ELEMENT_SIZE, OP_NOP);
+    CScript oversized = largest;
+    oversized << OP_NOP;
+    CBasicKeyStore keystore;
+    BOOST_CHECK(keystore.AddCScript(largest));
+    BOOST_CHECK(keystore.HaveCScript(CScriptID(largest)));
+    BOOST_CHECK(!keystore.AddCScript(oversized));
+    BOOST_CHECK(!keystore.HaveCScript(CScriptID(oversized)));
+
+    std::unique_ptr<CWallet> wallet = NewMockWallet("wallet_redeem_script_size.dat");
+    BOOST_CHECK(wallet->AddCScript(largest));
+    BOOST_CHECK(wallet->HaveCScript(CScriptID(largest)));
+    BOOST_CHECK(!wallet->AddCScript(oversized));
+    BOOST_CHECK(!wallet->HaveCScript(CScriptID(oversized)));
+    BOOST_CHECK(CDB(wallet->GetDBHandle(), "r+").Exists(std::make_pair(std::string("cscript"), Hash160(largest))));
+    BOOST_CHECK(!CDB(wallet->GetDBHandle(), "r+").Exists(std::make_pair(std::string("cscript"), Hash160(oversized))));
+    Reloaded reloaded("wallet_redeem_script_size.dat");
+    BOOST_CHECK_EQUAL(reloaded.result, DB_LOAD_OK);
+    BOOST_CHECK(reloaded.wallet.HaveCScript(CScriptID(largest)));
+    BOOST_CHECK(!reloaded.wallet.HaveCScript(CScriptID(oversized)));
+}
+
 BOOST_AUTO_TEST_CASE(watch_only_scripts)
 {
     std::unique_ptr<CWallet> wallet = NewMockWallet("wallet_watch_only.dat");
