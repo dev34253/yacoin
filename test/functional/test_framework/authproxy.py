@@ -107,7 +107,10 @@ class AuthServiceProxy():
         A connection the node has already closed (for example after
         -rpcservertimeout) is reopened before the request is sent, so it
         needs no resend unless the node closes it between that check and the
-        send. Errors of the resend go to the caller."""
+        send. Errors of the resend go to the caller, with one exception: when
+        the reply was lost and the connection for the resend is refused, the
+        error of the lost reply does. So a ConnectionRefusedError means that
+        no request was sent in full."""
         headers = {'Host': self.__url.hostname,
                    'User-Agent': USER_AGENT,
                    'Authorization': self.__auth_header,
@@ -132,7 +135,10 @@ class AuthServiceProxy():
             resend_log.warning("Sending %s again: the connection broke after the request was sent (%r); the node may have run it twice",
                                rpc_name or path, e)
             self.__conn.close()
-            self.__conn.request(method, path, postdata, headers)
+            try:
+                self.__conn.request(method, path, postdata, headers)
+            except ConnectionRefusedError:
+                raise e
             return self._get_response()
 
     def _closed_by_server(self):
