@@ -13,14 +13,18 @@
 #      configure without an option and with --without-incompatible-bdb stops
 #      with the Berkeley DB error, with --with-incompatible-bdb it warns and
 #      completes;
-#   2. make dist in an out-of-tree build: one tarball, whose
-#      src/clientversion.cpp is the one of git archive, which holds every
-#      doc/*.md of the tree, README.md, the licence files of the project
-#      and of the vendored code and the GUI test program's main source;
+#   2. make dist in an out-of-tree build: one tarball, which holds every file
+#      git tracks with the content and executable bit of the work tree
+#      (src/clientversion.cpp as git archive writes it) and else only the
+#      list of these files, MANIFEST, and files autotools generates;
 #   3. the tarball unpacked where git finds no repository, configured with
-#      the depends prefix and with warnings as errors, yacoind, yacoin-cli
-#      and test_bitcoin built, and every unit test suite run
-#      (run-unit-suites.sh of the tarball).
+#      the depends prefix, warnings as errors and the release build's
+#      --enable-reduce-exports and LDFLAGS; yacoind, yacoin-cli and
+#      test_bitcoin built, make check-security and, in the ubuntu.22.04
+#      image, check-symbols on them, and every unit test suite run
+#      (run-unit-suites.sh of the tarball);
+#   4. make dist in the unpacked tarball, inside the repository at /src: a
+#      tarball with the same list of files.
 # Everything goes to /src/build/docker-<image>/dist, recreated on every run.
 # A failed check stops the script with a non-zero exit status.
 #
@@ -38,7 +42,7 @@ prefix="$SRC/build/docker-$IMAGE/depends"
 site="$prefix/share/config.site"
 [[ -f "$site" ]] || die "no depends prefix in $prefix; run a test mode of the $IMAGE image first"
 [[ -x "$SRC/configure" ]] || die "no $SRC/configure; run a test mode of the $IMAGE image first"
-# make dist runs git archive on the mounted tree.
+# make dist runs git on the mounted tree.
 safe_dirs=$(git config --global --get-all safe.directory 2>/dev/null) || safe_dirs=""
 grep -qx "$SRC" <<< "$safe_dirs" || git config --global --add safe.directory "$SRC"
 [[ ! -d /cache ]] || export CCACHE_DIR="/cache/$IMAGE/ccache"
@@ -100,26 +104,52 @@ tar -C "$unpacked" -xzf "${tarballs[0]}"
 tree="$unpacked/$(basename "${tarballs[0]}" .tar.gz)"
 [[ -d "$tree" ]] || die "${tarballs[0]##*/} does not unpack to ${tree##*/}"
 echo "${tarballs[0]##*/}: $(find "$tree" -type f | wc -l) files"
-check "src/clientversion.cpp is the one of git archive" grep -qx '#define GIT_ARCHIVE 1' "$tree/src/clientversion.cpp"
-docs=$(git -C "$SRC" ls-files ':(glob)doc/*.md' ':(glob)doc/release-notes/*.md') || die "git ls-files failed in $SRC"
-[[ -n "$docs" ]] || die "git ls-files names no doc/*.md in $SRC"
-while IFS= read -r doc; do check "the tarball holds $doc" test -f "$tree/$doc"; done <<< "$docs"
-for file in README.md COPYING src/crypto/ctaes/COPYING src/leveldb/LICENSE src/secp256k1/COPYING src/univalue/COPYING \
-            src/qt/test/test_yacoin-qt.cpp; do
-    check "the tarball holds $file" test -f "$tree/$file"
-done
-(( ! failed )) || die "the tarball misses files"
+git -C "$SRC" ls-files | LC_ALL=C sort > "$work/tracked" || die "git ls-files failed in $SRC"
+[[ -s "$work/tracked" ]] || die "git tracks no file in $SRC"
+mkdir "$work/archive"
+git -C "$SRC" archive HEAD -- src/clientversion.cpp | tar -C "$work/archive" -xf - || die "git archive failed in $SRC"
+bad=0
+differs() { echo "FAIL  $1: $2"; bad=$((bad + 1)); }
+while IFS= read -r file; do
+    from="$SRC"
+    [[ "$file" != src/clientversion.cpp ]] || from="$work/archive"
+    if [[ ! -f "$tree/$file" ]]; then differs "not in the tarball" "$file"
+    elif ! cmp -s "$from/$file" "$tree/$file"; then differs "other content in the tarball" "$file"
+    elif [[ -x "$SRC/$file" && ! -x "$tree/$file" || ! -x "$SRC/$file" && -x "$tree/$file" ]]; then
+        differs "other executable bit in the tarball" "$file"
+    fi
+done < "$work/tracked"
+check "$(wc -l < "$work/tracked") tracked files, $bad missing from the tarball or different" test "$bad" = 0
+generated='MANIFEST|((src|src/secp256k1|src/univalue)/)?(configure|aclocal\.m4|Makefile\.in|build-aux/(compile|config\.guess|config\.sub|depcomp|install-sh|ltmain\.sh|missing|test-driver|m4/(libtool|lt[a-z~]+)\.m4))|src/config/yacoin-config\.h\.in|src/secp256k1/src/libsecp256k1-config\.h\.in|src/univalue/univalue-config\.h\.in'
+(cd "$tree" && find . ! -type d -printf '%P\n') | LC_ALL=C sort > "$work/files"
+LC_ALL=C comm -13 "$work/tracked" "$work/files" > "$work/untracked"
+extra=$(grep -vxE "$generated" "$work/untracked") || (( $? == 1 )) || die "grep failed"
+check "every other file is generated${extra:+, but not: ${extra//$'\n'/ }}" test -z "$extra"
+(( ! failed )) || die "the tarball's files are not the tracked and the generated ones"
 
 echo "== The tarball: configure, build and unit tests =="
 # genbuild.sh then finds no git repository, as in a tarball unpacked anywhere.
 export GIT_CEILING_DIRECTORIES="$unpacked"
-(cd "$tree" && CONFIG_SITE="$site" ./configure --without-gui --enable-ccache --enable-werror \
-    "CPPFLAGS=-isystem$prefix/share/../include") > "$work/configure.out" 2>&1 ||
+(cd "$tree" && CONFIG_SITE="$site" ./configure --without-gui --enable-ccache --enable-werror --enable-reduce-exports \
+    LDFLAGS=-static-libstdc++ "CPPFLAGS=-isystem$prefix/share/../include") > "$work/configure.out" 2>&1 ||
     { tail -n 20 "$work/configure.out"; die "configure of the tarball failed"; }
 sed -n '/^  werror /p' "$work/configure.out"
 make -C "$tree/src" -j"$JOBS" yacoind yacoin-cli test/test_bitcoin > "$work/make.log" 2>&1 ||
     { grep -m 20 -E 'error|No rule' "$work/make.log" || tail -n 20 "$work/make.log"; die "the build of the tarball failed"; }
 version=$("$tree/src/yacoind" -version) || die "yacoind -version of the tarball's build failed"
 echo "${version%%$'\n'*}"
+make -C "$tree/src" check-security || die "check-security of the tarball's programs failed"
+if [[ "$IMAGE" == ubuntu.22.04 ]]; then
+    make -C "$tree/src" check-symbols || die "check-symbols of the tarball's programs failed"
+else
+    echo "check-symbols: skipped, it is for programs built in the ubuntu.22.04 image"
+fi
 "$tree/contrib/devtools/run-unit-suites.sh" "$tree/src/test/test_bitcoin" "$work/unit-test-logs" "$JOBS"
+
+echo "== make dist in the unpacked tarball =="
+env -u GIT_CEILING_DIRECTORIES make -C "$tree" dist > "$work/redist.log" 2>&1 ||
+    { tail -n 20 "$work/redist.log"; die "make dist in the unpacked tarball failed"; }
+names() { tar -tzf "$1" | LC_ALL=C sort; }
+diff <(names "${tarballs[0]}") <(names "$tree/${tarballs[0]##*/}") || die "its tarball does not have the same list of files"
+echo "ok    its tarball has the same list of files"
 echo "== Done (dist-check) =="

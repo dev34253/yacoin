@@ -569,10 +569,13 @@ system the mode left in the tree (`docker run ... --entrypoint /src/ci/container
 `./dev.sh container warnings`). It configures, in parallel, with `--disable-lcov` and `--enable-lcov=no` (no coverage), with
 `--enable-lcov` (coverage), and, with a `db_cxx.h` of Berkeley DB 5.3 first on the include path, without an option and with
 `--without-incompatible-bdb` (configure stops) and with `--with-incompatible-bdb` (a warning). It then runs `make dist` out of tree and
-checks the tarball (`src/clientversion.cpp` from `git archive`, every `doc/*.md`, `README.md`, the project's and the vendored code's licence files,
-the GUI test program's main source), unpacks it
-where git finds no repository, configures it with the depends prefix, builds `yacoind`, `yacoin-cli` and `test_bitcoin` and runs every
-unit test suite. Its files go to `/src/build/docker-<image>/dist`; the job uploads its logs only when it fails.
+checks that the tarball holds every file git tracks, with the content and executable bit of the work tree (`src/clientversion.cpp` as
+`git archive` writes it), and else only `MANIFEST`, the list of these files, and files autotools generates. It unpacks the tarball where git
+finds no repository, configures it with the depends prefix, `--enable-reduce-exports` and `LDFLAGS=-static-libstdc++`, and builds
+`yacoind`, `yacoin-cli` and `test_bitcoin`. It runs `make check-security`, in the Ubuntu
+22.04 image also `make check-symbols`, and every unit test suite. At the end, `make dist` in the unpacked tarball must make a tarball
+with the same list of files.
+Its files go to `/src/build/docker-<image>/dist`; the job uploads its logs only when it fails.
 
 The jobs also keep the depends packages, depends sources and ccache in the GitHub Actions cache: a ccache entry per job kind and image, and
 a depends entry per depends kind and image (the low-difficulty job shares the 22.04 release job's); the kinds are `release`,

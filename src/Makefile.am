@@ -398,13 +398,6 @@ yacoin_cli_LDADD = \
 yacoin_cli_LDADD += $(BOOST_LIBS) $(SSL_LIBS) $(CRYPTO_LIBS) $(EVENT_LIBS)
 #
 
-CTAES_DIST =  crypto/ctaes/bench.c
-CTAES_DIST += crypto/ctaes/ctaes.c
-CTAES_DIST += crypto/ctaes/ctaes.h
-CTAES_DIST += crypto/ctaes/COPYING
-CTAES_DIST += crypto/ctaes/README.md
-CTAES_DIST += crypto/ctaes/test.c
-
 CLEANFILES = $(EXTRA_LIBRARIES)
 
 CLEANFILES += *.gcda *.gcno
@@ -425,8 +418,6 @@ CLEANFILES += leveldb/*/*.gcda leveldb/*/*.gcno
 CLEANFILES += leveldb/helpers/memenv/*.gcda leveldb/helpers/memenv/*.gcno
 
 DISTCLEANFILES = obj/build.h
-
-EXTRA_DIST = $(CTAES_DIST) leveldb/LICENSE $(wildcard $(srcdir)/scrypt-jane/*.h $(srcdir)/scrypt-jane/code/*.h)
 
 config/yacoin-config.h: config/stamp-h1
 	@$(MAKE) -C $(top_builddir) $(subdir)/$(@)
