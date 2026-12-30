@@ -45,6 +45,7 @@ SETUP_ERROR = "Test setup error: no test cases matching filter or all test cases
 CASES_LISTING = "a_tests*\n    case_one*\n    case_two*: the second case\n    case_three*\n" \
                 "b_tests*\n    b_case*\n    nested_tests*\n        inner_case*\n"
 # Suites that are off by default (no "*"), as Boost.Test lists them
+STARTED_LISTING = "initial_download_cases \n    no_tip \n    a_group \n        in_it : text\ninitial_download_tests*\n    no_tip*\n"
 OFF_LISTING = "off_tests \n    off_case \n    other_case : a description\n" \
               "c_tests*\n    c_case*\n    off_nested \n        inner_case \n"
 
@@ -346,6 +347,83 @@ class RunUnitSuitesTest(unittest.TestCase):
         self.assertIn("No unit test suites found", result.stderr)
         self.assertEqual(self.run_calls(), [])
 
+    # The listing without selectors
+
+    def assert_stops(self, listing, messages, no_suites=False):
+        """A run without selectors on listing prints messages and runs no suite."""
+        shutil.rmtree(self.argsdir); os.mkdir(self.argsdir)
+        self.write_bin({"a_tests": passing()}, listing=listing)
+        result = self.run_runner()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        want = ["%s: %s" % (SCRIPT, m.replace("LISTING", "'%s --list_content'" % self.bin)) for m in messages]
+        if no_suites:
+            want.append("No unit test suites found; '%s --list_content' failed?" % self.bin)
+        self.assertEqual(result.stderr.splitlines(), want)
+        self.assertEqual(self.run_calls(), [])
+        self.assertFalse(os.path.exists(self.logdir))
+
+    def test_a_suite_with_a_description_runs(self):
+        failing = {"stdout": "", "stderr": "", "status": 201}
+        self.write_bin({"a_tests": passing(), "described_tests": failing},
+                       listing="a_tests*\n    a_case*\ndescribed_tests*: a text: with* signs \n    d_case*: more\n")
+        result = self.run_runner()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.summary(), ["PASS a_tests", "FAIL described_tests"])
+
+    def test_every_form_of_case_is_read(self):
+        self.write_bin({"a_tests": passing()},
+                       listing="a_tests*\n    tt<int>*\n    tt<std::pair<int, long> >*: a > b*\n    dd*\n        _0*\n")
+        result = self.run_runner()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_unit_that_is_off_by_default_stops_the_run(self):
+        for name, unit in (("suite", "off_tests \n    off_case \n"),
+                           ("suite with a description", "off_tests : a text\n    off_case \n"),
+                           ("inner suite", "    inner_tests \n        inner_case \n"),
+                           ("case", "    off_case \n"),
+                           ("case with a description", "    off_case : a text\n"),
+                           ("case in an inner suite", "    inner_tests*\n        inner_case \n"),
+                           ("empty suite", "empty_tests \n")):
+            with self.subTest(name=name):
+                line = [text for text in unit.splitlines() if "*" not in text][0]
+                self.assert_stops("a_tests*\n    a_case*\n" + unit + "z_tests*\n    z_case*\n",
+                                  ["off by default in LISTING, so it would not run: '%s'" % line])
+
+    def test_every_unit_that_is_off_is_named(self):
+        # Not the units inside it.
+        self.assert_stops(CASES_LISTING + OFF_LISTING + "    c_off \n",
+                          ["off by default in LISTING, so it would not run: '%s'" % line
+                           for line in ("off_tests ", "    off_nested ", "    c_off ")])
+
+    def test_a_listed_suite_needs_the_suite_that_starts_it(self):
+        off = "initial_download_cases \n    no_tip \n"
+        for name, starter in (("missing", ""), ("another name", "initial_download_tests2*\n    no_tip*\n"),
+                              ("inside another suite", "b_tests*\n    initial_download_tests*\n        no_tip*\n")):
+            with self.subTest(name=name):
+                self.assert_stops("a_tests*\n    a_case*\n" + off + starter,
+                                  ["'initial_download_cases' is off by default in LISTING, and "
+                                   "'initial_download_tests', which starts it, is not on"])
+
+    def test_the_name_of_a_listed_suite_inside_another_suite_stops_the_run(self):
+        self.assert_stops("a_tests*\n    initial_download_cases \n        no_tip \n" + STARTED_LISTING,
+                          ["off by default in LISTING, so it would not run: '    initial_download_cases '"])
+
+    def test_a_line_that_cannot_be_read_stops_the_run(self):
+        for line in ("==7==WARNING: a warning", "no_flag", "   three_spaces*", "a_tests/a_case*", "x_tests*:text", "",
+                     "second line of a description"):
+            with self.subTest(line=line):
+                self.assert_stops("a_tests*\n    a_case*\n" + line + "\nz_tests*\n",
+                                  ["cannot read this line of LISTING: '%s'" % line])
+
+    def test_a_listing_without_a_suite_that_is_on_stops_the_run(self):
+        self.assert_stops("off_tests \n    off_case \n",
+                          ["off by default in LISTING, so it would not run: 'off_tests '"], no_suites=True)
+
+    def test_selectors_need_no_listing(self):
+        self.write_bin({"a_tests": passing(), "off_tests/off_case": passing()}, listing=OFF_LISTING + "a line\n")
+        result = self.run_runner("a_tests", "off_tests/off_case")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_bad_job_count_exits_2(self):
         self.write_bin({"a_tests": passing()})
         for jobs in ("0", "x", "-1", "2x"):
@@ -417,11 +495,21 @@ class RunUnitSuitesTest(unittest.TestCase):
             "c_tests": dict(passing(), cases=["c_case"]),
         }, listing=CASES_LISTING + OFF_LISTING)
 
-    def test_suite_that_is_off_by_default_is_not_run(self):
-        self.write_off_bin()
-        result = self.run_runner(exclude=self.write_list("a_tests/case_two\n"))
+    def check_listed_suite_is_not_run(self, **options):
+        """The suite is on the runner's list; the suite that starts its cases runs."""
+        self.write_bin({"a_tests": dict(passing(), cases=["case_one", "case_two", "case_three"]),
+                        "b_tests": passing(), "initial_download_tests": passing()},
+                       listing=CASES_LISTING + STARTED_LISTING)
+        result = self.run_runner(**options)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.summary(), ["PASS a_tests", "PASS b_tests", "PASS c_tests"])
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(self.summary(), ["PASS a_tests", "PASS b_tests", "PASS initial_download_tests"])
+
+    def test_suite_that_is_off_by_default_is_not_run(self):
+        self.check_listed_suite_is_not_run()
+
+    def test_suite_that_is_off_by_default_is_not_run_with_an_exclude_list(self):
+        self.check_listed_suite_is_not_run(exclude=self.write_list("a_tests/case_two\n"))
 
     def test_listed_case_of_a_suite_that_is_off_by_default_fails(self):
         self.write_off_bin()

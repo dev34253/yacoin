@@ -14,7 +14,9 @@
 # program: BIN can be a script that starts it, for example under qemu.
 #
 # Without selectors, the suites that are on by default are listed from BIN and
-# run; a suite that is off by default runs as a selector. Each process gets
+# run. A line of the listing that cannot be read stops the run before any
+# suite, and so does a unit (suite or case) that is off by default, unless its
+# suite is in STARTED_SUITES below; as a selector, it runs. Each process gets
 # its own TMPDIR below $TMPDIR (default /tmp), because the test fixtures create
 # their datadirs in the temp dir. Writes LOGDIR/<n>-<name>.log per selector and
 # LOGDIR/summary.txt; exits non-zero if any selector fails or none are found.
@@ -132,14 +134,45 @@ fi
 if [[ $# -gt 0 ]]; then
     suites=("$@")
 else
-    listed=()
-    while IFS= read -r name; do
-        listed+=("$name")
-    done < <(sed -n 's/^\([A-Za-z0-9_][A-Za-z0-9_]*\)\*$/\1/p' <<< "$content")
+    # Suites that are off by default because a case of another suite starts
+    # them: "<suite> <the suite that starts it>".
+    STARTED_SUITES=("initial_download_cases initial_download_tests")
+    # A line of the listing: four spaces per level, the name, "*" if the unit
+    # is on by default or a space, and ": " with the description, if any.
+    re='^(( {4})*)([A-Za-z0-9_]+(<.*>)?)([* ])(: .*)?$'
+    listing="'$bin --list_content'"
+    listed=() started=() bad=0 off_depth=-1
+    while IFS= read -r line; do
+        if [[ ! "$line" =~ $re ]]; then
+            echo "$0: cannot read this line of $listing: '$line'" >&2
+            bad=1
+            continue
+        fi
+        depth=$(( ${#BASH_REMATCH[1]} / 4 )) name="${BASH_REMATCH[3]}" flag="${BASH_REMATCH[5]}"
+        # The units inside one that is off are off too.
+        if (( off_depth >= 0 && depth > off_depth )); then continue; fi
+        off_depth=-1
+        if [[ "$flag" == "*" ]]; then
+            if (( depth == 0 )); then listed+=("$name"); fi
+            continue
+        fi
+        off_depth=$depth
+        for s in "${STARTED_SUITES[@]}"; do
+            if (( depth == 0 )) && [[ "$name" == "${s% *}" ]]; then started+=("$s"); continue 2; fi
+        done
+        echo "$0: off by default in $listing, so it would not run: '$line'" >&2
+        bad=1
+    done <<< "$content"
+    for s in ${started[@]+"${started[@]}"}; do
+        [[ " ${listed[*]-} " != *" ${s#* } "* ]] || continue
+        echo "$0: '${s% *}' is off by default in $listing, and '${s#* }', which starts it, is not on" >&2
+        bad=1
+    done
     if [[ ${#listed[@]} -eq 0 ]]; then
-        echo "No unit test suites found; '$bin --list_content' failed?" >&2
-        exit 1
+        echo "No unit test suites found; $listing failed?" >&2
+        bad=1
     fi
+    [[ $bad -eq 0 ]] || exit 1
     # Start the slowest suites first, so they don't finish last on their own.
     slow=(transaction_tests coins_tests)
     suites=()
