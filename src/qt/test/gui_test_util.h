@@ -9,7 +9,11 @@
 #include "primitives/transaction.h"
 #include "pubkey.h"
 
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -50,6 +54,31 @@ private:
     QTimer m_timer;
     std::string m_closed;
 };
+
+/** Ends the test program with status 1 and prints the case's name when it lives longer than 20 s. */
+class HangGuard
+{
+public:
+    HangGuard();
+    ~HangGuard();
+    HangGuard(const HangGuard&) = delete;
+    HangGuard& operator=(const HangGuard&) = delete;
+
+private:
+    void Watch();
+
+    const std::string m_case;
+    std::mutex m_mutex;
+    std::condition_variable m_cond;
+    bool m_done{false};
+    std::thread m_thread;
+};
+
+/**
+ * Runs the event loop until the condition holds, for at most 10 s, and returns whether it holds.
+ * A HangGuard watches it.
+ */
+bool WaitUntil(const std::function<bool()>& condition);
 
 /** An address with no key in the wallet, a different one for each n */
 CKeyID OtherAddress(unsigned char n);

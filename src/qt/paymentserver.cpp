@@ -261,17 +261,21 @@ void PaymentServer::handleURIConnection()
 {
     QLocalSocket *clientConnection = uriServer->nextPendingConnection();
 
-    while (clientConnection->bytesAvailable() < (int)sizeof(quint32))
-        clientConnection->waitForReadyRead();
-
     connect(clientConnection, SIGNAL(disconnected()),
             clientConnection, SLOT(deleteLater()));
 
-    QDataStream in(clientConnection);
-    in.setVersion(QDataStream::Qt_4_0);
-    if (clientConnection->bytesAvailable() < (int)sizeof(quint16)) {
+    // Wait for the length of the text. The wait ends when the connection has ended or nothing more arrives within the time limit.
+    const int LENGTH_SIZE = sizeof(quint32);
+    while (clientConnection->bytesAvailable() < LENGTH_SIZE && clientConnection->waitForReadyRead(BITCOIN_IPC_CONNECT_TIMEOUT)) {
+    }
+    // Bytes may have arrived although the wait has ended.
+    if (clientConnection->bytesAvailable() < LENGTH_SIZE) {
+        clientConnection->deleteLater();
         return;
     }
+
+    QDataStream in(clientConnection);
+    in.setVersion(QDataStream::Qt_4_0);
     QString msg;
     in >> msg;
 
