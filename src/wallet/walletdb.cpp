@@ -285,13 +285,13 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
         {
             std::string strAddress;
             ssKey >> strAddress;
-            ssValue >> pwallet->mapAddressBook[CBitcoinAddress(strAddress).Get()].name;
+            ssValue >> pwallet->mapAddressBook[CBitcoinAddress(strAddress.c_str()).Get()].name;
         }
         else if (strType == "purpose")
         {
             std::string strAddress;
             ssKey >> strAddress;
-            ssValue >> pwallet->mapAddressBook[CBitcoinAddress(strAddress).Get()].purpose;
+            ssValue >> pwallet->mapAddressBook[CBitcoinAddress(strAddress.c_str()).Get()].purpose;
         }
         else if (strType == "tx")
         {
@@ -525,8 +525,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             ssKey >> strAddress;
             ssKey >> strKey;
             ssValue >> strValue;
-            if (!pwallet->LoadDestData(CBitcoinAddress(strAddress).Get(), strKey, strValue))
-            {
+            if (!pwallet->LoadDestData(CBitcoinAddress(strAddress.c_str()).Get(), strKey, strValue)) {
                 strErr = "Error reading wallet database: LoadDestData failed";
                 return false;
             }
@@ -916,7 +915,7 @@ bool DumpWallet(CWallet* pwallet, const string& strDest)
 }
 
 
-bool ImportWallet(CWallet *pwallet, const string& strLocation)
+ImportWalletResult ImportWallet(CWallet* pwallet, const string& strLocation)
 {
    while (!fShutdown)
    {
@@ -924,7 +923,7 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
        std::ifstream file;
        file.open(fs::PathFromString(strLocation), std::ios::in | std::ios::ate);
        if (!file.is_open())
-           return false;
+           return {};
 
        int64_t nTimeBegin = chainActive.Tip()->GetBlockTime();
 
@@ -978,6 +977,8 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
                    fLabel = false;
                if (vstr[nStr] == "reserve=1")
                    fLabel = false;
+               if (vstr[nStr] == "hdmaster=1" || vstr[nStr] == "inactivehdmaster=1")
+                   fLabel = false;
                if (StartsWith(vstr[nStr], "label=")) {
                    strLabel = DecodeDumpString(vstr[nStr].substr(6));
                    fLabel = true;
@@ -991,8 +992,9 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
            if (pwallet->HaveKey(keyid)) {
                if (readState == readP2SH && !pwallet->GetCScript(CScriptID(scriptP2SH), scriptP2SH))
                {
-                   pwallet->AddCScript(scriptP2SH);
-                   if (fLabel)
+                   if (!pwallet->AddCScript(scriptP2SH))
+                       fGood = false;
+                   else if (fLabel)
                        pwallet->SetAddressBook(CScriptID(scriptP2SH), strLabel, "receive");
                }
                LogPrintf("Skipping import of %s (key already present)\n", CBitcoinAddress(keyid).ToString());
@@ -1015,8 +1017,9 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
            }
            else if (readState == readP2SH)
            {
-               pwallet->AddCScript(scriptP2SH);
-               if (fLabel)
+               if (!pwallet->AddCScript(scriptP2SH))
+                   fGood = false;
+               else if (fLabel)
                    pwallet->SetAddressBook(CScriptID(scriptP2SH), strLabel, "receive");
            }
        }
@@ -1030,13 +1033,13 @@ bool ImportWallet(CWallet *pwallet, const string& strLocation)
 
        LogPrintf("Rescanning last %i blocks\n", chainActive.Tip()->nHeight - pindex->nHeight + 1);
        pwallet->UpdateTimeFirstKey(nTimeBegin);
-       pwallet->RescanFromTime(nTimeBegin, false /* update */);
+       const ScanResult scan = pwallet->RescanFromTime(nTimeBegin, false /* update */);
        pwallet->MarkDirty();
 
-       return fGood;
+       return {fGood, scan};
   }
 
-  return false;
+  return {};
 
 }
 

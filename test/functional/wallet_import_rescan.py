@@ -13,13 +13,19 @@ and listreceivedbyaddress show whether the earlier payment was found. Then
 node 0 pays every address again: every importing node sees the new payment
 without a rescan.
 
+With the block file away, each import call that rescans ends with an error
+and keeps what it imported; with the file back, a start with -rescan finds
+the payments.
+
 Not ported: importmulti and its timestamps, pruning (YACoin has neither).
 """
 from decimal import Decimal
+import os
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
+    assert_raises_rpc_error,
     connect_nodes,
 )
 
@@ -131,6 +137,45 @@ class ImportRescanTest(BitcoinTestFramework):
             assert_equal(node.getbalance(), sum(v.expected_balance for v in mine if v.data == 'priv'))
             assert_equal(node.getbalance('*', 1, True), sum(v.expected_balance for v in mine))
         assert_equal(node1.getbalance(), sum(v.initial_amount + v.sent_amount for v in variants))
+
+        self.test_unreadable_block()
+
+    def test_unreadable_block(self):
+        self.log.info("Rescans that cannot read a block")
+        node0, node1, node2 = self.nodes[:3]
+        addresses = [node1.getnewaddress() for _ in range(4)]
+        for address in addresses:
+            node0.sendtoaddress(address, 7)
+        node0.generate(1)
+        self.sync_blocks()
+        keys = [node1.dumpprivkey(address)['private_key'] for address in addresses]
+        pubkey = node1.validateaddress(addresses[2])['pubkey']
+        dump = os.path.join(node2.datadir, 'one_key.dump')
+        with open(dump, 'w', encoding='utf8') as f:
+            f.write("%s 2017-07-14T02:40:00Z change=1\n" % keys[3])
+
+        # A node without peers
+        self.restart_node(2)
+        assert_equal(node2.getconnectioncount(), 0)
+        block_file = node2.chain_path('blocks', 'blk00000.dat')
+        os.rename(block_file, block_file + '.away')
+        error = "Rescan was unable to fully rescan the blockchain. Some transactions may be missing."
+        assert_raises_rpc_error(-4, error, node2.importprivkey, keys[0])
+        assert_raises_rpc_error(-4, error, node2.importaddress, addresses[1])
+        assert_raises_rpc_error(-4, error, node2.importpubkey, pubkey)
+        assert_raises_rpc_error(-4, error, node2.importwallet, dump)
+        # Without a rescan there is no error
+        assert_equal(node2.importprivkey(node1.dumpprivkey(node1.getnewaddress())['private_key'], '', False), None)
+        # What was imported is in the wallet
+        for address, watched in zip(addresses, (False, True, True, False)):
+            info = node2.validateaddress(address)
+            assert_equal((info['ismine'], info['iswatchonly']), (not watched, watched))
+        os.rename(block_file + '.away', block_file)
+
+        self.restart_node(2, ['-rescan'])
+        received = {e['address']: e['amount'] for e in node2.listreceivedbyaddress(0, True, True)}
+        assert_equal([received[address] for address in addresses[:3]], [7] * 3)
+        assert_equal([u['amount'] for u in node2.listunspent() if u['address'] == addresses[3]], [7])
 
 
 if __name__ == '__main__':

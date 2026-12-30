@@ -107,9 +107,24 @@ class SignRawTransactionsTest(BitcoinTestFramework):
         assert_equal(rawTxSigned['errors'][1]['txid'], inputs[2]['txid'])
         assert_equal(rawTxSigned['errors'][1]['vout'], inputs[2]['vout'])
 
+    def large_redeem_script_test(self):
+        """A redeem script of 521 bytes gives no complete transaction."""
+        node = self.nodes[0]
+        redeem_script = '61' * 521
+        address = node.decodescript(redeem_script)['p2sh']
+        inputs = [{'txid': '9b907ef1e3c26fc71fe4a4b3580bc75264112f95050014157059c736f0202e71', 'vout': 0,
+                   'scriptPubKey': node.validateaddress(address)['scriptPubKey'], 'redeemScript': redeem_script}]
+        raw_tx = node.createrawtransaction(inputs, {'Y775oeGCciuHraME7Zbw1LYVPbvz6KkWYf': 0.1})
+        signed = node.signrawtransaction(raw_tx, inputs, ['XRQYQFJ6He3xR3G48r5gMaZHE11wB4WervUy5PxtMzZaE3nbREFL'])
+        assert_equal(signed['complete'], False)
+        assert_equal(signed['hex'], raw_tx)
+        assert_equal([(e['vout'], e['scriptSig'], e['error']) for e in signed['errors']],
+                     [(0, '', 'Operation not valid with the current stack size')])
+
     def run_test(self):
         self.successful_signing_test()
         self.script_verification_error_test()
+        self.large_redeem_script_test()
 
 
 if __name__ == '__main__':

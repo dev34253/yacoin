@@ -41,6 +41,9 @@ public:
     virtual size_t GetLimit() = 0;
 };
 
+/** Make the page allocator of the operating system. */
+std::unique_ptr<LockedPageAllocator> MakeSystemPageAllocator();
+
 /* An arena manages a contiguous region of memory by dividing it into
  * chunks.
  */

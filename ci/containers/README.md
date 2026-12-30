@@ -152,7 +152,8 @@ docker run -v /path/to/yacoin:/src -e SANITIZE=undefined "$image" unit-tests-asa
 docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-asan  # one shard of CI's functional-tests-asan
 ```
 
-`run.sh` and `./dev.sh container` pass `SANITIZE`, `FTEST_SHARD` and `STATIC_ANALYSIS_TIMEOUT` on to the container, e.g.
+`run.sh` and `./dev.sh container` pass `SANITIZE`, `FTEST_SHARD`, `FTEST_TIMEOUT_FACTOR` and `STATIC_ANALYSIS_TIMEOUT` on to the
+container, e.g.
 `FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan`.
 
 - The test modes, `compdb` and `static-analysis` build out of tree in
@@ -314,8 +315,11 @@ to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `
 
 - the scripts of this directory, `dev.sh`, `contrib/devtools/run-unit-suites.sh`, `contrib/devtools/coverage-capture.sh`,
   `ci/depends-sources.sh` and the image action's `registry-state.sh` (`LINT_SCRIPTS` in `check.sh`): `bash -n`, shellcheck 0.11.0
-  (`-x --severity=warning`), and no `grep -q` at the end of a pipe (under `pipefail` a match can read as no match);
-- `.github/workflows/*.yml`: actionlint 1.7.12, which also runs shellcheck on the `run:` scripts at the same severity;
+  (`-x --severity=warning`), and no `grep -q` at the end of a pipe (under `pipefail` a match can read as no match). A shell script
+  (`*.sh`, or a shell in its `#!` line) under `ci/`, `.github/` or `contrib/devtools/` that is not in the list fails the step;
+- `.github/workflows/*.yml` and `*.yaml`: actionlint 1.7.12, which also runs shellcheck on the `run:` scripts at the same severity;
+- the composite actions under `.github/`: actionlint on their steps (`lint-tree.py` writes each action as a workflow with the same
+  line numbers, since actionlint reads workflows only) and no `grep -q` at the end of a pipe. The shell of every step is `bash`;
 - every `uses:` under `.github/`: a local action or a published action by full commit SHA with its version in a comment (see
   [GitHub Actions](#github-actions));
 - the headers under `src/` outside `src/leveldb/`, `src/secp256k1/`, `src/univalue/`, `src/crypto/ctaes/`, `src/scrypt-jane/` and
@@ -332,6 +336,9 @@ to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `
   `*` do not match `/`, `**` matches any depth, a path ending in `/` matches the files below it); every tracked file whose name
   starts with `LICENSE` or `COPYING` (in any case), other than the top-level `COPYING`, is matched by one of them; a missing
   list fails. A FAIL line names the line and its number, the path or glob with its line, or the license file;
+- `contrib/debian/` (`lint-tree.py`): no page of `manpages/` has an option that `src/init.cpp` calls an unsupported argument, each
+  pattern of a `Files:` field of `copyright` matches a tracked file (`debian/` stands for `contrib/debian/`; `?` and `*` also match `/`;
+  the name of a directory matches no file), and `control` names no miniupnpc and no Qt 4 package;
 - the Python files under `test/functional/` and `contrib/` (`.py`, and scripts without an extension whose `#!` line names
   `python`): ruff 0.17.5, from its release archive, checked against the SHA-256 in `check.sh` before use, like shellcheck and
   actionlint, with the rule set of `contrib/devtools/lint-ruff.toml`; syntax errors always fail.
@@ -345,7 +352,8 @@ SHA-256 hashes before use. They are the x86_64 release archives of shellcheck, a
 needs x86_64 emulation), kept in `$DEV_CACHE/lint/` (`DEV_CACHE` as for `dev.sh`). `lint-tree.py` runs on the host. The step needs
 Docker, curl, git and Python 3.10 or newer; the first run downloads the archives and the Ubuntu 22.04 base image. It prints the three
 versions, and before the tree it checks planted cases, each with its expected result: an archive with another SHA-256, a shellcheck
-warning and a note, workflow errors, a `grep -q` at the end of a pipe in copies of `dev.sh` and `run-unit-suites.sh`, and Python files
+warning and a note, workflow errors, a `grep -q` at the end of a pipe in copies of `dev.sh` and `run-unit-suites.sh`, errors in a
+`.yaml` workflow and in an action, and Python files
 with ruff findings, one allowed; it also runs the tests of `lint-tree.py` (`contrib/devtools/test/test_lint_tree.py`).
 
 The lint runs right after the checkout in `unit-tests`, a job that runs on every pull request commit and push.

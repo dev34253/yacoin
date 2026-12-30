@@ -3,15 +3,30 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // CWallet's encryption (encrypt, change the passphrase), its key, script
-// and watch-only bookkeeping, and its keypool, on the mock wallet database.
+// and watch-only bookkeeping, and its keypool, on the mock wallet database;
+// what an exception during the encryption leaves in a wallet file on disk.
 
 #include "script/standard.h"
 #include "support/allocators/secure.h"
 #include "wallet/crypter.h"
 #include "wallet/walletdb.h"
 
+#include "test/child_test_util.h"
 #include "wallet/test/wallet_chain_setup.h"
 #include "wallet/test/wallet_test_fixture.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <new>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#ifndef WIN32
+#include <unistd.h>
+#endif
 
 #include <boost/test/unit_test.hpp>
 
@@ -69,6 +84,145 @@ struct EncryptionTestingSetup : public WalletTestingSetup {
     CurrentPathGuard currentPath{pathTemp};
     ~EncryptionTestingSetup() { bitdb.dbenv->txn_checkpoint(0, 0, 0); }
 };
+
+/** A wallet that calls m_before_crypted_key, if set, before it stores an encrypted key */
+class HookedWallet : public CWallet
+{
+public:
+    std::function<void(const CKeyID&)> m_before_crypted_key;
+
+    using CWallet::CWallet;
+    bool AddCryptedKey(const CPubKey& pubkey, const std::vector<unsigned char>& crypted_secret) override
+    {
+        if (m_before_crypted_key) m_before_crypted_key(pubkey.GetID());
+        return CWallet::AddCryptedKey(pubkey, crypted_secret);
+    }
+};
+
+/** Throws std::bad_alloc from the allocator of locked memory */
+void ThrowBadAlloc() { secure_allocator<char>().allocate(LockedPool::ARENA_SIZE + 1); }
+
+#ifndef WIN32
+/**
+ * A wallet file on disk that a child process creates and encrypts, and that
+ * the test opens after the child has ended, with the recovery of a node start.
+ */
+struct WalletFileSetup : public TestingSetup {
+    const std::string m_file{"wallet_on_disk.dat"};
+    std::vector<CKey> m_keys; //!< three keys of the wallet, in the order in which EncryptWallet takes them
+
+    WalletFileSetup()
+    {
+        for (int i = 0; i < 3; ++i) {
+            m_keys.push_back(NewWalletTestKey());
+        }
+        std::sort(m_keys.begin(), m_keys.end(), [](const CKey& a, const CKey& b) { return a.GetPubKey().GetID() < b.GetPubKey().GetID(); });
+    }
+
+    ~WalletFileSetup()
+    {
+        // The environment does not close its error file.
+        FILE* error_file = nullptr;
+        bitdb.dbenv->get_errfile(&error_file);
+        bitdb.Flush(true);
+        bitdb.Reset();
+        if (error_file != nullptr) fclose(error_file);
+    }
+
+    /**
+     * Encrypts a new wallet with m_keys, an HD seed and a key pool in a child
+     * process. before_crypted_key is called there before an encrypted key is
+     * stored, with whether the wallet got the key after the encryption began.
+     */
+    ChildResult EncryptInChild(const std::function<void(const CKeyID&, bool)>& before_crypted_key)
+    {
+        return RunInChild([&] {
+            ArgGuard keypool("-keypool", "2");
+            HookedWallet wallet(std::unique_ptr<CWalletDBWrapper>(new CWalletDBWrapper(&bitdb, m_file)));
+            bool first_run = false;
+            if (wallet.LoadWallet(first_run) != DB_LOAD_OK) return 10;
+            {
+                LOCK(wallet.cs_wallet);
+                for (const CKey& key : m_keys) {
+                    if (!wallet.AddKeyPubKey(key, key.GetPubKey())) return 11;
+                }
+                if (!wallet.SetHDMasterKey(wallet.GenerateNewHDMasterKey())) return 12;
+            }
+            if (!wallet.TopUpKeyPool()) return 13;
+            std::set<CKeyID> old_keys;
+            wallet.GetKeys(old_keys);
+            wallet.m_before_crypted_key = [&](const CKeyID& id) { before_crypted_key(id, old_keys.count(id) == 0); };
+            return wallet.EncryptWallet(PASSPHRASE) ? 0 : 1;
+        },
+            pathTemp / "stderr.txt", 60);
+    }
+
+    std::unique_ptr<CWallet> OpenWallet()
+    {
+        std::string warning;
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(CDB::VerifyEnvironment(m_file, GetDataDir(), error), error);
+        BOOST_REQUIRE_MESSAGE(CDB::VerifyDatabaseFile(m_file, GetDataDir(), warning, error, nullptr), error);
+        std::unique_ptr<CWallet> wallet(new CWallet(std::unique_ptr<CWalletDBWrapper>(new CWalletDBWrapper(&bitdb, m_file))));
+        bool first_run = false;
+        BOOST_REQUIRE_EQUAL(wallet->LoadWallet(first_run), DB_LOAD_OK);
+        return wallet;
+    }
+
+    void CheckKeys(const CWallet& wallet)
+    {
+        for (const CKey& key : m_keys) {
+            CKey stored;
+            BOOST_CHECK(wallet.GetKey(key.GetPubKey().GetID(), stored));
+            BOOST_CHECK(stored == key);
+        }
+    }
+
+    static void CheckEndedByAssertion(const ChildResult& child)
+    {
+        BOOST_CHECK_EQUAL(child.status, "abort");
+        BOOST_CHECK_MESSAGE(child.err.find("Assertion") != std::string::npos && child.err.find("wallet.cpp") != std::string::npos, child.err);
+    }
+
+    /** fail throws at the second of m_keys: the process ends, and the file holds the wallet as it was. */
+    void CheckExceptionBeforeCommit(const std::function<void()>& fail)
+    {
+        std::set<CKeyID> stored;
+        CheckEndedByAssertion(EncryptInChild([&](const CKeyID& id, bool) {
+            if (id == m_keys[1].GetPubKey().GetID()) {
+                // One key is encrypted already, and one is not yet.
+                if (stored.count(m_keys[0].GetPubKey().GetID()) == 0 || stored.count(m_keys[2].GetPubKey().GetID()) != 0) _exit(20);
+                fail();
+            }
+            stored.insert(id);
+        }));
+
+        const std::unique_ptr<CWallet> wallet = OpenWallet();
+        BOOST_CHECK(!wallet->IsCrypted());
+        BOOST_CHECK(wallet->mapMasterKeys.empty());
+        CheckKeys(*wallet);
+        BOOST_CHECK(wallet->HaveKey(wallet->GetHDChain().masterKeyID));
+    }
+
+    /** std::bad_alloc at the nth new key: the process ends, and the file holds the encrypted wallet with its keys. */
+    void CheckExceptionAfterCommit(int nth)
+    {
+        int new_keys = 0;
+        CheckEndedByAssertion(EncryptInChild([&](const CKeyID&, bool is_new) {
+            if (is_new && ++new_keys == nth) ThrowBadAlloc();
+        }));
+
+        const std::unique_ptr<CWallet> wallet = OpenWallet();
+        BOOST_CHECK(wallet->IsCrypted());
+        BOOST_CHECK(wallet->IsLocked());
+        BOOST_CHECK_EQUAL(wallet->mapMasterKeys.size(), 1U);
+        BOOST_CHECK(wallet->Unlock(PASSPHRASE));
+        CheckKeys(*wallet);
+        CKey seed;
+        BOOST_CHECK(wallet->GetKey(wallet->GetHDChain().masterKeyID, seed));
+    }
+};
+#endif // WIN32
 
 } // namespace
 
@@ -147,6 +301,63 @@ BOOST_AUTO_TEST_CASE(encrypt_wallet_without_database)
     BOOST_CHECK(wallet.GetKey(key.GetPubKey().GetID(), keyOut));
 }
 
+#ifndef WIN32
+BOOST_FIXTURE_TEST_CASE(bad_alloc_while_keys_are_encrypted, WalletFileSetup)
+{
+    CheckExceptionBeforeCommit(ThrowBadAlloc);
+}
+
+BOOST_FIXTURE_TEST_CASE(other_exception_while_keys_are_encrypted, WalletFileSetup)
+{
+    CheckExceptionBeforeCommit([] { throw std::runtime_error("test"); });
+}
+
+BOOST_FIXTURE_TEST_CASE(bad_alloc_for_new_seed_of_encrypted_wallet, WalletFileSetup)
+{
+    CheckExceptionAfterCommit(1);
+}
+
+BOOST_FIXTURE_TEST_CASE(bad_alloc_for_new_pool_key_of_encrypted_wallet, WalletFileSetup)
+{
+    CheckExceptionAfterCommit(2);
+}
+#endif // WIN32
+
+BOOST_AUTO_TEST_CASE(exception_while_key_is_added)
+{
+    ArgGuard keypool("-keypool", "1");
+    const std::string strFile = "wallet_key_exception.dat";
+    // Without a database; a key stored through this handle is in no file.
+    CWalletDBWrapper no_file;
+    CWalletDB no_database(no_file);
+    HookedWallet wallet(std::unique_ptr<CWalletDBWrapper>(new CWalletDBWrapper(&bitdb, strFile)));
+    bool first_run = false;
+    BOOST_REQUIRE_EQUAL(wallet.LoadWallet(first_run), DB_LOAD_OK);
+    AddWalletTestKey(wallet, NewWalletTestKey());
+    BOOST_REQUIRE(wallet.EncryptWallet(PASSPHRASE));
+    BOOST_REQUIRE(wallet.Unlock(PASSPHRASE));
+
+    // The exception reaches the caller, and the key is not added
+    const CKey refused = NewWalletTestKey();
+    wallet.m_before_crypted_key = [](const CKeyID&) { ThrowBadAlloc(); };
+    {
+        LOCK(wallet.cs_wallet);
+        BOOST_CHECK_THROW(wallet.AddKeyPubKeyWithDB(no_database, refused, refused.GetPubKey()), std::bad_alloc);
+    }
+    BOOST_CHECK(!wallet.HaveKey(refused.GetPubKey().GetID()));
+
+    // The next key goes to the wallet's own database
+    wallet.m_before_crypted_key = nullptr;
+    const CKey next = NewWalletTestKey();
+    AddWalletTestKey(wallet, next);
+    Reloaded reloaded(strFile);
+    BOOST_CHECK_EQUAL(reloaded.result, DB_LOAD_OK);
+    BOOST_CHECK(reloaded.wallet.Unlock(PASSPHRASE));
+    CKey stored;
+    BOOST_CHECK(reloaded.wallet.GetKey(next.GetPubKey().GetID(), stored));
+    BOOST_CHECK(stored == next);
+}
+
 BOOST_AUTO_TEST_CASE(change_wallet_passphrase)
 {
     ArgGuard keypool("-keypool", "1");
@@ -216,6 +427,32 @@ BOOST_AUTO_TEST_CASE(crypted_keys_and_scripts)
     const CScript redeem = GetScriptForMultisig(1, {key.GetPubKey()});
     BOOST_CHECK(wallet->LoadCScript(redeem));
     BOOST_CHECK(wallet->HaveCScript(CScriptID(redeem)));
+}
+
+BOOST_AUTO_TEST_CASE(redeem_script_size)
+{
+    // A redeem script of 520 bytes is taken, one of 521 bytes is not
+    CScript largest;
+    largest.insert(largest.end(), MAX_SCRIPT_ELEMENT_SIZE, OP_NOP);
+    CScript oversized = largest;
+    oversized << OP_NOP;
+    CBasicKeyStore keystore;
+    BOOST_CHECK(keystore.AddCScript(largest));
+    BOOST_CHECK(keystore.HaveCScript(CScriptID(largest)));
+    BOOST_CHECK(!keystore.AddCScript(oversized));
+    BOOST_CHECK(!keystore.HaveCScript(CScriptID(oversized)));
+
+    std::unique_ptr<CWallet> wallet = NewMockWallet("wallet_redeem_script_size.dat");
+    BOOST_CHECK(wallet->AddCScript(largest));
+    BOOST_CHECK(wallet->HaveCScript(CScriptID(largest)));
+    BOOST_CHECK(!wallet->AddCScript(oversized));
+    BOOST_CHECK(!wallet->HaveCScript(CScriptID(oversized)));
+    BOOST_CHECK(CDB(wallet->GetDBHandle(), "r+").Exists(std::make_pair(std::string("cscript"), Hash160(largest))));
+    BOOST_CHECK(!CDB(wallet->GetDBHandle(), "r+").Exists(std::make_pair(std::string("cscript"), Hash160(oversized))));
+    Reloaded reloaded("wallet_redeem_script_size.dat");
+    BOOST_CHECK_EQUAL(reloaded.result, DB_LOAD_OK);
+    BOOST_CHECK(reloaded.wallet.HaveCScript(CScriptID(largest)));
+    BOOST_CHECK(!reloaded.wallet.HaveCScript(CScriptID(oversized)));
 }
 
 BOOST_AUTO_TEST_CASE(watch_only_scripts)

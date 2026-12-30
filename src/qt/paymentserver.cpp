@@ -8,7 +8,6 @@
 #include "guiutil.h"
 
 #include "base58.h"
-#include "chainparams.h"
 #include "ui_interface.h"
 #include "util.h"
 
@@ -73,28 +72,9 @@ void PaymentServer::ipcParseCommandLine(int argc, char* argv[])
         if (arg.startsWith("-"))
             continue;
 
-        // The chain is chosen from the address of a yacoin: URI; a URI without
-        // an address leaves it unchanged.
         if (arg.startsWith(BITCOIN_IPC_PREFIX, Qt::CaseInsensitive)) // yacoin: URI
         {
             savedPaymentRequests.append(arg);
-
-            SendCoinsRecipient r;
-            if (GUIUtil::parseBitcoinURI(arg, &r) && !r.address.isEmpty())
-            {
-                CBitcoinAddress address(r.address.toStdString());
-                auto tempChainParams = CreateChainParams(CBaseChainParams::MAIN);
-
-                if (address.IsValid(*tempChainParams))
-                {
-                    SelectParams(CBaseChainParams::MAIN);
-                }
-                else {
-                    tempChainParams = CreateChainParams(CBaseChainParams::TESTNET);
-                    if (address.IsValid(*tempChainParams))
-                        SelectParams(CBaseChainParams::TESTNET);
-                }
-            }
         }
         else if (QFile::exists(arg)) // Filename
         {
@@ -261,17 +241,21 @@ void PaymentServer::handleURIConnection()
 {
     QLocalSocket *clientConnection = uriServer->nextPendingConnection();
 
-    while (clientConnection->bytesAvailable() < (int)sizeof(quint32))
-        clientConnection->waitForReadyRead();
-
     connect(clientConnection, SIGNAL(disconnected()),
             clientConnection, SLOT(deleteLater()));
 
-    QDataStream in(clientConnection);
-    in.setVersion(QDataStream::Qt_4_0);
-    if (clientConnection->bytesAvailable() < (int)sizeof(quint16)) {
+    // Wait for the length of the text. The wait ends when the connection has ended or nothing more arrives within the time limit.
+    const int LENGTH_SIZE = sizeof(quint32);
+    while (clientConnection->bytesAvailable() < LENGTH_SIZE && clientConnection->waitForReadyRead(BITCOIN_IPC_CONNECT_TIMEOUT)) {
+    }
+    // Bytes may have arrived although the wait has ended.
+    if (clientConnection->bytesAvailable() < LENGTH_SIZE) {
+        clientConnection->deleteLater();
         return;
     }
+
+    QDataStream in(clientConnection);
+    in.setVersion(QDataStream::Qt_4_0);
     QString msg;
     in >> msg;
 

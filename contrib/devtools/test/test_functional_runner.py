@@ -28,6 +28,11 @@ A Python file in the scripts' directory that is in none of the runner's lists
 fails a run before it starts a script, with or without --ci. --ci sets a time
 limit of 40 minutes for each script.
 
+A script that skips itself (exit status 77) fails the run unless it is in
+EXPECTED_SKIPS or --allow-skips is given. A name in EXPECTED_SKIPS that is no
+script of the runner, and a build without yacoind, fail the run before a
+script starts.
+
 The block the runner prints for a failed script states its exit code
 (and the name of the signal that ended it) and names its test directory. The
 runner starts every script with --nocleanup and removes the test directory of
@@ -171,7 +176,9 @@ class FunctionalRunnerSanitizerTests(unittest.TestCase):
     def test_a_report_fails_a_skipped_script(self):
         self.fake("a_skipped.py", exit_status=77)
         self.fake("a_skipped_report.py", reports=["yacoind"], exit_status=77)
-        results = self.handle(["a_skipped.py", "a_skipped_report.py"], self.logs)
+        expected = ["a_skipped.py", "a_skipped_report.py"]
+        with unittest.mock.patch.object(test_runner, "EXPECTED_SKIPS", expected):
+            results = self.handle(expected, self.logs)
         self.assertEqual(results["a_skipped.py"][0], "Skipped")
         self.assertEqual(results["a_skipped_report.py"][0], "Failed")
 
@@ -803,8 +810,8 @@ class FunctionalRunnerCacheChainTests(unittest.TestCase):
 
 # A fake test script that keeps its test directory as the framework does:
 # it records its arguments in RECORDS/<test directory name>.argv, creates its
-# test directory (--tmpdir) with a log file in it if MAKE_DIR, writes STDERR
-# to its stderr, ends itself with SIGTERM if SIGTERM_SELF, and otherwise exits
+# test directory (--tmpdir) with a log file in it if MAKE_DIR, writes STDOUT
+# and STDERR, ends itself with SIGTERM if SIGTERM_SELF, and otherwise exits
 # with EXIT, removing its test directory first on exit 0 or 77 unless one of
 # --nocleanup, --noshutdown, --perf (or an abbreviation) is among its
 # arguments.
@@ -817,6 +824,8 @@ if MAKE_DIR:
     os.makedirs(tmpdir)
     with open(os.path.join(tmpdir, "test_framework.log"), "w") as f:
         f.write("a log line\n")
+sys.stdout.write(STDOUT)
+sys.stdout.flush()
 sys.stderr.write(STDERR)
 sys.stderr.flush()
 if SIGTERM_SELF:
@@ -876,8 +885,8 @@ class FunctionalRunnerFailureTests(unittest.TestCase):
         self.records = os.path.join(self.dir, "records")
         os.makedirs(self.records)
 
-    def fake(self, name, exit_status=0, stderr="", make_dir=True, sigterm_self=False):
-        params = {"RECORDS": self.records, "MAKE_DIR": make_dir, "STDERR": stderr,
+    def fake(self, name, exit_status=0, stderr="", make_dir=True, sigterm_self=False, stdout=""):
+        params = {"RECORDS": self.records, "MAKE_DIR": make_dir, "STDERR": stderr, "STDOUT": stdout,
                   "SIGTERM_SELF": sigterm_self, "EXIT": exit_status}
         with open(self.tests_dir + name, "w") as f:
             f.write("".join("%s = %r\n" % item for item in sorted(params.items())) + FAKE_CLEANUP_SCRIPT)
@@ -903,13 +912,13 @@ class FunctionalRunnerFailureTests(unittest.TestCase):
         self.assertEqual(len(dirs), 1, out)
         return os.path.join(self.tmpdir, dirs[0][:-len(".argv")])
 
-    def run_all(self, test_list, args=None):
+    def run_all(self, test_list, args=None, **kwargs):
         """Run test_list through run_tests; return (exit status, output)."""
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
             test_runner.run_tests(test_list=list(test_list), src_dir=os.path.join(self.dir, "src"),
                                   build_dir=self.dir, tmpdir=self.tmpdir, jobs=1, runs_ci=False,
-                                  use_term_control=False, args=args)
+                                  use_term_control=False, args=args, **kwargs)
         return e.exception.code, re.sub(r"\x1b\[[0-9;]*m", "", out.getvalue())
 
     def test_the_exit_code_is_in_the_header(self):
@@ -941,7 +950,8 @@ class FunctionalRunnerFailureTests(unittest.TestCase):
     def test_passed_and_skipped_scripts_print_no_block(self):
         self.fake("a_pass.py")
         self.fake("a_skip.py", exit_status=77)
-        status, out = self.run_all(["a_pass.py", "a_skip.py"])
+        with unittest.mock.patch.object(test_runner, "EXPECTED_SKIPS", ["a_skip.py"]):
+            status, out = self.run_all(["a_pass.py", "a_skip.py"])
         self.assertEqual(status, False)
         self.assertNotIn(" failed", out)
         self.assertNotIn("stdout:", out)
@@ -957,7 +967,8 @@ class FunctionalRunnerFailureTests(unittest.TestCase):
     def test_passed_and_skipped_scripts_leave_no_directory(self):
         self.fake("a_pass.py")
         self.fake("a_skip.py", exit_status=77)
-        status, out = self.run_all(["a_pass.py", "a_skip.py"])
+        with unittest.mock.patch.object(test_runner, "EXPECTED_SKIPS", ["a_skip.py"]):
+            status, out = self.run_all(["a_pass.py", "a_skip.py"])
         self.assertEqual(status, False)
         # The top directory too, as it is empty.
         self.assertFalse(os.path.exists(self.tmpdir), out)
@@ -1019,6 +1030,88 @@ class FunctionalRunnerFailureTests(unittest.TestCase):
         self.assertEqual(len(dirs), 1, out)
         self.assertTrue(os.path.isfile(os.path.join(self.tmpdir, dirs[0], "test_framework.log")), out)
         self.assertIn("test directory: %s\n" % os.path.join(self.tmpdir, dirs[0]), out)
+
+
+class FunctionalRunnerSkipTests(unittest.TestCase):
+    """A script that exits with 77 fails the run, with its output, unless it
+    is in EXPECTED_SKIPS or the run allows every skip."""
+
+    setUp = FunctionalRunnerFailureTests.setUp
+    make_tree = FunctionalRunnerFailureTests.make_tree
+    fake = FunctionalRunnerFailureTests.fake
+    run_all = FunctionalRunnerFailureTests.run_all
+    script_dir = FunctionalRunnerFailureTests.script_dir
+    UNEXPECTED = "a_skip.py was skipped and is not in EXPECTED_SKIPS of test_runner.py (--allow-skips accepts every skip)"
+
+    def expect(self, *names):
+        patch = unittest.mock.patch.object(test_runner, "EXPECTED_SKIPS", list(names))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_an_unexpected_skip_fails_the_run_with_the_scripts_output(self):
+        self.fake("a_pass.py")
+        self.fake("a_skip.py", exit_status=77, stdout="a reason to skip\n", stderr="a line on stderr\n")
+        status, out = self.run_all(["a_pass.py", "a_skip.py"])
+        self.assertEqual(status, True)
+        self.assertIn("a_skip.py failed (exit code 77), Duration:", out)
+        self.assertIn("stdout:\na reason to skip\n", out)
+        self.assertIn("stderr:\na line on stderr\n%s\n" % self.UNEXPECTED, out)
+        # Its test directory stays, as for any failed script.
+        self.assertIn("test directory: %s\n" % self.script_dir("a_skip.py", out), out)
+        self.assertTrue(os.path.isdir(self.script_dir("a_skip.py", out)))
+        self.assertRegex(out, r"(?m)^a_skip.py +\| \S+ Failed")
+
+    def test_a_skip_that_is_expected_passes(self):
+        self.expect("a_skip.py", "a_skip.py --opt")
+        self.fake("a_skip.py", exit_status=77)
+        status, out = self.run_all(["a_skip.py", "a_skip.py --opt"])
+        self.assertEqual(status, False, out)
+        self.assertNotIn(" failed", out)
+        self.assertEqual(len(re.findall(r"(?m)^a_skip.py.*\| \S+ Skipped", out)), 2, out)
+
+    def test_an_entry_covers_the_run_with_its_arguments_only(self):
+        self.expect("a_skip.py --opt")
+        self.fake("a_skip.py", exit_status=77)
+        status, out = self.run_all(["a_skip.py --opt", "a_skip.py"])
+        self.assertEqual(status, True)
+        self.assertEqual(out.count("was skipped and is not in EXPECTED_SKIPS"), 1)
+        self.assertIn(self.UNEXPECTED, out)
+
+    def test_allow_skips_lets_every_skip_pass(self):
+        self.fake("a_skip.py", exit_status=77)
+        self.fake("b_skip.py", exit_status=77)
+        status, out = self.run_all(["a_skip.py", "b_skip.py"], allow_skips=True)
+        self.assertEqual(status, False, out)
+        self.assertNotIn(" failed", out)
+        self.fake("a_failed.py", exit_status=1)
+        os.makedirs(self.tmpdir, exist_ok=True)
+        self.assertEqual(self.run_all(["a_skip.py", "a_failed.py"], allow_skips=True)[0], True)
+
+    def test_an_expected_skip_that_passes_is_noted(self):
+        self.expect("a_pass.py")
+        self.fake("a_pass.py")
+        self.fake("b_pass.py")
+        status, out = self.run_all(["a_pass.py", "b_pass.py"])
+        self.assertEqual(status, False, out)
+        self.assertEqual(re.findall("(?m)^NOTE.*$", out), ["NOTE: a_pass.py is in EXPECTED_SKIPS but was not skipped"])
+
+    def test_an_expected_skip_that_fails_fails_the_run(self):
+        self.expect("a_failed.py")
+        self.fake("a_failed.py", exit_status=1)
+        status, out = self.run_all(["a_failed.py"])
+        self.assertEqual(status, True)
+        self.assertNotIn("NOTE", out)
+
+    def test_failfast_stops_at_an_unexpected_skip(self):
+        for expected, ran in (([], ["a_skip_1.argv"]), (["a_skip.py"], ["a_skip_1.argv", "b_pass_0.argv"])):
+            with self.subTest(expected=expected):
+                self.make_tree()
+                self.expect(*expected)
+                self.fake("a_skip.py", exit_status=77)
+                self.fake("b_pass.py")
+                status, out = self.run_all(["a_skip.py", "b_pass.py"], failfast=True)
+                self.assertEqual(status, not expected, out)
+                self.assertEqual(sorted(os.listdir(self.records)), ran)
 
 
 class FunctionalRunnerEmptySelectionTests(unittest.TestCase):
@@ -1246,8 +1339,33 @@ class FunctionalRunnerScriptListTests(unittest.TestCase):
         with unittest.mock.patch.object(test_runner.subprocess, "check_call"):
             self.assertEqual(self.main("--help")[0], 0)
         self.assertEqual(self.main("wallet_a.py", "--shard=1/2")[0], 0)
+
+    def test_a_build_without_yacoind_fails_the_run(self):
         self.write_config("false")
-        self.assertEqual(self.main()[0], 0)
+        for selection in self.selections:
+            with self.subTest(args=selection):
+                self.assertEqual(self.main(*selection), (1, "No functional tests to run.\n"
+                                                            "Rerun ./configure with --with-daemon and then make\n"))
+                self.assertEqual(self.ran, [])
+
+    def test_an_expected_skip_that_is_no_script_ends_the_run_before_any_script(self):
+        names = ["wallet_b.py --opt", "wallet_gone.py", "wallet_a", "mining_c.py --opt"]
+        for selection in self.selections:
+            with self.subTest(args=selection), unittest.mock.patch.object(test_runner, "EXPECTED_SKIPS", names):
+                status, out = self.main(*selection)
+                self.assertEqual(status, 1, out)
+                self.assertIn("ERROR! In EXPECTED_SKIPS but not in the script lists of test_runner.py: "
+                              "mining_c.py --opt, wallet_a, wallet_gone.py\n", out)
+                self.assertEqual(self.ran, [])
+                self.assertEqual(os.listdir(self.prefix), [])
+        with unittest.mock.patch.object(test_runner, "EXPECTED_SKIPS", names[:1]):
+            self.assertIsNone(self.main()[0])
+
+    def test_allow_skips_reaches_the_run_and_no_script(self):
+        for args, allowed in ((["--allow-skips"], True), ([], False)):
+            self.assertIsNone(self.main(*args)[0])
+            self.assertIs(self.ran[0]["allow_skips"], allowed)
+            self.assertNotIn("--allow-skips", self.ran[0]["args"])
 
     def test_ci_sets_the_time_limit_of_a_script(self):
         class Stop(Exception):
