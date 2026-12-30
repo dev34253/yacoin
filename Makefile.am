@@ -55,7 +55,8 @@ OSX_QT_TRANSLATIONS = da,de,es,hu,ru,uk,zh_CN,zh_TW
 #  $(top_srcdir)/contrib/macdeploy/detached-sig-create.sh
 
 # The tarball holds every file git tracks, as it is in the work tree, but
-# src/clientversion.cpp as git archive writes it, and the list of these files,
+# src/clientversion.cpp as git archive writes it (tar.umask: with mode 644, and
+# src/ with 755), and the list of these files,
 # MANIFEST, which stands for git in an unpacked tarball. A pipe would hide a
 # failed tar; the last line runs the one of make dist, which is in a pipe.
 dist-hook:
@@ -70,7 +71,7 @@ dist-hook:
 	($(am__cd) $(top_srcdir) && $(AMTAR) -cf - -T -) < $(top_distdir)/MANIFEST > $(top_distdir)/files.tar
 	$(AMTAR) -C $(top_distdir) -xpf $(top_distdir)/files.tar
 	test ! -e $(top_srcdir)/.git || \
-	  $(GIT) -C $(top_srcdir) archive --format=tar HEAD -- src/clientversion.cpp > $(top_distdir)/files.tar
+	  $(GIT) -C $(top_srcdir) -c tar.umask=022 archive --format=tar HEAD -- src/clientversion.cpp > $(top_distdir)/files.tar
 	$(AMTAR) -C $(top_distdir) -xpf $(top_distdir)/files.tar
 	rm -f $(top_distdir)/files.tar
 	tardir=$(top_distdir) && $(am__tar) > /dev/null

@@ -16,7 +16,8 @@
 #   2. make dist in an out-of-tree build: one tarball, which holds every file
 #      git tracks with the content and executable bit of the work tree
 #      (src/clientversion.cpp as git archive writes it) and else only the
-#      list of these files, MANIFEST, and files autotools generates;
+#      list of these files, MANIFEST, and files autotools generates; src/ and
+#      src/clientversion.cpp have the modes 755 and 644;
 #   3. the tarball unpacked where git finds no repository, configured with
 #      the depends prefix, warnings as errors and the release build's
 #      --enable-reduce-exports and LDFLAGS; yacoind, yacoin-cli and
@@ -126,6 +127,8 @@ generated='MANIFEST|((src|src/secp256k1|src/univalue)/)?(configure|aclocal\.m4|M
 LC_ALL=C comm -13 "$work/tracked" "$work/files" > "$work/untracked"
 extra=$(grep -vxE "$generated" "$work/untracked") || (( $? == 1 )) || die "grep failed"
 check "every other file is generated${extra:+, but not: ${extra//$'\n'/ }}" test -z "$extra"
+modes=$(tar -tvzf "${tarballs[0]}" | awk '$NF ~ /^[^\/]*\/src\/(clientversion\.cpp)?$/ { print $1 }')
+check "src/ and src/clientversion.cpp have the modes 755 and 644: ${modes//$'\n'/ }" test "$modes" = $'drwxr-xr-x\n-rw-r--r--'
 (( ! failed )) || die "the tarball's files are not the tracked and the generated ones"
 
 echo "== The tarball: configure, build and unit tests =="

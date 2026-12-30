@@ -570,7 +570,8 @@ system the mode left in the tree (`docker run ... --entrypoint /src/ci/container
 `--enable-lcov` (coverage), and, with a `db_cxx.h` of Berkeley DB 5.3 first on the include path, without an option and with
 `--without-incompatible-bdb` (configure stops) and with `--with-incompatible-bdb` (a warning). It then runs `make dist` out of tree and
 checks that the tarball holds every file git tracks, with the content and executable bit of the work tree (`src/clientversion.cpp` as
-`git archive` writes it), and else only `MANIFEST`, the list of these files, and files autotools generates. It unpacks the tarball where git
+`git archive` writes it), and else only `MANIFEST`, the list of these files, and files autotools generates;
+`src/` and `src/clientversion.cpp` must have the modes 755 and 644. It unpacks the tarball where git
 finds no repository, configures it with the depends prefix, `--enable-reduce-exports` and `LDFLAGS=-static-libstdc++`, and builds
 `yacoind`, `yacoin-cli` and `test_bitcoin`. `yacoind -version` must show the commit's date. It runs `make check-security`, in the Ubuntu
 22.04 image also `make check-symbols`, and every unit test suite. At the end, `make dist` in the unpacked tarball must make a tarball
