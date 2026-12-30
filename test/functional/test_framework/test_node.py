@@ -48,13 +48,14 @@ SIGTERM_WAIT_TIMEOUT = 10
 
 # What the stop RPC can raise when the node shut down before it wrote the
 # reply: the connection closes without a reply, and the client's resend
-# (logged as a warning) finds no listening socket or loses its reply too.
+# (logged as a warning) loses its reply too or finds no listening socket (the
+# client then raises the error of the lost reply). A ConnectionRefusedError
+# is none of them: it means that no request was sent in full.
 # RemoteDisconnected is a ConnectionResetError; it is listed for the reader.
 LOST_REPLY_ERRORS = (
     http.client.RemoteDisconnected,
     ConnectionResetError,
     BrokenPipeError,
-    ConnectionRefusedError,
 )
 
 
@@ -347,12 +348,29 @@ class TestNode():
     def send_stop(self, *args, **kwargs):
         """Send the stop RPC and return its reply.
 
+        Raises an AssertionError when the node's process has already exited
+        (the node is marked stopped first, so it can be started again) and
+        when the connection for the request is refused, or cannot take the
+        request because an earlier call failed on it.
+
         Returns None when the connection dropped instead of the reply: the
         node can shut down before it writes the reply to stop. The stop then
         counts as sent; whether the node exits is for the caller's
         wait_until_stopped to check, which fails as usual if it does not."""
+        return_code = self.process.poll() if self.running else None
+        if return_code is not None:
+            self._mark_stopped()
+            self._raise_assertion_error("stop: the node's process has already exited (exit code {}), stderr: {!r}".format(
+                describe_exit_code(return_code), self.read_stderr()))
         try:
             return self.stop(*args, **kwargs)
+        except (ConnectionRefusedError, http.client.CannotSendRequest) as e:
+            # The connection is left in the request-sent state.
+            self.rpc.close()
+            return_code = self.process.poll()
+            self._raise_assertion_error("stop: {} ({})".format(
+                "the connection for the stop request was refused" if isinstance(e, ConnectionRefusedError) else "the request could not be sent",
+                "the process is still running" if return_code is None else "exit code " + describe_exit_code(return_code)))
         except LOST_REPLY_ERRORS as e:
             self.log.warning("No reply to stop (%r); the node must still exit", e)
             # The connection is left in the request-sent state.
@@ -365,18 +383,15 @@ class TestNode():
         if not self.running:
             return
         self.log.debug("Stopping node")
-        try:
-            # Do not use wait argument when testing older nodes, e.g. in feature_backwards_compatibility.py
-            if self.version is None or self.version >= 180000:
-                self.send_stop(wait=wait)
-                # Close the RPC connection. With --usecli there is none, and
-                # self.close() would be sent to yacoin-cli as a command.
-                if self.rpc is not None:
-                    self.rpc.close()
-            else:
-                self.send_stop()
-        except http.client.CannotSendRequest:
-            self.log.exception("Unable to stop node.")
+        # Do not use wait argument when testing older nodes, e.g. in feature_backwards_compatibility.py
+        if self.version is None or self.version >= 180000:
+            self.send_stop(wait=wait)
+            # Close the RPC connection. With --usecli there is none, and
+            # self.close() would be sent to yacoin-cli as a command.
+            if self.rpc is not None:
+                self.rpc.close()
+        else:
+            self.send_stop()
 
         # If there are any running perf processes, stop them.
         for profile_name in tuple(self.perf_subprocesses.keys()):

@@ -1,0 +1,30 @@
+name: planted
+description: planted errors, for lint_yaml_plant of ci/containers/check.sh
+inputs:
+  word:
+    description: a word
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        x=1
+    - shell: bash
+      run: >
+        x=1
+    - shell: bash
+      run: "x=1"
+    - { shell: bash, run: x=1 }
+    - shell: bash
+      run: |
+        printf 'x\n' | grep -q x
+    - shell: bash
+      run: echo "${{ inputs.wrod }}"
+    - shell: bash
+      env:
+        lower: ${{ inputs.word }}
+      run: |
+        if [ "${{ github.ref }}" = "x" ]; then echo "$lower"; fi
+    - shell: bash
+      run: |
+        grep -q x /dev/null
