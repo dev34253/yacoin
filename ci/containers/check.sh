@@ -101,7 +101,8 @@
 #           seccomp option for unit-tests-tsan only and CCACHE_DISABLE=1 for
 #           the sanitizer modes (unit-tests-asan, unit-tests-tsan,
 #           fuzz-corpus, functional-tests-asan) only and passing SANITIZE,
-#           FTEST_SHARD and STATIC_ANALYSIS_TIMEOUT on when set (stub docker), run.sh passing the
+#           FTEST_SHARD, FTEST_TIMEOUT_FACTOR and
+#           STATIC_ANALYSIS_TIMEOUT on when set (stub docker), run.sh passing the
 #           macOS image's build-arm64 mode on, no mode for its build mode,
 #           and refusing build-arm64 for the Windows image (first on
 #           planted copies of run.sh, each failing its named check), cov
@@ -148,7 +149,8 @@
 #           one holding "," or "=" refused
 #   build   docker build of each image (tagged with this clone's tag,
 #           run.sh --print-tag <image>)
-#   smoke   tools present (ccache as /usr/bin/ccache with the system config
+#   smoke   tools present (bison in the Ubuntu 22.04 and gperf in the 26.04
+#           image, then each removed in the container; ccache as /usr/bin/ccache with the system config
 #           /etc/ccache.conf; bear, clangd-19, clang-format-19, clang-tidy-19,
 #           run-clang-tidy-19 and cppcheck in the Debian 13 image (their
 #           version lines printed), and file, llvm-lipo, llvm-otool, clang, ld64.lld
@@ -2236,12 +2238,12 @@ step_devsh() {
         fail "devsh: container no-such-mode gave no line \"unknown image 'no-such-mode'\""
     [[ ! -s "$dlog" ]] && pass "devsh: container no-such-mode runs no docker command" ||
         fail "devsh: container no-such-mode ran docker: $(head -n 1 "$dlog")"
-    # run.sh passes SANITIZE, FTEST_SHARD and STATIC_ANALYSIS_TIMEOUT on to
-    # the container when set.
+    # run.sh passes SANITIZE, FTEST_SHARD, FTEST_TIMEOUT_FACTOR and
+    # STATIC_ANALYSIS_TIMEOUT on to the container when set.
     local v
-    for v in SANITIZE FTEST_SHARD STATIC_ANALYSIS_TIMEOUT; do
+    for v in SANITIZE FTEST_SHARD FTEST_TIMEOUT_FACTOR STATIC_ANALYSIS_TIMEOUT; do
         rm -f "$dlog"
-        PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u SANITIZE -u FTEST_SHARD -u STATIC_ANALYSIS_TIMEOUT \
+        PATH="$bin:$PATH" STUB_DOCKER="$dlog" DEV_CACHE="$c" env -u SANITIZE -u FTEST_SHARD -u FTEST_TIMEOUT_FACTOR -u STATIC_ANALYSIS_TIMEOUT \
             "$a/dev.sh" container \
             --no-image-build --no-cache unit-tests-asan > "$work/devsh/a.log" 2>&1 || fail "devsh: container without $v"
         got=$(grep -m1 -- '--cidfile' "$dlog" 2>/dev/null || echo "no docker run")
@@ -2639,17 +2641,17 @@ snapshot_sources_plant() {
 }
 
 step_smoke() {
-    local image tag mode status fake="$work/fake-src"
+    local image tag mode status tool tools_check fake="$work/fake-src"
     rm -rf "$fake"; mkdir -p "$fake"; printf 'all:\n' > "$fake/Makefile.am"
     for image in "${images[@]}"; do
         runs_here smoke "$image" || continue
         tag="$LOCAL_REPO:$image"
         # shellcheck disable=SC2016 # expanded inside the container
-        expect_status 0 "smoke: $image: environment and tools" docker run --rm -e WANT="$image" --entrypoint bash "$tag" -c '
+        tools_check='
             set -e
             test "$YACOIN_BUILD_IMAGE" = "$WANT"
-            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.22.04 ]; then bison --version | head -1; fi
-            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.26.04 ]; then gperf --version | head -1; fi
+            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.22.04 ]; then bison --version > /tmp/tool; head -n 1 /tmp/tool; fi
+            if [ "$YACOIN_BUILD_IMAGE" = ubuntu.26.04 ]; then gperf --version > /tmp/tool; head -n 1 /tmp/tool; fi
             test "$(command -v ccache)" = /usr/bin/ccache
             ccache --version > /tmp/ccache-version; head -n 1 /tmp/ccache-version
             CCACHE_DIR=/tmp/ccache ccache -sv > /tmp/ccache-sv
@@ -2660,6 +2662,14 @@ step_smoke() {
                 bear --version; clangd-19 --version | head -n 1; clang-format-19 --version
                 clang-tidy-19 --version | head -n 1; cppcheck --version
             fi'
+        expect_status 0 "smoke: $image: environment and tools" \
+            docker run --rm -e WANT="$image" --entrypoint bash "$tag" -c "$tools_check"
+        case "$image" in ubuntu.22.04) tool=bison ;; ubuntu.26.04) tool=gperf ;; *) tool="" ;; esac
+        if [[ -n "$tool" ]]; then
+            expect_status 127 "smoke: $image: the tools check fails without $tool" docker run --rm -e WANT="$image" \
+                --entrypoint bash "$tag" -c "rm \"\$(command -v $tool)\"; $tools_check"
+            grep -q "$tool: command not found" "$work/out.txt" || fail "smoke: $image: the tools check without $tool does not name it"
+        fi
         if [[ "$image" == "$TEST_IMAGE" ]]; then
             # The tools of the compdb mode, clangd.sh, the format step and
             # the static-analysis mode, each on its own (first with a name

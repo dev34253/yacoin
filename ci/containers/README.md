@@ -152,7 +152,8 @@ docker run -v /path/to/yacoin:/src -e SANITIZE=undefined "$image" unit-tests-asa
 docker run -v /path/to/yacoin:/src -e FTEST_SHARD=2/2 "$image" functional-tests-asan  # one shard of CI's functional-tests-asan
 ```
 
-`run.sh` and `./dev.sh container` pass `SANITIZE`, `FTEST_SHARD` and `STATIC_ANALYSIS_TIMEOUT` on to the container, e.g.
+`run.sh` and `./dev.sh container` pass `SANITIZE`, `FTEST_SHARD`, `FTEST_TIMEOUT_FACTOR` and `STATIC_ANALYSIS_TIMEOUT` on to the
+container, e.g.
 `FTEST_SHARD=1/2 ./dev.sh container functional-tests-asan`.
 
 - The test modes, `compdb` and `static-analysis` build out of tree in

@@ -799,3 +799,5 @@ Each line says when and on which state of `master` it was measured.
   - `UNIT_JOBS`: parallel unit test suites, default `JOBS`.
   - `FTEST_JOBS`: parallel functional test scripts, default 4 (`ftest` and
     `cov`).
+  - `FTEST_TIMEOUT_FACTOR`: the `--timeout-factor` of the functional test
+    scripts of `cov` and of the container mode `cov-functional`, default 4.
