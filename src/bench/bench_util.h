@@ -26,12 +26,12 @@ const fs::path& BenchDataDir();
  * Sets up what the node has after start, for the benchmarks that run node
  * code, in this process; once, later calls do nothing. The data directory of
  * BenchDataDir(); the consensus values as a unit test has them, with the
- * node's N-factor (21) and epoch and difficulty intervals (21000); the main
- * network's genesis block as the only block, its block index carrying
+ * node's N-factor (21) and epoch and difficulty intervals (21000); the genesis
+ * block of the selected parameters as the only block, its block index carrying
  * BENCH_MONEY_SUPPLY, so the reward and the size limit of a block at height 1
  * are the main network's of that epoch; in-memory block, coins and token
- * databases, the token caches, the signature and script caches, and mock time
- * BENCH_NODE_TIME.
+ * databases, the token caches, the signature and script caches at their
+ * smallest size, and mock time BENCH_NODE_TIME.
  */
 void InitBenchNode();
 
