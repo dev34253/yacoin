@@ -94,6 +94,20 @@ BOOST_AUTO_TEST_CASE(coin_control_preview)
     BOOST_CHECK(!Child<QLabel>(dialog, "labelCoinControlInsuffFunds").isHidden());
 }
 
+// The fee is the set fee, so the tooltip shows 0.
+BOOST_AUTO_TEST_CASE(tooltip_with_one_coin_selected)
+{
+    const ValueGuard<int64_t> set_fee_guard(nTransactionFee, CENT);
+    CoinControlDialog::coinControl->Select(AddCoins(*pwalletMain, 1, COIN)[0]);
+    WalletModel model(m_style.get(), pwalletMain, &m_options);
+    SendCoinsDialog dialog(m_style.get());
+    dialog.setModel(&model);
+    dialog.pasteEntry(SendCoinsRecipient(AddressText(OtherAddress(1)), "", COIN / 2, ""));
+    for (const char* name : FEE_FIELDS) {
+        BOOST_CHECK_EQUAL(Child<QLabel>(dialog, name).toolTip().toStdString(), "Can vary +/- 0 satoshi(s) per input.");
+    }
+}
+
 BOOST_AUTO_TEST_CASE(coin_control_preview_without_a_selection)
 {
     WalletModel model(m_style.get(), pwalletMain, &m_options);

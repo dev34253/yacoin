@@ -35,13 +35,15 @@ default, because it would not run. A suite whose cases another suite starts goes
 
 ### GUI tests
 
-The tests that open a dialog and those of the settings file are in `src/qt/test/`, in the program `test_yacoin-qt`.
+The tests that need Qt are in `src/qt/test/`, in the program `test_yacoin-qt`.
 It needs a build with the GUI, the wallet and the tests,
 and no display. Only the suite `settings_file_tests` writes a settings file, in a temporary directory; in the other
 tests the settings stay in memory. `make` builds the program only when it is named
 (`make -C src qt/test/test_yacoin-qt`). A new test file goes to `qt_test_test_yacoin_qt_SOURCES` in `src/Makefile.test.include`; the fixture
 `GuiWalletTestingSetup` (`src/qt/test/gui_test_setup.h`) holds a wallet and what a dialog needs. A case that may open a modal dialog
-needs a `DialogCloser` (`src/qt/test/gui_test_util.h`), or it waits for the user.
+needs a `DialogCloser` (`src/qt/test/gui_test_util.h`), or it waits for the user. `WaitUntil` in the same file runs the event loop until
+a condition holds, for at most 10 s. A step that may not return needs a `HangGuard`, which ends the program with status 1 and prints the
+case's name after 20 s; `WaitUntil` has one.
 
 ### Known defects
 

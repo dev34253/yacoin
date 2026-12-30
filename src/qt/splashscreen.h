@@ -15,6 +15,10 @@
 
 class CWallet;
 class NetworkStyle;
+class QPainter;
+
+/** Sets the font of the version line, a smaller one for a text wider than max_width, and returns the width of the text in it. */
+int SetVersionFont(QPainter& painter, const QString& family, float factor, const QString& text, int max_width);
 
 /** Class for the splashscreen with information of the running client.
  *
@@ -62,6 +66,8 @@ private:
     // Connections to the core signals and to each wallet's ShowProgress, disconnected by unsubscribeFromCoreSignals()
     boost::signals2::connection m_conn_init_message;
     boost::signals2::connection m_conn_show_progress;
+    boost::signals2::connection m_conn_set_progress_break_action;
+    boost::signals2::connection m_conn_load_wallet;
     std::vector<boost::signals2::connection> m_conn_wallet_show_progress;
 
     std::function<void(void)> breakAction;

@@ -27,6 +27,15 @@
 #include <QPainter>
 #include <QRadialGradient>
 
+int SetVersionFont(QPainter& painter, const QString& family, float factor, const QString& text, int max_width)
+{
+    painter.setFont(QFont(family, int(15 * factor)));
+    const int width = painter.fontMetrics().width(text);
+    if (width <= max_width) return width;
+    painter.setFont(QFont(family, int(10 * factor)));
+    return painter.fontMetrics().width(text);
+}
+
 SplashScreen::SplashScreen(Qt::WindowFlags f, const NetworkStyle *networkStyle) :
     QWidget(0, f), curAlignment(0)
 {
@@ -103,20 +112,14 @@ SplashScreen::SplashScreen(Qt::WindowFlags f, const NetworkStyle *networkStyle) 
     titleTextWidth  = fm.width(titleText);
     pixPaint.drawText(centerX - titleTextWidth / 2, paddingTop, titleText);
 
-    pixPaint.setFont(QFont(font, 15*fontFactor));
-
     // Version text
-    // if the version string is to long, reduce size
-    fm = pixPaint.fontMetrics();
-    int versionTextWidth  = fm.width(versionText);
-    if(versionTextWidth > titleTextWidth+paddingRight-10) {
-        pixPaint.setFont(QFont(font, 15*fontFactor));
-        titleVersionVSpace -= 5;
-    }
+    const int max_version_width = splashSize.width() / devicePixelRatio - 2 * paddingRight;
+    const int versionTextWidth = SetVersionFont(pixPaint, font, fontFactor, versionText, max_version_width);
     pixPaint.drawText(centerX - versionTextWidth / 2, paddingTop + titleVersionVSpace, versionText);
 
     // Copyright text
     pixPaint.setFont(QFont(font, 15*fontFactor));
+    fm = pixPaint.fontMetrics();
     int copyrightWidth = fm.width(copyrightText);
     pixPaint.drawText(centerX - copyrightWidth / 2, paddingTop + titleCopyrightVSpace, copyrightText);
 
@@ -210,9 +213,9 @@ void SplashScreen::subscribeToCoreSignals()
     // Connect signals to client
     m_conn_init_message = uiInterface.InitMessage.connect([this](const std::string& message) { InitMessage(this, message); });
     m_conn_show_progress = uiInterface.ShowProgress.connect([this](const std::string& title, int nProgress) { ShowProgress(this, title, nProgress); });
-    uiInterface.SetProgressBreakAction.connect([this](std::function<void(void)> action) { SetProgressBreakAction(this, action); });
+    m_conn_set_progress_break_action = uiInterface.SetProgressBreakAction.connect([this](std::function<void(void)> action) { SetProgressBreakAction(this, action); });
 #ifdef ENABLE_WALLET
-    uiInterface.LoadWallet.connect([this](CWallet* wallet) { ConnectWallet(wallet); });
+    m_conn_load_wallet = uiInterface.LoadWallet.connect([this](CWallet* wallet) { ConnectWallet(wallet); });
 #endif
 }
 
@@ -221,7 +224,9 @@ void SplashScreen::unsubscribeFromCoreSignals()
     // Disconnect signals from client
     m_conn_init_message.disconnect();
     m_conn_show_progress.disconnect();
+    m_conn_set_progress_break_action.disconnect();
 #ifdef ENABLE_WALLET
+    m_conn_load_wallet.disconnect();
     for (boost::signals2::connection& conn : m_conn_wallet_show_progress) {
         conn.disconnect();
     }
