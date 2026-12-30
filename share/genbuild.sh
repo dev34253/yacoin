@@ -24,6 +24,7 @@ git_check_in_repo() {
 
 GIT_TAG=""
 GIT_COMMIT=""
+TIME=""
 if [ -e "$(command -v git)" -a -e "$(which git 2>/dev/null)" -a "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ] && git_check_in_repo share/genbuild.sh; then
     # clean 'dirty' status of touched files that haven't been modified
     git diff >/dev/null 2>/dev/null 
@@ -53,7 +54,7 @@ fi
 # only update build.h if necessary
 if [ "$INFO" != "$NEWINFO" ]; then
     echo "$NEWINFO" >"$FILE"
-    echo "#define BUILD_DATE \"$TIME\"" >>"$FILE"
+    [ -z "$TIME" ] || echo "#define BUILD_DATE \"$TIME\"" >>"$FILE"
 fi
 
 if [ -n "$BUILDVERSION" ]; then

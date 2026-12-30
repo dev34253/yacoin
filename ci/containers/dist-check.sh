@@ -20,9 +20,10 @@
 #   3. the tarball unpacked where git finds no repository, configured with
 #      the depends prefix, warnings as errors and the release build's
 #      --enable-reduce-exports and LDFLAGS; yacoind, yacoin-cli and
-#      test_bitcoin built, make check-security and, in the ubuntu.22.04
-#      image, check-symbols on them, and every unit test suite run
-#      (run-unit-suites.sh of the tarball);
+#      test_bitcoin built, yacoind -version shows the commit's date, make
+#      check-security and, in the ubuntu.22.04 image, check-symbols on the
+#      programs, and every unit test suite run (run-unit-suites.sh of the
+#      tarball);
 #   4. make dist in the unpacked tarball, inside the repository at /src: a
 #      tarball with the same list of files.
 # Everything goes to /src/build/docker-<image>/dist, recreated on every run.
@@ -138,6 +139,8 @@ make -C "$tree/src" -j"$JOBS" yacoind yacoin-cli test/test_bitcoin > "$work/make
     { grep -m 20 -E 'error|No rule' "$work/make.log" || tail -n 20 "$work/make.log"; die "the build of the tarball failed"; }
 version=$("$tree/src/yacoind" -version) || die "yacoind -version of the tarball's build failed"
 echo "${version%%$'\n'*}"
+date=$(git -C "$SRC" log -1 --format=%cD) || die "git log failed in $SRC"
+[[ "$version" == *" $date"* ]] || die "yacoind -version does not show the commit's date, $date"
 make -C "$tree/src" check-security || die "check-security of the tarball's programs failed"
 if [[ "$IMAGE" == ubuntu.22.04 ]]; then
     make -C "$tree/src" check-symbols || die "check-symbols of the tarball's programs failed"

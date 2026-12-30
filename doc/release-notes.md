@@ -230,6 +230,8 @@ Unreleased
   git tracks, the files autotools generates and `MANIFEST`, the list of the tracked files, from which `make dist` works in
   the unpacked tarball. It stops with an error when a tracked file is missing and in a directory that is neither a git
   checkout nor unpacked from a tarball made by `make dist`.
+- A build from the source tarball shows the date of its commit in `yacoind -version`, in the log and in a wallet dump;
+  before, the date was empty.
 - New `configure` option `--enable-werror` (default no): treats compiler warnings in the C++ compiles of the
   node's sources and LevelDB as errors. `configure` stops if the compiler cannot use `-Werror`. The summary's
   `werror` line shows the setting.

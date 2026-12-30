@@ -572,7 +572,7 @@ system the mode left in the tree (`docker run ... --entrypoint /src/ci/container
 checks that the tarball holds every file git tracks, with the content and executable bit of the work tree (`src/clientversion.cpp` as
 `git archive` writes it), and else only `MANIFEST`, the list of these files, and files autotools generates. It unpacks the tarball where git
 finds no repository, configures it with the depends prefix, `--enable-reduce-exports` and `LDFLAGS=-static-libstdc++`, and builds
-`yacoind`, `yacoin-cli` and `test_bitcoin`. It runs `make check-security`, in the Ubuntu
+`yacoind`, `yacoin-cli` and `test_bitcoin`. `yacoind -version` must show the commit's date. It runs `make check-security`, in the Ubuntu
 22.04 image also `make check-symbols`, and every unit test suite. At the end, `make dist` in the unpacked tarball must make a tarball
 with the same list of files.
 Its files go to `/src/build/docker-<image>/dist`; the job uploads its logs only when it fails.
