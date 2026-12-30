@@ -177,6 +177,7 @@ void Win32LockedPageAllocator::FreeLocked(void* addr, size_t len)
     len = align_up(len, page_size);
     memory_cleanse(addr, len);
     VirtualUnlock(const_cast<void*>(addr), len);
+    VirtualFree(addr, 0, MEM_RELEASE);
 }
 
 size_t Win32LockedPageAllocator::GetLimit()
@@ -225,9 +226,10 @@ void *PosixLockedPageAllocator::AllocateLocked(size_t len, bool *lockingSuccess)
     void *addr;
     len = align_up(len, page_size);
     addr = mmap(nullptr, len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-    if (addr) {
-        *lockingSuccess = mlock(addr, len) == 0;
+    if (addr == MAP_FAILED) {
+        return nullptr;
     }
+    *lockingSuccess = mlock(addr, len) == 0;
     return addr;
 }
 void PosixLockedPageAllocator::FreeLocked(void* addr, size_t len)
@@ -250,6 +252,15 @@ size_t PosixLockedPageAllocator::GetLimit()
     return std::numeric_limits<size_t>::max();
 }
 #endif
+
+std::unique_ptr<LockedPageAllocator> MakeSystemPageAllocator()
+{
+#ifdef WIN32
+    return std::unique_ptr<LockedPageAllocator>(new Win32LockedPageAllocator());
+#else
+    return std::unique_ptr<LockedPageAllocator>(new PosixLockedPageAllocator());
+#endif
+}
 
 /*******************************************************************************/
 // Implementation: LockedPool
@@ -286,6 +297,11 @@ void* LockedPool::alloc(size_t size)
 
 void LockedPool::free(void *ptr)
 {
+    // Freeing the nullptr pointer is OK.
+    if (ptr == nullptr) {
+        return;
+    }
+
     std::lock_guard<std::mutex> lock(mutex);
     // TODO we can do better than this linear search by keeping a map of arena
     // extents to arena, and looking up the address.
@@ -372,11 +388,6 @@ void LockedPoolManager::CreateInstance()
     // it are done with it.  I can think of one unlikely scenario where we may
     // have a static deinitialization order/problem, but the check in
     // LockedPoolManagerBase's destructor helps us detect if that ever happens.
-#ifdef WIN32
-    std::unique_ptr<LockedPageAllocator> allocator(new Win32LockedPageAllocator());
-#else
-    std::unique_ptr<LockedPageAllocator> allocator(new PosixLockedPageAllocator());
-#endif
-    static LockedPoolManager instance(std::move(allocator));
+    static LockedPoolManager instance(MakeSystemPageAllocator());
     LockedPoolManager::_instance = &instance;
 }

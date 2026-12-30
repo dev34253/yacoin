@@ -35,6 +35,7 @@
 
 #include <algorithm>
 #include <assert.h>
+#include <new>
 #include <optional>
 
 #include <boost/thread.hpp>
@@ -240,15 +241,20 @@ bool CWallet::AddKeyPubKeyWithDB(CWalletDB &walletdb, const CKey& secret, const 
     // CCryptoKeyStore has no concept of wallet databases, but calls AddCryptedKey
     // which is overridden below.  To avoid flushes, the database handle is
     // tunneled through to it.
-    bool needsDB = !pwalletdbEncryption;
-    if (needsDB) {
-        pwalletdbEncryption = &walletdb;
+    {
+        // Puts the handle back at the end of the block, also when an exception leaves it.
+        struct HandleGuard {
+            CWalletDB*& m_handle;
+            CWalletDB* const m_previous;
+            ~HandleGuard() { m_handle = m_previous; }
+        } guard{pwalletdbEncryption, pwalletdbEncryption};
+        if (!pwalletdbEncryption) {
+            pwalletdbEncryption = &walletdb;
+        }
+        if (!CCryptoKeyStore::AddKeyPubKey(secret, pubkey)) {
+            return false;
+        }
     }
-    if (!CCryptoKeyStore::AddKeyPubKey(secret, pubkey)) {
-        if (needsDB) pwalletdbEncryption = nullptr;
-        return false;
-    }
-    if (needsDB) pwalletdbEncryption = nullptr;
 
     // check if we need to remove from watch-only
     CScript script;
@@ -701,7 +707,7 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
     if (!crypter.Encrypt(_vMasterKey, kMasterKey.vchCryptedKey))
         return false;
 
-    {
+    try {
         LOCK(cs_wallet);
         mapMasterKeys[++nMasterKeyMaxID] = kMasterKey;
         assert(!pwalletdbEncryption);
@@ -711,19 +717,22 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
             pwalletdbEncryption = nullptr;
             return false;
         }
-        pwalletdbEncryption->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
-
-        if (!EncryptKeys(_vMasterKey))
-        {
+        bool fEncrypted = false;
+        try {
+            pwalletdbEncryption->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
+            fEncrypted = EncryptKeys(_vMasterKey);
+            // Encryption was introduced in version 0.4.0
+            if (fEncrypted) SetMinVersion(FEATURE_WALLETCRYPT, pwalletdbEncryption, true);
+        } catch (...) {
+            fEncrypted = false;
+        }
+        if (!fEncrypted) {
             pwalletdbEncryption->TxnAbort();
             delete pwalletdbEncryption;
             // We now probably have half of our keys encrypted in memory, and half not...
             // die and let the user reload the unencrypted wallet.
             assert(false);
         }
-
-        // Encryption was introduced in version 0.4.0
-        SetMinVersion(FEATURE_WALLETCRYPT, pwalletdbEncryption, true);
 
         if (!pwalletdbEncryption->TxnCommit()) {
             delete pwalletdbEncryption;
@@ -752,6 +761,10 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         // bits of the unencrypted private key in slack space in the database file.
         dbw->Rewrite();
 
+    } catch (const std::bad_alloc&) {
+        // The file holds every key, but the wallet in memory may not match it any more...
+        // die and let the user reload the wallet.
+        assert(false);
     }
     NotifyStatusChanged(this);
 

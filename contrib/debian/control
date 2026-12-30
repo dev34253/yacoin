@@ -5,19 +5,19 @@ Maintainer: Sampo Harjula <sahtor@sahtor.net>
 X-Original-Maintainer: Jonas Smedegaard <dr@jones.dk>
 Uploaders: Micah Anderson <micah@debian.org>
 Build-Depends: debhelper,
- devscripts,
- bash-completion,
- libboost-system-dev (>> 1.35) | libboost-system1.35-dev,
+ bsdextrautils,
+ libboost-chrono-dev,
+ libboost-filesystem-dev,
+ libboost-system-dev,
+ libboost-test-dev,
+ libboost-thread-dev,
  libdb4.8++-dev,
+ libevent-dev,
+ libqrencode-dev,
  libssl-dev,
  pkg-config,
- libminiupnpc-dev,
- libboost-filesystem-dev (>> 1.35) | libboost-filesystem1.35-dev,
- libboost-thread-dev (>> 1.35) | libboost-thread1.35-dev,
- libboost-test-dev (>> 1.35) | libboost-test1.35-dev,
- qt4-qmake,
- libqt4-dev,
- libqrencode-dev
+ qtbase5-dev,
+ qttools5-dev-tools
 Standards-Version: 3.9.4
 Homepage: http://www.yacoin.org/
 Vcs-Git: git://github.com/yacoin/yacoin.git

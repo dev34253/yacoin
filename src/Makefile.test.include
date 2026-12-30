@@ -115,6 +115,7 @@ BITCOIN_TESTS =\
   test/test_bitcoin.cpp \
   test/test_bitcoin.h \
   test/test_bitcoin_main.cpp \
+  test/threadinterrupt_tests.cpp \
   test/timedata_tests.cpp \
   test/timelock_tests.cpp \
   test/tip_block_tests.cpp \
