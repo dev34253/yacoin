@@ -414,6 +414,8 @@ class CheckTest(TempDirTest):
         self.assertEqual(len(report.notices), 1)
         self.assertIn("record as met", report.notices[0])
 
+    UNMARKED = ": check the capture, or give an entry of code without branches \"no_branches\": true"
+
     def assert_no_data(self, entry, message, status="FAIL: no data"):
         """entry alone fails with the one message, and its row with status."""
         report = self.run_check([entry])
@@ -427,22 +429,22 @@ class CheckTest(TempDirTest):
         self.unit["src/empty.h"] = self.all["src/empty.h"] = self.cov({}, {})
         self.extents["src/nobranch.h"] = [cc.Function("k()", 1, 1), cc.Function("m()", 5, 6)]
         h = {"group": "prerequisite", "file": "src/nobranch.h"}
-        message = "src/nobranch.h: no data for unit branches in the tracefile"
+        message = "src/nobranch.h: no data for unit branches in the tracefile" + self.UNMARKED
         for name, entry, want in [
                 ("tier", dict(h, target="tier-1", met=True), message),
                 ("own target", dict(h, target={"unit_branches": 0}, met=True), message),
                 ("recorded", dict(h, recorded={"unit_lines": 100.0, "unit_branches": 50.0}), message),
                 ("target not met", dict(h, target="tier-1", met=False), message),
                 ("combined", dict(h, target={"all_branches": 1}, met=True),
-                 "src/nobranch.h: no data for all branches in the tracefile"),
+                 "src/nobranch.h: no data for all branches in the tracefile" + self.UNMARKED),
                 ("functions", dict(h, functions=["k"], target={"unit_lines": 90.0, "unit_branches": 60.0}, met=True),
-                 "src/nobranch.h [k]: no data for unit branches in the tracefile"),
+                 "src/nobranch.h [k]: no data for unit branches in the tracefile" + self.UNMARKED),
                 ("lines of functions", dict(h, functions=["m"], target={"unit_lines": 90.0}, met=True),
-                 "src/nobranch.h [m]: no data for unit lines in the tracefile"),
+                 "src/nobranch.h [m]: no data for unit lines in the tracefile: check the capture"),
                 ("lines", {"group": "g", "file": "src/empty.h", "recorded": {"all_lines": 0}},
-                 "src/empty.h: no data for all lines in the tracefile"),
+                 "src/empty.h: no data for all lines in the tracefile: check the capture"),
                 ("two metrics", {"group": "g", "file": "src/empty.h", "target": "tier-1", "met": True},
-                 "src/empty.h: no data for unit lines, unit branches in the tracefile")]:
+                 "src/empty.h: no data for unit lines, unit branches in the tracefile" + self.UNMARKED)]:
             with self.subTest(name=name):
                 self.assert_no_data(entry, want)
 
@@ -471,7 +473,7 @@ class CheckTest(TempDirTest):
         # The mark is for branches only.
         self.unit["src/empty.h"] = self.all["src/empty.h"] = self.cov({}, {})
         self.assert_no_data(dict(h, file="src/empty.h", target="tier-1", met=True),
-                            "src/empty.h: no data for unit lines in the tracefile")
+                            "src/empty.h: no data for unit lines in the tracefile: check the capture")
         self.assert_no_data(dict(h, file="src/a.cpp", target="tier-1", met=True),
                             "src/a.cpp: marked as without branches, but the tracefile has some (unit 4, all 4)",
                             "FAIL: has branches")
@@ -596,7 +598,7 @@ class CommandLineTest(TempDirTest):
         status, out, err = self.main("--root", "/src", "--unit", unit, "--all", unit, "--functions", self.functions,
                                      "--targets", self.targets_file(True, overall=100.0), "--markdown", md)
         self.assertEqual((status, err), (1, ""))
-        self.assertIn("FAIL  src/a.cpp: no data for unit branches in the tracefile\n", out)
+        self.assertIn("FAIL  src/a.cpp: no data for unit branches in the tracefile: check the capture, or ", out)
         self.assertIn("coverage check: 1 failure(s), 0 to record", out)
         with open(md, encoding="utf8") as f:
             self.assertIn("**FAIL: no data**", f.read())

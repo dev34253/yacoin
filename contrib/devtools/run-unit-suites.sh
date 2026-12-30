@@ -160,7 +160,7 @@ else
         for s in "${STARTED_SUITES[@]}"; do
             if (( depth == 0 )) && [[ "$name" == "${s% *}" ]]; then started+=("$s"); continue 2; fi
         done
-        echo "$0: off by default in $listing, so it would not run: '$line'" >&2
+        echo "$0: off by default in $listing, so it would not run; see src/test/README.md: '$line'" >&2
         bad=1
     done <<< "$content"
     for s in ${started[@]+"${started[@]}"}; do

@@ -387,12 +387,12 @@ class RunUnitSuitesTest(unittest.TestCase):
             with self.subTest(name=name):
                 line = [text for text in unit.splitlines() if "*" not in text][0]
                 self.assert_stops("a_tests*\n    a_case*\n" + unit + "z_tests*\n    z_case*\n",
-                                  ["off by default in LISTING, so it would not run: '%s'" % line])
+                                  ["off by default in LISTING, so it would not run; see src/test/README.md: '%s'" % line])
 
     def test_every_unit_that_is_off_is_named(self):
         # Not the units inside it.
         self.assert_stops(CASES_LISTING + OFF_LISTING + "    c_off \n",
-                          ["off by default in LISTING, so it would not run: '%s'" % line
+                          ["off by default in LISTING, so it would not run; see src/test/README.md: '%s'" % line
                            for line in ("off_tests ", "    off_nested ", "    c_off ")])
 
     def test_a_listed_suite_needs_the_suite_that_starts_it(self):
@@ -406,7 +406,7 @@ class RunUnitSuitesTest(unittest.TestCase):
 
     def test_the_name_of_a_listed_suite_inside_another_suite_stops_the_run(self):
         self.assert_stops("a_tests*\n    initial_download_cases \n        no_tip \n" + STARTED_LISTING,
-                          ["off by default in LISTING, so it would not run: '    initial_download_cases '"])
+                          ["off by default in LISTING, so it would not run; see src/test/README.md: '    initial_download_cases '"])
 
     def test_a_line_that_cannot_be_read_stops_the_run(self):
         for line in ("==7==WARNING: a warning", "no_flag", "   three_spaces*", "a_tests/a_case*", "x_tests*:text", "",
@@ -417,7 +417,7 @@ class RunUnitSuitesTest(unittest.TestCase):
 
     def test_a_listing_without_a_suite_that_is_on_stops_the_run(self):
         self.assert_stops("off_tests \n    off_case \n",
-                          ["off by default in LISTING, so it would not run: 'off_tests '"], no_suites=True)
+                          ["off by default in LISTING, so it would not run; see src/test/README.md: 'off_tests '"], no_suites=True)
 
     def test_selectors_need_no_listing(self):
         self.write_bin({"a_tests": passing(), "off_tests/off_case": passing()}, listing=OFF_LISTING + "a line\n")

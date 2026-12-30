@@ -446,7 +446,9 @@ def data_problem(entry, unit, total):
                                       % (unit.branches_found, total.branches_found))
     missing = [METRIC_TEXT[m] for m in entry.target or entry.recorded
                if not metric_value(m, unit, total)[1] and not (entry.no_branches and m.endswith("_branches"))]
-    return ("FAIL: no data", "no data for %s in the tracefile" % ", ".join(missing)) if missing else None
+    text = "no data for %s in the tracefile: check the capture" % ", ".join(missing)
+    text += ", or give an entry of code without branches \"no_branches\": true" if "branches" in text else ""
+    return ("FAIL: no data", text) if missing else None
 
 
 def check(targets, unit, total, extents):
