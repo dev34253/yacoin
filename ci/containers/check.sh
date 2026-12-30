@@ -14,14 +14,17 @@
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
 #           and coverage-capture.sh, ci/depends-sources.sh, the image
 #           action's registry-state.sh), no grep -q at the end of a pipe in
-#           them (pipefail and SIGPIPE), actionlint on .github/workflows/*.yml
-#           (its shellcheck on the run: scripts at the same severity), the
+#           them (pipefail and SIGPIPE), no other shell script under ci/,
+#           .github/ and contrib/devtools/ (lint-tree.py), actionlint on
+#           .github/workflows/*.yml and *.yaml (its shellcheck on the run:
+#           scripts at the same severity) and, with the pipe check, on the
+#           steps of the composite actions, whose shell is bash, the
 #           versions of both tools, and every uses: under .github/ names a
 #           local action or a published action by full commit SHA with its
 #           version in a comment (first on planted copies, each with its
 #           expected result: an archive with another SHA-256 refused; a
 #           warning of shellcheck, workflow errors and a grep -q in dev.sh
-#           and run-unit-suites.sh reported; notes passed); lint-tree.py after
+#           and run-unit-suites.sh and in an action reported; notes passed); lint-tree.py after
 #           its tests (in src/: include guards and using namespace in headers
 #           less lint-allow.txt, Boost includes; doc/assets-attribution.txt:
 #           paths, license files), ruff on the Python files of
@@ -536,19 +539,21 @@ lint_tools() {
         _ "$SHELLCHECK_ARCHIVE" "$ACTIONLINT_ARCHIVE" "$SHELLCHECK_VERSION" "$RUFF_ARCHIVE" "$@"
 }
 
-# lint_pipes <root>: prints "<script>:<line>: <text>" for each grep -q at the
-# end of a pipe in the scripts of LINT_SCRIPTS under <root>. Under pipefail,
+# lint_pipes <root> <file>...: prints "<file>:<line>: <text>" for each grep -q
+# at the end of a pipe in the files under <root>. Under pipefail,
 # grep -q may exit on the first match, the command before it gets SIGPIPE and
 # the pipe reads as no match. A pipe continued on the next line counts too;
-# comments do not.
+# comments and YAML's "<key>: |" do not. Without a file it prints that it has
+# none.
 lint_pipes() {
+    (( $# > 1 )) || { echo "no files to check"; return 1; }
     (cd "$1" && awk '
         FNR == 1 { prev = "" }
-        { line = $0; if (prev ~ /(^|[^|])\|[[:space:]]*$/) line = "|" line; prev = $0 }
+        { line = $0; if (prev ~ /(^|[^|])\|[[:space:]]*$/ && prev !~ /^[- ]*[a-z]+: *\|$/) line = "|" line; prev = $0 }
         $0 !~ /^[[:space:]]*#/ &&
         line ~ /(^|[^|])\|[[:space:]]*grep[[:space:]]+(-[A-Za-z]+[[:space:]]+)*(-[A-Za-z]*q|--quiet|--silent)/ {
             print FILENAME ":" FNR ": " $0
-        }' "${LINT_SCRIPTS[@]}")
+        }' "${@:2}")
 }
 
 # lint_archive_plant <archive>: a copy of the archives with <archive>
@@ -640,7 +645,7 @@ lint_pipe_plant() {
     line="printf 'x\\n' $bar grep -q x"
     echo "$line" >> "$dir/$1"
     want="$1:$(wc -l < "$dir/$1"): $line"
-    out=$(lint_pipes "$dir" 2>&1) || true
+    out=$(lint_pipes "$dir" "${LINT_SCRIPTS[@]}" 2>&1) || true
     [[ "$out" == "$want" ]] && pass "lint: the pipe check reports a planted grep -q in $1: $out" ||
         fail "lint: the pipe check on a planted grep -q in $1 gives '$out', want '$want'"
 }
@@ -651,6 +656,8 @@ step_lint() {
         [[ -f "$ROOT/$f" ]] || { fail "lint: $f of LINT_SCRIPTS is missing"; missing=1; }
     done
     (( missing )) || pass "lint: the ${#LINT_SCRIPTS[@]} scripts of LINT_SCRIPTS exist"
+    out=$("${LINT_TREE[@]}" --root "$ROOT" shell-scripts "${LINT_SCRIPTS[@]}" 2>&1) && missing=0 || missing=$?
+    lint_report "$missing" "$out"
     if ! docker info > /dev/null 2>&1; then
         fail "lint: docker info fails; shellcheck, actionlint and ruff run in a container"
         tools=0
@@ -671,12 +678,18 @@ step_lint() {
     fi
     lint_pipe_plant dev.sh
     lint_pipe_plant contrib/devtools/run-unit-suites.sh
+    out=$(lint_pipes "$ROOT" < /dev/null 2>&1) || true
+    [[ "$out" == "no files to check" ]] && pass "lint: the pipe check reports a call without files" ||
+        fail "lint: the pipe check without files gives '$out'"
+    out=$(lint_report 0 "neither")
+    [[ "$out" == "FAIL  lint: "*": neither" ]] && pass "lint: an output without a PASS or FAIL line fails" ||
+        fail "lint: an output without a PASS or FAIL line gives '$out'"
 
     for f in "${LINT_SCRIPTS[@]}"; do
         bash -n "$ROOT/$f" && pass "lint: bash -n $f" || fail "lint: bash -n $f"
     done
     lint_source "$archives" "$tools"
-    out=$(lint_pipes "$ROOT" 2>&1) || true
+    out=$(lint_pipes "$ROOT" "${LINT_SCRIPTS[@]}" 2>&1) || true
     if [[ -z "$out" ]]; then
         pass "lint: no grep -q at the end of a pipe in ${#LINT_SCRIPTS[@]} scripts"
     else
@@ -707,32 +720,91 @@ lint_tool_cases() {
     [[ "$out" == "ruff $RUFF_VERSION" ]] && pass "lint: ruff version $RUFF_VERSION" ||
         fail "lint: ruff --version gives '$out', want ruff $RUFF_VERSION"
     lint_ruff_plant "$1"
+    lint_yaml_plant "$1"
 }
 
 # lint_tools_on_tree <archive dir>: shellcheck on the scripts of LINT_SCRIPTS
-# and actionlint on .github/workflows/*.yml, one FAIL line per finding.
+# and actionlint on the workflows and actions, one FAIL line per finding.
 lint_tools_on_tree() {
-    local archives="$1" f out st workflows=()
+    local archives="$1" f out st
     out=$(lint_tools "$archives" "$ROOT" "${LINT_SHELLCHECK[@]}" "${LINT_SCRIPTS[@]}" 2>&1) && st=0 || st=$?
     if [[ "$st" == 0 && -z "$out" ]]; then
         pass "lint: shellcheck --severity=warning ${LINT_SCRIPTS[*]}"
     else
         while IFS= read -r f; do fail "lint: shellcheck (status $st): $f"; done <<< "$out"
     fi
-    mapfile -t workflows < <(cd "$ROOT" && printf '%s\n' .github/workflows/*.yml)
-    out=$(lint_tools "$archives" "$ROOT" "${LINT_ACTIONLINT[@]}" "${workflows[@]}" 2>&1) && st=0 || st=$?
-    if [[ "$st" == 0 && -z "$out" ]]; then
-        pass "lint: actionlint ${workflows[*]}"
-    else
-        while IFS= read -r f; do fail "lint: actionlint (status $st): $f"; done <<< "$out"
-    fi
+    for f in lint_workflows lint_actions; do
+        out=$("$f" "$archives" "$ROOT" 2>&1) && st=0 || st=$?
+        lint_report "$st" "$out"
+    done
+}
+
+# lint_actionlint <archive dir> <tree> <file>...: actionlint on the files,
+# relative to <tree>; prints a PASS line or one FAIL line per finding.
+lint_actionlint() {
+    local out st=0
+    out=$(lint_tools "$1" "$2" "${LINT_ACTIONLINT[@]}" "${@:3}" 2>&1) || st=$?
+    [[ "$st" != 0 || -n "$out" ]] || { echo "PASS actionlint ${*:3}"; return; }
+    sed "s/^/FAIL actionlint (status $st): /" <<< "$out"
+    return 1
+}
+
+# lint_workflows <archive dir> <tree>: actionlint on .github/workflows/*.yml
+# and *.yaml of <tree>.
+lint_workflows() {
+    local list paths=()
+    list=$(cd "$2" && find .github/workflows -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) | LC_ALL=C sort)
+    [[ -n "$list" ]] || { echo "FAIL no workflows under .github/workflows/"; return 1; }
+    mapfile -t paths <<< "$list"
+    lint_actionlint "$1" "$2" "${paths[@]}"
+}
+
+# lint_actions <archive dir> <tree>: actionlint and the pipe check on the
+# steps of the composite actions of the git work tree <tree>. actionlint reads
+# workflows only, so lint-tree.py action-workflows writes each action as one,
+# with every step on its line of the action file.
+lint_actions() {
+    local dir="$work/lint-actions" list paths=() out st=0
+    rm -rf "$dir"; mkdir -p "$dir/.github"
+    "${LINT_TREE[@]}" --root "$2" action-workflows "$dir" || st=1
+    list=$(cd "$dir" && find .github -type f | LC_ALL=C sort)
+    [[ -n "$list" ]] || return 1
+    mapfile -t paths <<< "$list"
+    lint_actionlint "$1" "$dir" "${paths[@]}" || st=1
+    out=$(lint_pipes "$2" "${paths[@]}" 2>&1) || true
+    [[ -n "$out" ]] || { echo "PASS no grep -q at the end of a pipe in ${paths[*]}"; return "$st"; }
+    sed 's/^/FAIL grep -q at the end of a pipe (capture the output first): /' <<< "$out"
+    return 1
+}
+
+# lint_yaml_plant <archive dir>: lint_workflows and lint_actions on a git work
+# tree with a planted .yaml workflow and contrib/devtools/test/data/
+# planted-action.yml; they must report exactly the errors, each on its line.
+lint_yaml_plant() {
+    local dir="$work/lint-plant/yaml" action=.github/actions/planted/action.yml bar='|' out want unused
+    unused="shellcheck reported issue in this script: SC2034:warning:1:1: x appears unused. Verify use (or export if used externally) [shellcheck]"
+    rm -rf "$dir"; mkdir -p "$dir/.github/workflows" "$dir/${action%/*}"
+    printf '%s\n' 'on: push' 'jobs:' '  build:' '    runs-on: ubuntu-latest' '    steps:' '      - run: echo' |
+        tee "$dir/.github/workflows/plain.yml" > "$dir/.github/workflows/planted.yaml"
+    echo '      - run: x=1' >> "$dir/.github/workflows/planted.yaml"
+    cp "$ROOT/contrib/devtools/test/data/planted-action.yml" "$dir/$action"
+    git -C "$dir" init -q && git -C "$dir" add -A || { fail "lint: actionlint: cannot make the plant tree"; return; }
+    want=$(printf 'FAIL actionlint (status 1): %s\n' ".github/workflows/planted.yaml:7:9: $unused" \
+        "$action:10:7: $unused" "$action:13:7: $unused" "$action:16:7: $unused" "$action:17:22: $unused" \
+        "$action:22:22: property \"wrod\" is not defined in object type {word: string} [expression]"
+        echo "FAIL grep -q at the end of a pipe (capture the output first): $action:20:         printf 'x\n' $bar grep -q x")
+    out=$({ lint_workflows "$1" "$dir"; lint_actions "$1" "$dir"; } 2>&1 | grep -v '^PASS ') || true
+    [[ "$out" == "$want" ]] && pass "lint: actionlint: the planted errors in a .yaml workflow and in an action fail, on their lines" ||
+        fail "lint: actionlint: the planted workflow and action give '$out', want '$want'"
 }
 
 # lint_report <status> <output>: one PASS or FAIL line per line of
-# lint-tree.py's output; a failure without a FAIL line fails with the output.
+# lint-tree.py's output; a failure without a FAIL line, and an output with
+# neither, fail with the output.
 lint_report() {
     local line
-    [[ "$1" == 0 || "$2" == *"FAIL "* ]] || fail "lint: lint-tree.py (status $1): ${2//$'\n'/ | }"
+    [[ $'\n'"$2" == *$'\n'"FAIL "* || ( "$1" == 0 && $'\n'"$2" == *$'\n'"PASS "* ) ]] ||
+        fail "lint: lint-tree.py (status $1): ${2//$'\n'/ | }"
     while IFS= read -r line; do
         case "$line" in
             "PASS "*) pass "lint: ${line#PASS }" ;;
