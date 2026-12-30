@@ -687,6 +687,175 @@ class DebianTest(LintTreeTest):
                                       "%s:3: %s: miniupnpc or Qt 4" % (CONTROL, package))
 
 
+class ShellScriptsTest(LintTreeTest):
+    LISTED = {"ci/a.sh": "#!/bin/sh\n", "contrib/devtools/tool": "#!/usr/bin/env bash\n"}
+
+    def shell_scripts(self, files, listed=(), untracked=None):
+        root = self.tree(dict(self.LISTED, **files), untracked=untracked)
+        return self.run_lint(root, "shell-scripts", *(list(self.LISTED) + list(listed)))
+
+    def test_listed_scripts_pass(self):
+        self.assertEqual(self.shell_scripts({}), (0, ["PASS 2 shell scripts under ci/, .github/ and contrib/devtools/ are listed"]))
+        # A listed script may be elsewhere.
+        self.assertEqual(self.shell_scripts({"dev.sh": "#!/bin/sh\n"}, ["dev.sh"])[0], 0)
+
+    def test_a_script_that_is_not_listed_fails(self):
+        for path, text in (("ci/new.sh", "#!/bin/sh\n"), ("ci/deep/new.sh", "echo\n"), (".github/actions/x/new.sh", ""),
+                           ("contrib/devtools/new.sh", "#!/bin/bash\n"), ("contrib/devtools/test/new.sh", "#!/bin/sh\n"),
+                           ("ci/new", "#!/bin/bash\n"), (".github/new", "#!/usr/bin/env -S bash -e\n"),
+                           ("contrib/devtools/new", "#! /bin/sh -e\n"), ("ci/new.txt", "#!/bin/dash"),
+                           ("ci/new-k", "#!/usr/bin/env ksh\n"), ("ci/new-z", "#!/bin/zsh\n")):
+            with self.subTest(path=path):
+                self.assert_only_fail(self.shell_scripts({path: text}),
+                                      "%s: a shell script that is not in LINT_SCRIPTS (ci/containers/check.sh)" % path)
+
+    def test_other_files_and_places_are_not_reported(self):
+        self.assertEqual(self.shell_scripts({
+            "ci/tool.py": "#!/usr/bin/env python3\n", "ci/Dockerfile.sh.in": "FROM x\n", "contrib/devtools/fish": "#!/usr/bin/fish\n",
+            "ci/note": "Run #!/bin/sh\n", "contrib/other.sh": "#!/bin/sh\n", "other.sh": "", "contrib/devtools-2/a.sh": ""},
+            untracked={"ci/untracked.sh": "#!/bin/sh\n"})[0], 0)
+
+    def test_no_shell_script_fails(self):
+        root = self.tree({"ci/tool.py": "#!/usr/bin/env python3\n"})
+        self.assert_only_fail(self.run_lint(root, "shell-scripts", "dev.sh"),
+                              "no shell scripts under ci/, .github/ and contrib/devtools/")
+
+
+ACTION = """name: an action
+description: >
+  A text with
+    steps:
+  and run: words
+inputs:
+  one-input:
+    description: x
+  "quoted":
+    default: 'a: b'
+outputs:
+  steps:
+    value: ${{ steps.a.outputs.b }}
+runs:
+  using: composite
+  steps:
+    - id: a
+      shell: bash
+      run: |
+        shell=sh
+        echo "shell: sh" "${{ inputs.one-input }}"
+
+    # A comment
+    - uses: ./x
+      with: {a: b}
+branding:
+  icon: x
+"""
+
+
+class ActionWorkflowsTest(LintTreeTest):
+    PATH = ".github/actions/x/action.yml"
+
+    def actions(self, files):
+        """The status, the lines and the files action-workflows writes."""
+        out = tempfile.TemporaryDirectory()
+        self.addCleanup(out.cleanup)
+        status, lines = self.run_lint(self.tree(files), "action-workflows", out.name)
+        written = {}
+        for base, _, names in os.walk(out.name):
+            for name in names:
+                with open(os.path.join(base, name), encoding="utf8") as f:
+                    written[os.path.relpath(os.path.join(base, name), out.name)] = f.read()
+        return status, lines, written
+
+    def test_the_steps_become_a_job_line_for_line(self):
+        status, lines, written = self.actions({self.PATH: ACTION})
+        self.assertEqual((status, lines), (0, ["PASS 1 action files under .github/ read as workflows: " + self.PATH]))
+        self.assertEqual(list(written), [self.PATH])
+        got, action = written[self.PATH].split("\n"), ACTION.split("\n")
+        steps = action.index("  using: composite") + 1
+        end = action.index("branding:")
+        self.assertEqual(got[:4], ['on: {"workflow_call": {"inputs": {"one-input": {"type": "string"}, "quoted": {"type": "string"}}}}',
+                                   "jobs:", "  action:", "    runs-on: ubuntu-latest"])
+        self.assertEqual(got[steps], "    steps:")
+        self.assertEqual(got[steps + 1:end], action[steps + 1:end])
+        self.assertEqual(set(got[4:steps] + got[end:]), {""})
+        self.assertEqual(len(got), len(action))
+
+    def test_every_action_file_is_read(self):
+        other = ".github/actions/y/action.yaml"
+        status, lines, written = self.actions({self.PATH: ACTION, other: ACTION, ".github/workflows/w.yml": "on: push\n"})
+        self.assertEqual(status, 0, lines)
+        self.assertEqual(sorted(written), [self.PATH, other])
+
+    def test_no_action_file_fails(self):
+        status, lines, _ = self.actions({".github/workflows/w.yml": "on: push\n"})
+        self.assert_only_fail((status, lines), "no action.yml or action.yaml under .github/")
+
+    def test_an_action_without_steps_fails(self):
+        for name, old, new in (("none", "  steps:\n    - id: a", "  main: x.js\n    - id: a"), ("flow", "  steps:\n    - id", "  steps: []\n    - id"),
+                               ("deeper", "  using: composite\n  steps:", "    using: composite\n    steps:"),
+                               ("not under runs", "runs:\n", "other:\n")):
+            with self.subTest(name=name):
+                self.assertEqual(ACTION.count(old), 1)
+                status, lines, _ = self.actions({self.PATH: ACTION.replace(old, new)})
+                self.assert_only_fail((status, lines), self.PATH + ": no line '  steps:' under runs:")
+        # The four lines of the workflow's head replace the first four.
+        status, lines, _ = self.actions({self.PATH: "runs:\n  using: composite\n  steps:\n    - run: x=1\n"})
+        self.assert_only_fail((status, lines), self.PATH + ": no line '  steps:' under runs:")
+
+    def test_a_shell_other_than_bash_fails(self):
+        for text in ("shell: sh", "shell: python", "shell: bash {0}", "shell: ${{ inputs.one-input }}", "shell:", '"shell": sh',
+                     "- shell: pwsh", "- {run: x, shell: sh}", "- {shell: 'sh', run: x}"):
+            with self.subTest(text=text):
+                line = ("    " if text.startswith("-") else "      ") + text
+                status, lines, _ = self.actions({self.PATH: ACTION.replace("      shell: bash", line)})
+                self.assert_only_fail((status, lines), "%s:18: a step whose shell is not bash: %s" % (self.PATH, text))
+        for text in ("shell: 'bash'", 'shell: "bash"', "shell: bash  # a comment", '"shell": bash', "shell : bash", "# shell: sh"):
+            with self.subTest(text=text):
+                status, lines, _ = self.actions({self.PATH: ACTION.replace("shell: bash", text)})
+                self.assertEqual(status, 0, lines)
+        status, lines, _ = self.actions({self.PATH: ACTION.replace("    - uses: ./x", "    - {run: x, shell: bash}")})
+        self.assertEqual(status, 0, lines)
+
+
+    def test_a_mapping_in_braces_that_does_not_end_on_its_line_fails(self):
+        for text in ('- { run: "x=1",\n        name: y, shell: pwsh }', "- {shell: bash,\n       run: x}",
+                     '- {run: "}", shell: bash,\n       name: x}', "- shell: bash\n      with: {a: {b: c},\n        d: e}",
+                     "-\n      {run: x,\n       shell: sh}", "- &a {run: x,\n       shell: sh}"):
+            with self.subTest(text=text):
+                status, lines, _ = self.actions({self.PATH: ACTION.replace("- uses: ./x", text)})
+                first = text[:text.index("{")].count("\n")
+                line, n = text.split("\n")[first].strip(), ACTION[:ACTION.index("- uses: ./x")].count("\n") + 1 + first
+                self.assertIn("%s:%d: a mapping in braces that does not end on its line: %s" % (self.PATH, n, line),
+                              self.fails(lines))
+                self.assertEqual(status, 1)
+        for text in ('- {run: "a { b", shell: bash}', "- {run: \"${{ inputs.one-input }}\", shell: 'bash'}", "- {run: 'x, shell: sh', shell: bash}"):
+            with self.subTest(text=text):
+                status, lines, _ = self.actions({self.PATH: ACTION.replace("- uses: ./x", text)})
+                self.assertEqual(status, 0, lines)
+
+    def test_a_shell_beside_quotes_in_braces_fails(self):
+        # Two have a lone quote in a plain value; in the last one only the text names another shell.
+        for text in ('- {shell: sh, run: "x, shell: bash"}', '- {shell: sh, run: "x, shell: bash, y"}', "- {run: x=1 ', shell: pwsh, name: y'}",
+                     '- {name: 5 " disk, shell: pwsh, run: x=1 "}', '- {shell: bash, run: "x, shell: sh"}'):
+            with self.subTest(text=text):
+                status, lines, _ = self.actions({self.PATH: ACTION.replace("- uses: ./x", text)})
+                self.assert_only_fail((status, lines), "%s:24: a step whose shell is not bash: %s" % (self.PATH, text))
+
+    def test_the_text_of_a_block_is_not_read(self):
+        text = "f() {\n          { echo '${{ inputs.one-input }}'\n          }\n        }\n\n        shell: sh\n        - { run: x,"
+        for head in ("run: |", "run: >-", "name: |  # a comment"):
+            with self.subTest(head=head):
+                action = ACTION.replace("- uses: ./x", "- shell: bash\n      %s\n        %s\n    - uses: ./y" % (head, text))
+                status, lines, _ = self.actions({self.PATH: action})
+                self.assertEqual(status, 0, lines)
+                # The next key is read again.
+                status, lines, _ = self.actions({self.PATH: action.replace("    - uses: ./y", "      shell: pwsh")})
+                self.assertEqual((status, len(self.fails(lines))), (1, 1), lines)
+        # Also after a block that is the first key of its step.
+        status, lines, _ = self.actions({self.PATH: ACTION.replace("- uses: ./x", "- run: |\n        x\n      shell: pwsh")})
+        self.assert_only_fail((status, lines), self.PATH + ":26: a step whose shell is not bash: shell: pwsh")
+
+
 class CommandLineTest(LintTreeTest):
     def test_the_script_runs_as_a_program(self):
         root = self.tree({WIDGET: guarded(WIDGET_GUARD)})
@@ -697,9 +866,11 @@ class CommandLineTest(LintTreeTest):
     def test_not_a_git_work_tree_fails(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        status, lines = self.run_lint(tmp.name, "check")
-        self.assertEqual(status, 1)
-        self.assertTrue(self.fails(lines)[0].startswith("git ls-files: "), lines)
+        for command in (["check"], ["shell-scripts", "ci/a.sh"], ["action-workflows", tmp.name]):
+            with self.subTest(command=command):
+                status, lines = self.run_lint(tmp.name, *command)
+                self.assertEqual(status, 1)
+                self.assertTrue(self.fails(lines)[0].startswith("git ls-files: "), lines)
 
 
 if __name__ == "__main__":
