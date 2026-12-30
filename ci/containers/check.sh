@@ -8,7 +8,8 @@
 # ccache and cache leave an image named *.arm64 out with a SKIP line, and on
 # a Docker that reports an architecture other than amd64 an image named
 # *.cross-arm64; ccache and cache leave the arm64 image out on an arm64 Docker
-# too, and cache the cross-arm64 image on an amd64 one):
+# too, and cache the cross-arm64 image on an amd64 one; an empty LIST and a
+# name in it that is no step are refused):
 #   lint    bash -n and shellcheck --severity=warning on the scripts of
 #           LINT_SCRIPTS (here, dev.sh, contrib/devtools/run-unit-suites.sh
 #           and coverage-capture.sh, ci/depends-sources.sh, the image
@@ -369,14 +370,23 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=run.sh
 source "$HERE/run.sh"
 
+STEPS=(lint format tag static depends openssl devsh build smoke ccache cache)
 steps=lint,format,tag,static,depends,openssl,devsh,build,smoke,ccache
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --steps) steps="$2"; shift 2 ;;
+        --steps)
+            [[ -n "${2:-}" ]] || { echo "--steps needs a comma-separated list of steps" >&2; exit 2; }
+            steps="$2"; shift 2 ;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         -*) echo "unknown option '$1'" >&2; exit 2 ;;
         *) break ;;
     esac
+done
+[[ ",$steps," != *,,* ]] || { echo "empty step name in '--steps $steps'" >&2; exit 2; }
+mapfile -t -d , step_names < <(printf '%s' "$steps")
+for s in "${step_names[@]}"; do
+    [[ " ${STEPS[*]} " == *" $s "* && "$s" != *" "* ]] ||
+        { known="${STEPS[*]}"; echo "unknown step '$s' (known: ${known// /, })" >&2; exit 2; }
 done
 if [[ $# -gt 0 ]]; then
     images=("$@")
@@ -5137,7 +5147,7 @@ step_cache() {
     done
 }
 
-for s in lint format tag static depends openssl devsh build smoke ccache cache; do
+for s in "${STEPS[@]}"; do
     if has_step "$s"; then echo "== $s =="; "step_$s"; fi
 done
 echo "== ${#failures[@]} failure(s) =="
