@@ -423,7 +423,7 @@ bool WalletModel::dumpWallet(const QString &filename)
     return wallet->DumpWallet(WalletFileName(filename));
 }
 
-bool WalletModel::importWallet(const QString &filename)
+ImportWalletResult WalletModel::importWallet(const QString& filename)
 {
     return wallet->ImportWallet(WalletFileName(filename));
 }

@@ -1717,11 +1717,8 @@ void CWalletTx::GetAmounts(std::list<COutputEntry>& listReceived,
  * Scan active chain for relevant transactions after importing keys. This should
  * be called whenever new keys are added to the wallet, with the oldest key
  * creation time.
- *
- * @return Earliest timestamp that could be successfully scanned from. Timestamp
- * returned will be higher than startTime if relevant blocks could not be read.
  */
-int64_t CWallet::RescanFromTime(int64_t startTime, bool update)
+ScanResult CWallet::RescanFromTime(int64_t startTime, bool update)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(cs_wallet);
@@ -1732,13 +1729,7 @@ int64_t CWallet::RescanFromTime(int64_t startTime, bool update)
     CBlockIndex* const startBlock = chainActive.FindEarliestAtLeast(startTime - TIMESTAMP_WINDOW);
     LogPrintf("%s: Rescanning last %i blocks\n", __func__, startBlock ? chainActive.Height() - startBlock->nHeight + 1 : 0);
 
-    if (startBlock) {
-        const CBlockIndex* const failedBlock = ScanForWalletTransactions(startBlock, update);
-        if (failedBlock) {
-            return failedBlock->GetBlockTimeMax() + TIMESTAMP_WINDOW + 1;
-        }
-    }
-    return startTime;
+    return startBlock ? ScanForWalletTransactions(startBlock, update) : ScanResult::SUCCESS;
 }
 
 /**
@@ -1746,17 +1737,16 @@ int64_t CWallet::RescanFromTime(int64_t startTime, bool update)
  * from or to us. If fUpdate is true, found transactions that already
  * exist in the wallet will be updated.
  *
- * Returns null if scan was successful. Otherwise, if a complete rescan was not
- * possible (due to pruning or corruption), returns pointer to the most recent
- * block that could not be scanned.
+ * A block that cannot be read does not end the scan. A stop that is asked for
+ * after the last block was scanned does not count.
  */
-CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate)
+ScanResult CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool fUpdate)
 {
     int64_t nNow = GetTime();
     const CChainParams& chainParams = Params();
 
     CBlockIndex* pindex = pindexStart;
-    CBlockIndex* ret = nullptr;
+    ScanResult ret = ScanResult::SUCCESS;
     {
         LOCK2(cs_main, cs_wallet);
         fAbortRescan = false;
@@ -1780,11 +1770,12 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool f
                     AddToWalletIfInvolvingMe(MakeTransactionRef(block.vtx[posInBlock]), pindex, posInBlock, fUpdate);
                 }
             } else {
-                ret = pindex;
+                ret = ScanResult::FAILURE;
             }
             pindex = chainActive.Next(pindex);
         }
         if (pindex && fAbortRescan) {
+            ret = ScanResult::USER_ABORT;
             LogPrintf("Rescan aborted at block %d. Progress=%f\n", pindex->nHeight, GuessVerificationProgress(chainParams.TxData(), pindex));
         }
         ShowProgress(_("Rescanning..."), 100); // hide progress dialog in GUI
@@ -4923,7 +4914,7 @@ bool CWallet::DumpWallet(const std::string& strDest)
     return ::DumpWallet(this, strDest);
 }
 
-bool CWallet::ImportWallet(const std::string& strDest)
+ImportWalletResult CWallet::ImportWallet(const std::string& strDest)
 {
     return ::ImportWallet(this, strDest);
 }

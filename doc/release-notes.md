@@ -182,6 +182,23 @@ Unreleased
   list was empty.
 - `transfer` and `transferfromaddress` with a quantity of 0 of a token the wallet holds, other than an owner token, fail
   with -25 ("Token Transfer amounts must be greater than 0"); before, the error could be -4 with a wrong transaction fee.
+- An address or a private key whose text holds a NUL byte is refused. The text from the NUL byte on used to be ignored.
+- `importprivkey`, `importaddress`, `importpubkey` and `importwallet` end with an error when their rescan was stopped
+  (code -1, "Rescan aborted by user.") or came to a block that could not be read (code -4, "Rescan was unable to fully
+  rescan the blockchain. Some transactions may be missing."); they used to answer as after a complete rescan. What was
+  imported stays in the wallet, and a start with `-rescan` scans the block chain again. The message of the GUI's *Import
+  Keys...* tells when the rescan did not cover every block.
+- `addredeemscript` and `importaddress` with `p2sh=true` refuse a redeem script of more than 520 bytes (code -8).
+  `importwallet` of a dump whose section lines start with `@` imports the key of a line with such a script, but not the
+  script and its label, and ends with the error "Error adding some keys/scripts to wallet" (code -4). This text replaces
+  "Error adding some keys to wallet" in every case.
+  `signrawtransaction` no longer signs with a redeem script of more than 520 bytes; the result was incomplete before too.
+- `importaddress` with `p2sh=true` takes the redeem script of a timelock address whose key is in the wallet, or of a
+  multisig address whose keys are all in the wallet: the address becomes the wallet's own and gets the label. The call
+  used to end with an error.
+- `importprivkey`, `importaddress`, `importpubkey` and `addredeemscript` keep the label of an address that has one when
+  the call gives no label. They used to clear it. An empty label still clears it.
+- `importwallet` of a dump whose section lines start with `@` gives the address of an HD master key no address book entry.
 
 ### Build changes
 
