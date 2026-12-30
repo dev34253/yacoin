@@ -190,9 +190,9 @@ bool parseBitcoinURI(QString uri, SendCoinsRecipient *out)
     //
     //    Cannot handle this later, because yacoin:// will cause Qt to see the part after // as host,
     //    which will lower-case it (and thus invalidate the address).
-    if(uri.startsWith("yacoin://", Qt::CaseInsensitive))
-    {
-        uri.replace(0, 10, "yacoin:");
+    const QString prefix("yacoin://");
+    if (uri.startsWith(prefix, Qt::CaseInsensitive)) {
+        uri.replace(0, prefix.length(), "yacoin:");
     }
     QUrl uriInstance(uri);
     return parseBitcoinURI(uriInstance, out);

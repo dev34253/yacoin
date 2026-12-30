@@ -8,7 +8,6 @@
 #include "guiutil.h"
 
 #include "base58.h"
-#include "chainparams.h"
 #include "ui_interface.h"
 #include "util.h"
 
@@ -73,28 +72,9 @@ void PaymentServer::ipcParseCommandLine(int argc, char* argv[])
         if (arg.startsWith("-"))
             continue;
 
-        // The chain is chosen from the address of a yacoin: URI; a URI without
-        // an address leaves it unchanged.
         if (arg.startsWith(BITCOIN_IPC_PREFIX, Qt::CaseInsensitive)) // yacoin: URI
         {
             savedPaymentRequests.append(arg);
-
-            SendCoinsRecipient r;
-            if (GUIUtil::parseBitcoinURI(arg, &r) && !r.address.isEmpty())
-            {
-                CBitcoinAddress address(r.address.toStdString());
-                auto tempChainParams = CreateChainParams(CBaseChainParams::MAIN);
-
-                if (address.IsValid(*tempChainParams))
-                {
-                    SelectParams(CBaseChainParams::MAIN);
-                }
-                else {
-                    tempChainParams = CreateChainParams(CBaseChainParams::TESTNET);
-                    if (address.IsValid(*tempChainParams))
-                        SelectParams(CBaseChainParams::TESTNET);
-                }
-            }
         }
         else if (QFile::exists(arg)) // Filename
         {
