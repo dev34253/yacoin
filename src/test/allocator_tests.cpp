@@ -8,8 +8,22 @@
 #include "support/allocators/zeroafterfree.h"
 #include "test/test_bitcoin.h"
 
+#include <cstddef>
+#include <limits>
+#include <memory>
+#include <new>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
+#ifdef WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 #include <boost/test/unit_test.hpp>
 
@@ -233,6 +247,139 @@ BOOST_AUTO_TEST_CASE(lockedpool_tests_live)
     BOOST_CHECK(pool.stats().total <= (initial.total + LockedPool::ARENA_SIZE));
     // Usage must be back to where it started
     BOOST_CHECK(pool.stats().used == initial.used);
+}
+
+namespace
+{
+/** Whether the page at addr is part of the process's address space. */
+bool IsMapped(void* addr)
+{
+#ifdef WIN32
+    MEMORY_BASIC_INFORMATION info;
+    return VirtualQuery(addr, &info, sizeof(info)) != 0 && info.State != MEM_FREE;
+#else
+    return msync(addr, 1, MS_ASYNC) == 0;
+#endif
+}
+
+void CheckStatsEqual(const LockedPool::Stats& a, const LockedPool::Stats& b)
+{
+    BOOST_CHECK_EQUAL(a.used, b.used);
+    BOOST_CHECK_EQUAL(a.free, b.free);
+    BOOST_CHECK_EQUAL(a.total, b.total);
+    BOOST_CHECK_EQUAL(a.locked, b.locked);
+    BOOST_CHECK_EQUAL(a.chunks_used, b.chunks_used);
+    BOOST_CHECK_EQUAL(a.chunks_free, b.chunks_free);
+}
+
+/** The bytes in use in the live pool, which has an arena afterwards: the first one can be smaller than ARENA_SIZE. */
+size_t LivePoolUse()
+{
+    LockedPoolManager& pool = LockedPoolManager::Instance();
+    pool.free(pool.alloc(1));
+    return pool.stats().used;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(system_page_allocator_size_too_large)
+{
+    const std::unique_ptr<LockedPageAllocator> allocator = MakeSystemPageAllocator();
+    bool locked = false;
+    // Larger than any address space, and rounding up to whole pages does not wrap around.
+    BOOST_CHECK(allocator->AllocateLocked(std::numeric_limits<size_t>::max() / 2, &locked) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(system_page_allocator_unmaps_freed_pages)
+{
+    const size_t size = LockedPool::ARENA_SIZE;
+    const std::unique_ptr<LockedPageAllocator> allocator = MakeSystemPageAllocator();
+    bool locked = false;
+    void* const addr = allocator->AllocateLocked(size, &locked);
+    BOOST_REQUIRE(addr != nullptr);
+    void* const middle = static_cast<char*>(addr) + size / 2;
+    BOOST_CHECK(IsMapped(addr));
+    BOOST_CHECK(IsMapped(middle));
+
+    allocator->FreeLocked(addr, size);
+    // Read both before a check can allocate memory.
+    const bool addr_mapped = IsMapped(addr);
+    const bool middle_mapped = IsMapped(middle);
+    BOOST_CHECK(!addr_mapped);
+    BOOST_CHECK(!middle_mapped);
+}
+
+BOOST_AUTO_TEST_CASE(lockedpool_without_pages)
+{
+    LockedPool pool(std::unique_ptr<LockedPageAllocator>(new TestLockedPageAllocator(0, 0)));
+    void* const ptr = pool.alloc(16);
+    BOOST_CHECK(ptr == nullptr);
+    CheckStatsEqual(pool.stats(), LockedPool::Stats{0, 0, 0, 0, 0, 0});
+    BOOST_CHECK_NO_THROW(pool.free(ptr));
+    CheckStatsEqual(pool.stats(), LockedPool::Stats{0, 0, 0, 0, 0, 0});
+}
+
+BOOST_AUTO_TEST_CASE(lockedpool_free_nullptr)
+{
+    LockedPool pool(MakeSystemPageAllocator());
+    BOOST_CHECK_NO_THROW(pool.free(nullptr));
+    CheckStatsEqual(pool.stats(), LockedPool::Stats{0, 0, 0, 0, 0, 0});
+
+    void* const ptr = pool.alloc(16);
+    BOOST_REQUIRE(ptr != nullptr);
+    const LockedPool::Stats in_use = pool.stats();
+    BOOST_CHECK_EQUAL(in_use.used, 16U);
+    BOOST_CHECK_NO_THROW(pool.free(nullptr));
+    CheckStatsEqual(pool.stats(), in_use);
+
+    // An address in no arena is an error.
+    int outside = 0;
+    BOOST_CHECK_THROW(pool.free(&outside), std::runtime_error);
+    CheckStatsEqual(pool.stats(), in_use);
+    pool.free(ptr);
+    BOOST_CHECK_EQUAL(pool.stats().used, 0U);
+
+    BOOST_CHECK_NO_THROW(secure_allocator<char>().deallocate(nullptr, 0));
+}
+
+BOOST_AUTO_TEST_CASE(secure_allocator_sizes)
+{
+    const size_t used = LivePoolUse();
+    const size_t max_size = LockedPool::ARENA_SIZE;
+    secure_allocator<char> allocator;
+    char* const largest = allocator.allocate(max_size);
+    BOOST_REQUIRE(largest != nullptr);
+    largest[0] = 'a';
+    largest[max_size - 1] = 'z';
+    BOOST_CHECK_EQUAL(LockedPoolManager::Instance().stats().used, used + max_size);
+    allocator.deallocate(largest, max_size);
+
+    BOOST_CHECK_THROW(allocator.allocate(max_size + 1), std::bad_alloc);
+    BOOST_CHECK_THROW(allocator.allocate(0), std::bad_alloc);
+    BOOST_CHECK_EQUAL(LockedPoolManager::Instance().stats().used, used);
+}
+
+BOOST_AUTO_TEST_CASE(secure_string_sizes)
+{
+    const size_t used = LivePoolUse();
+    // The terminating zero needs a byte too.
+    const size_t max_length = LockedPool::ARENA_SIZE - 1;
+    {
+        const std::string longest(max_length, 'x');
+        SecureString text;
+        text.reserve(100);
+        text = longest.c_str();
+        BOOST_CHECK_EQUAL(text.size(), max_length);
+        BOOST_CHECK(text == longest.c_str());
+    }
+    {
+        const std::string too_long(max_length + 1, 'x');
+        SecureString text;
+        text.reserve(100);
+        text = "old value";
+        BOOST_CHECK_THROW(text = too_long.c_str(), std::bad_alloc);
+        BOOST_CHECK(text == "old value");
+    }
+    BOOST_CHECK_EQUAL(LockedPoolManager::Instance().stats().used, used);
 }
 
 namespace
