@@ -332,6 +332,9 @@ to run arm64 code; CI's `build-macos-arm64` job uploads `yacoind-macos-arm64`, `
   `*` do not match `/`, `**` matches any depth, a path ending in `/` matches the files below it); every tracked file whose name
   starts with `LICENSE` or `COPYING` (in any case), other than the top-level `COPYING`, is matched by one of them; a missing
   list fails. A FAIL line names the line and its number, the path or glob with its line, or the license file;
+- `contrib/debian/` (`lint-tree.py`): no page of `manpages/` has an option that `src/init.cpp` calls an unsupported argument, each
+  pattern of a `Files:` field of `copyright` matches a tracked file (`debian/` stands for `contrib/debian/`; `?` and `*` also match `/`;
+  the name of a directory matches no file), and `control` names no miniupnpc and no Qt 4 package;
 - the Python files under `test/functional/` and `contrib/` (`.py`, and scripts without an extension whose `#!` line names
   `python`): ruff 0.17.5, from its release archive, checked against the SHA-256 in `check.sh` before use, like shellcheck and
   actionlint, with the rule set of `contrib/devtools/lint-ruff.toml`; syntax errors always fail.

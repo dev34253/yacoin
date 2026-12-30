@@ -16,6 +16,7 @@ ALLOW = "contrib/devtools/lint-allow.txt"
 COUNTS = "contrib/devtools/lint-counts.json"
 RUFF_CONFIG = "contrib/devtools/lint-ruff.toml"
 ATTRIBUTION = "doc/assets-attribution.txt"
+DEBIAN = "contrib/debian/"
 VENDORED = ("src/leveldb/", "src/secp256k1/", "src/univalue/", "src/crypto/ctaes/", "src/scrypt-jane/")
 CPP_RULES = ("include-guard", "using-namespace")
 NOT_NEEDED = "not needed (the rule reports nothing for this file)"
@@ -117,6 +118,7 @@ def not_needed(entries, rules, used):
 def check(root):
     source_checks(root)
     attribution(root)
+    debian(root)
 
 
 def attribution(root):
@@ -150,10 +152,46 @@ def attribution(root):
             failed.append("%s:%d: %s: no tracked file matches" % (ATTRIBUTION, n, token))
     licenses = [p for p in tracked(root, ":(glob,icase)**/license*", ":(glob,icase)**/copying*") if p != "COPYING"]
     failed += ["%s: license file not named in %s" % (p, ATTRIBUTION) for p in licenses if p not in named]
-    for text in failed:
-        fail(text)
+    report(failed, "%s: %d paths and globs match tracked files, %d license files named" % (ATTRIBUTION, len(tokens), len(licenses)))
+
+
+def report(failed, text):
+    for line in failed:
+        fail(line)
     if not failed:
-        ok("%s: %d paths and globs match tracked files, %d license files named" % (ATTRIBUTION, len(tokens), len(licenses)))
+        ok(text)
+
+
+def debian(root):
+    """No page of contrib/debian/manpages/ has an option that src/init.cpp
+    calls an unsupported argument; each pattern of a Files: field of
+    contrib/debian/copyright matches a tracked file (debian/ stands for
+    contrib/debian/); contrib/debian/control names no miniupnpc and no Qt 4
+    package."""
+    def lines(path):
+        with open(os.path.join(root, path), encoding="utf8", errors="replace") as f:
+            return [("%s:%d: " % (path, n), line) for n, line in enumerate(f, 1)]
+
+    options = {o for _, line in lines("src/init.cpp") for o in re.findall(r'"Unsupported argument (-\w+)', line)}
+    pages = tracked(root, DEBIAN + "manpages/")
+    failed = [] if options else ["src/init.cpp calls no argument unsupported"]
+    failed += [] if pages else [DEBIAN + "manpages/ has no page"]
+    for where, line in [x for page in pages for x in lines(page)]:
+        words = re.findall(r"(?<![\w-])-?(-\w[\w-]*)", re.sub(r"\\f(?:\(..|.)", " ", line).replace("\\-", "-"))
+        failed += ["%s%s: src/init.cpp calls it an unsupported argument" % (where, o) for o in words if o in options]
+    report(failed, "no page of %smanpages/ (%d) has an option that src/init.cpp calls an unsupported argument (%d)"
+           % (DEBIAN, len(pages), len(options)))
+    names, files, patterns = "\n".join(tracked(root)), False, []
+    for where, line in lines(DEBIAN + "copyright"):
+        files = line.startswith("Files:") or files and line[:1].isspace() and bool(line.strip())
+        patterns += [(where, p) for p in re.split(r"[\s,]+", line.replace("Files:", "")) if p] if files else []
+    globs = [re.escape(re.sub("^debian/", DEBIAN, p)).replace(r"\*", ".*").replace(r"\?", ".") for _, p in patterns]
+    failed = ["%s%s: no tracked file matches" % (where, p) for (where, p), glob in zip(patterns, globs) if not re.search("^%s$" % glob, names, re.M)]
+    report(failed if patterns else [DEBIAN + "copyright has no Files: pattern"],
+           "%scopyright: %d patterns match tracked files" % (DEBIAN, len(patterns)))
+    unwanted = re.compile(r"[\w.+-]*(?:miniupnpc|qt4|libqt[a-z]+4)[\w.+-]*")
+    report([where + p + ": miniupnpc or Qt 4" for where, line in lines(DEBIAN + "control") for p in unwanted.findall(line)],
+           DEBIAN + "control names no miniupnpc and no Qt 4 package")
 
 
 def source_checks(root):

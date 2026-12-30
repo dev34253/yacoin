@@ -32,6 +32,15 @@ ATTRIBUTION = "doc/assets-attribution.txt"
 DEFAULT_ATTRIBUTION = ("Files: lib/example/\nCopyright: Example Author\nLicense: MIT\n"
                        "License text: lib/example/LICENSE\n")
 DEFAULT_ATTRIBUTION_FILES = {"lib/example/example.c": "int f(void);\n", "lib/example/LICENSE": "License text.\n"}
+INIT = "src/init.cpp"
+PAGE = "contrib/debian/manpages/example.1"
+COPYRIGHT = "contrib/debian/copyright"
+CONTROL = "contrib/debian/control"
+# The files the check of contrib/debian/ reads, in every tree the helper makes.
+DEBIAN_FILES = {INIT: 'InitWarning(_("Unsupported argument -nosuchoption ignored."));\n',
+                PAGE: ".TP\n\\fB\\-example=\\fR<n>\nAn example\n",
+                COPYRIGHT: "Files: *\nCopyright: Example Author\nLicense: Expat\n",
+                CONTROL: "Source: example\nBuild-Depends: debhelper,\n qtbase5-dev\n"}
 
 _module = None
 
@@ -58,7 +67,7 @@ def git_env(home):
 
 class LintTreeTest(unittest.TestCase):
     def tree(self, files, allow=(), boost=0, untracked=None, config=RUFF_CONFIG, attribution=DEFAULT_ATTRIBUTION):
-        """A git work tree with files (path: text), the allow file's entries,
+        """A git work tree with files (path: text, None: no such file), the allow file's entries,
         the recorded Boost value, the ruff configuration and the attribution
         list (the default one with the files it names); untracked files are
         written after git add."""
@@ -66,7 +75,7 @@ class LintTreeTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = tmp.name
         data = {ALLOW: ALLOW_HEADER + "".join(line + "\n" for line in allow),
-                "contrib/devtools/lint-counts.json": json.dumps({"boost-includes": boost}) + "\n"}
+                "contrib/devtools/lint-counts.json": json.dumps({"boost-includes": boost}) + "\n", **DEBIAN_FILES}
         if config is not None:
             data["contrib/devtools/lint-ruff.toml"] = config
         if attribution == DEFAULT_ATTRIBUTION:
@@ -75,7 +84,8 @@ class LintTreeTest(unittest.TestCase):
             data[ATTRIBUTION] = attribution
         data.update(files)
         for path, text in data.items():
-            self.write(root, path, text)
+            if text is not None:
+                self.write(root, path, text)
         env = git_env(root)
         subprocess.run(["git", "-C", root, "init", "-q"], check=True, env=env)
         subprocess.run(["git", "-C", root, "add", "-A"], check=True, env=env)
@@ -573,6 +583,101 @@ class RuffOutputTest(LintTreeTest):
         status, lines = self.ruff_output([UNDEFINED], 0)
         self.assertEqual(status, 1)
         self.assertEqual(self.fails(lines), ["ruff: " + UNDEFINED, "ruff: status 0 with a finding"])
+
+
+class DebianTest(LintTreeTest):
+    OPTION = "src/init.cpp calls it an unsupported argument"
+
+    def page(self, *lines):
+        return self.check({PAGE: ".TH EXAMPLE 1\n" + "".join(line + "\n" for line in lines)})
+
+    def test_default_files_pass(self):
+        status, lines = self.check({})
+        self.assert_clean((status, lines))
+        for text in ("no page of contrib/debian/manpages/ (1) has an option that src/init.cpp calls an unsupported argument (1)",
+                     "contrib/debian/copyright: 1 patterns match tracked files",
+                     "contrib/debian/control names no miniupnpc and no Qt 4 package"):
+            self.assertIn("PASS " + text, lines)
+
+    def test_unsupported_option_in_a_page_fails_with_its_line(self):
+        for text in ("\\fB\\-nosuchoption\\fR", "\\fB\\-nosuchoption=\\fR<n>", "\\fB-nosuchoption\\fR", "\\-nosuchoption=1",
+                     "\\-\\-nosuchoption", "\\f(CW\\-nosuchoption\\fR", "\\f[BI]\\-nosuchoption\\f[]",
+                     "See \\fB\\-example\\fR and \\fB\\-nosuchoption\\fR."):
+            with self.subTest(text=text):
+                self.assert_only_fail(self.page(".TP", text), "%s:3: -nosuchoption: %s" % (PAGE, self.OPTION))
+
+    def test_every_page_and_every_message_counts(self):
+        init = DEBIAN_FILES[INIT] + 'return InitError(_("Unsupported argument -other found, use -example."));\n'
+        page = "contrib/debian/manpages/second.5"
+        status, lines = self.check({INIT: init, PAGE: "\\-other\n", page: "\\-nosuchoption\n"})
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["%s:1: -other: %s" % (PAGE, self.OPTION), "%s:1: -nosuchoption: %s" % (page, self.OPTION)])
+
+    def test_parts_of_option_names_pass(self):
+        self.assert_clean(self.page("\\fB\\-nosuch\\fR", "\\fB\\-nosuchoptions\\fR", "\\fB\\-nosuchoption\\-too\\fR", "\\-no\\-nosuchoption",
+                                    "nosuchoption", "example\\-nosuchoption"))
+
+    def test_only_unsupported_arguments_of_init_count(self):
+        init = DEBIAN_FILES[INIT] + 'InitWarning(strprintf(_("Unsupported logging category %s=%s."), "-example", cat));\n'
+        test = 'BOOST_CHECK_EQUAL(Lines(warnings), "Unsupported argument -example ignored.\\n");\n'
+        self.assert_clean(self.check({INIT: init, "src/test/init_tests.cpp": test}))
+
+    def test_nothing_to_check_fails(self):
+        self.assert_only_fail(self.check({INIT: "int f();\n"}), "src/init.cpp calls no argument unsupported")
+        self.assert_only_fail(self.check({PAGE: None}), "contrib/debian/manpages/ has no page")
+        self.assert_only_fail(self.check({COPYRIGHT: "License: Expat\n"}), "contrib/debian/copyright has no Files: pattern")
+
+    def test_a_missing_file_fails(self):
+        for path in (INIT, COPYRIGHT, CONTROL):
+            with self.subTest(path=path):
+                status, lines = self.check({path: None})
+                self.assertEqual((status, len(self.fails(lines))), (1, 1), lines)
+                self.assertIn("No such file or directory", self.fails(lines)[0])
+                self.assertIn(path, self.fails(lines)[0])
+
+    def test_copyright_patterns(self):
+        text = ("Upstream-Name: nosuchfile.c\n\nFiles: *\nLicense: Expat\n\nFiles: debian/*, lib/*.png,\n       lib/one?.c\nLicense: Expat\n"
+                "Comment: nosuchfile.c\n nosuchfile.h\n")
+        status, lines = self.check({COPYRIGHT: text, "lib/sub/a.png": "", "lib/one1.c": ""})
+        self.assert_clean((status, lines))
+        self.assertIn("PASS contrib/debian/copyright: 4 patterns match tracked files", lines)
+
+    def test_copyright_pattern_without_a_file_fails_with_its_line(self):
+        text = "Files: *\nLicense: Expat\n\nFiles: lib/one.c, lib/nosuch.c,\n       debian/nosuch*\nLicense: Expat\n"
+        status, lines = self.check({COPYRIGHT: text, "lib/one.c": ""}, untracked={"lib/nosuch.c": ""})
+        self.assertEqual(status, 1)
+        self.assertEqual(self.fails(lines), ["%s:4: lib/nosuch.c: %s" % (COPYRIGHT, NO_MATCH), "%s:5: debian/nosuch*: %s" % (COPYRIGHT, NO_MATCH)])
+
+    def test_copyright_pattern_of_a_directory_fails(self):
+        for pattern in ("lib/sub", "lib/sub/", "lib/su?", "debian/manpages", "debian/manpages/"):
+            with self.subTest(pattern=pattern):
+                text = "Files: *\nLicense: Expat\n\nFiles: %s\nLicense: Expat\n" % pattern
+                self.assert_only_fail(self.check({COPYRIGHT: text, "lib/sub/one.c": ""}), "%s:4: %s: %s" % (COPYRIGHT, pattern, NO_MATCH))
+
+    def test_copyright_pattern_matches_the_whole_name(self):
+        text = "Files: %s\nLicense: Expat\n"
+        files = {"lib/one.c": "", "lib/onexc": "", "lib/a+b.c": ""}
+        for pattern in ("one.c", "lib/one", "ib/one.c", "lib/one.?.c", "lib/?ne", "lib/a.b.c"):
+            with self.subTest(pattern=pattern):
+                self.assert_only_fail(self.check({COPYRIGHT: text % pattern, **files}), "%s:1: %s: %s" % (COPYRIGHT, pattern, NO_MATCH))
+        for pattern in ("lib/one.c", "lib?one.c", "*one.c", "l*c", "lib/a+b.c"):
+            with self.subTest(pattern=pattern):
+                self.assert_clean(self.check({COPYRIGHT: text % pattern, **files}))
+
+    def test_a_page_that_is_not_utf8_is_checked(self):
+        root = self.tree({})
+        with open(os.path.join(root, PAGE), "wb") as f:
+            f.write(b"J\xf6rg\n\\-nosuchoption\n")
+        self.assert_only_fail(self.run_lint(root, "check"), "%s:2: -nosuchoption: %s" % (PAGE, self.OPTION))
+
+    def test_qt5_packages_pass(self):
+        self.assert_clean(self.check({CONTROL: "Build-Depends: qtbase5-dev, libqt5gui5, libqt5core5t64, qttools5-dev-tools\n"}))
+
+    def test_control_packages(self):
+        for package in ("libminiupnpc-dev", "qt4-qmake", "libqt4-dev", "libqtgui4", "libqtcore4"):
+            with self.subTest(package=package):
+                self.assert_only_fail(self.check({CONTROL: "Source: example\nBuild-Depends: debhelper,\n %s,\n qtbase5-dev\n" % package}),
+                                      "%s:3: %s: miniupnpc or Qt 4" % (CONTROL, package))
 
 
 class CommandLineTest(LintTreeTest):

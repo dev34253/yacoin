@@ -34,12 +34,6 @@ Specify connection timeout in milliseconds (default: 5000)
 \fB\-proxy=\fR<ip:port>
 Connect through socks proxy
 .TP
-\fB\-socks=\fR<n>
-Select the version of socks proxy to use (4\-5, default: 5)
-.TP
-\fB\-tor=\fR<ip:port>
-Use proxy to reach tor hidden services (default: same as \fB\-proxy\fR)
-.TP
 \fB\-dns\fR
 Allow DNS lookups for \fB\-addnode\fR, \fB\-seednode\fR and \fB\-connect\fR
 .TP
@@ -91,9 +85,6 @@ Maximum per\-connection receive buffer, <n>*1000 bytes (default: 5000)
 \fB\-maxsendbuffer=\fR<n>
 Maximum per\-connection send buffer, <n>*1000 bytes (default: 1000)
 .TP
-\fB\-upnp\fR
-Use UPnP to map the listening port (default: 1 when listening)
-.TP
 \fB\-paytxfee=\fR<amt>
 Fee per KB to add to transactions you send
 .TP
@@ -105,9 +96,6 @@ Use the test network
 .TP
 \fB\-debug\fR
 Output extra debugging information. Implies all other \fB\-debug\fR* options
-.TP
-\fB\-debugnet\fR
-Output extra network debugging information
 .TP
 \fB\-shrinkdebugfile\fR
 Shrink debug.log file on client startup (default: 1 when no \fB\-debug\fR)
