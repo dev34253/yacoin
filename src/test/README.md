@@ -32,7 +32,7 @@ the program again for each of them. To run one directly:
 
 ### GUI tests
 
-The tests that open a dialog and those of the settings file are in `src/qt/test/`, in the program `test_yacoin-qt`.
+The tests that need Qt are in `src/qt/test/`, in the program `test_yacoin-qt`.
 It needs a build with the GUI, the wallet and the tests,
 and no display. Only the suite `settings_file_tests` writes a settings file, in a temporary directory; in the other
 tests the settings stay in memory. `make` builds the program only when it is named
