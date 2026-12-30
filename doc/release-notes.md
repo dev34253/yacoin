@@ -7,8 +7,9 @@ Unreleased
 ### New options
 
 - `-replayvalidation=<mode>`: validation for replays of the block history. With
-  `report`, the node runs every check it implements on each block it connects and logs
-  each failure as one line, going on after a failure:
+  `report`, the node checks the input scripts of each block it connects and the block
+  signature of each proof-of-stake block, and logs each failure as one line, going on
+  after a failure:
 
   ```
   replayvalidation: failure height=<height> block=<hash> check=<script|block-signature> tx=<txid|-> input=<index|-> error=<script error|->
@@ -20,7 +21,8 @@ Unreleased
   turns the mode off; any other value is an error at startup. The mode's checks store
   nothing in the signature or script caches.
 
-- `-testactivationheight=name@height` (regtest only): sets the activation height of a consensus rule for tests.
+- `-testactivationheight=name@height` (regtest only): sets the activation height of a consensus rule for tests. To mine
+  blocks with `newlogic` at 2 or more, set `heliopolis` to the same height.
 
 ### Other changes
 
@@ -36,6 +38,10 @@ Unreleased
   checkpoints mainnet uses are unchanged in both builds.
 - The help no longer lists `-detachdb`, `-btcyacprovider` and `-usdbtcprovider`. No code reads these options; a node
   started with them starts as before.
+- The help gives the values the node uses for `-dbcache` (4 to 16384, default 450), `-checkblocks` (default 60, 0 = all),
+  `-checklevel` (0 to 4, default 3), `-initSyncDownloadTimeout` (default 900), `-port` (default 7688) and, on a machine with one
+  processor core, `-hashcalcthreads` (default 1). The help and the GUI's options say what `-par` does: 0 stands for as many
+  threads as processor cores, up to 16, and a value below 0 is the same as 1. The node uses the same values as before.
 - `configure` looks only for `python3.6`, `python3.5`, `python3.4` and `python3` as the Python interpreter, no
   longer for `python2.7`, `python2` or `python`.
 - Windows: the `modifier` field of `getblock` and `getblockbynumber` is 16 hex digits, and the 64-bit values in the

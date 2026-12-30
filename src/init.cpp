@@ -66,6 +66,14 @@
 static const bool DEFAULT_PROXYRANDOMIZE = true;
 static const bool DEFAULT_DISABLE_SAFEMODE = false;
 static const bool DEFAULT_STOPAFTERBLOCKIMPORT = false;
+static const bool DEFAULT_MEMORYLOG = true;
+static const bool DEFAULT_CONFCHANGE = false;
+/** -initSyncDownloadTimeout default (seconds) */
+static const int64_t DEFAULT_INITSYNC_DOWNLOAD_TIMEOUT = 15 * 60;
+static const int DEFAULT_INITSYNC_BLOCKS_PER_PEER = 500;
+/** -initSyncBlockDownloadWindow default, as a multiple of -initSyncMaximumBlocksInDownloadPerPeer */
+static const int DEFAULT_INITSYNC_WINDOW_FACTOR = 64;
+static const int DEFAULT_INITSYNC_TRIGGER_GETBLOCKS = 10000;
 
 using std::string;
 using std::max;
@@ -320,6 +328,12 @@ void OnRPCPreCommand(const CRPCCommand& cmd)
         throw JSONRPCError(RPC_FORBIDDEN_BY_SAFE_MODE, std::string("Safe mode: ") + strWarning);
 }
 
+/** The number of hash calculation threads without -hashcalcthreads on a machine with this many cores */
+static int DefaultHashCalcThreads(int cores)
+{
+    return std::max(cores - 1, 1);
+}
+
 // Core-specific options shared between UI and daemon
 std::string HelpMessage(HelpMessageMode mode)
 {
@@ -337,11 +351,11 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-datadir=<dir>", _("Specify data directory"));
     strUsage += HelpMessageOpt("-blocknotify=<cmd>", _("Execute command when the best block changes (%s in cmd is replaced by block hash)"));
     strUsage += HelpMessageOpt("-blocksonly", strprintf(_("Whether to operate in a blocks only mode (default: %u)"), DEFAULT_BLOCKSONLY));
-    strUsage += HelpMessageOpt("-dbcache=<n>", _("Set database cache size in megabytes (default: 25)"));
+    strUsage += HelpMessageOpt("-dbcache=<n>", strprintf(_("Set database cache size in megabytes (%d to %d, default: %d)"), nMinDbCache, nMaxDbCache, nDefaultDbCache));
     strUsage += HelpMessageOpt("-loadblock=<file>", _("Imports blocks from external blk000??.dat file on startup"));
     strUsage += HelpMessageOpt("-maxorphantx=<n>", strprintf(_("Keep at most <n> unconnectable transactions in memory (default: %u)"), DEFAULT_MAX_ORPHAN_TRANSACTIONS));
-    strUsage += HelpMessageOpt("-par=<n>", strprintf(_("Set the number of script verification threads (%u to %d, 0 = auto, <0 = leave that many cores free, default: %d)"),
-            -GetNumCores(), MAX_SCRIPTCHECK_THREADS, DEFAULT_SCRIPTCHECK_THREADS));
+    strUsage += HelpMessageOpt("-par=<n>", strprintf(_("Set the number of script verification threads (up to %d, 0 = as many as processor cores, below 0 = same as 1, default: %d)"),
+                                               MAX_SCRIPTCHECK_THREADS, DEFAULT_SCRIPTCHECK_THREADS));
     strUsage += HelpMessageOpt("-reindex-fast", _("Rebuild chain state and block index from the blk*.dat files on disk without recalculating block hash"));
     strUsage += HelpMessageOpt("-reindex", _("Rebuild chain state and block index from the blk*.dat files on disk"));
     strUsage += HelpMessageOpt("-txindex", strprintf(_("Maintain a full transaction index, used by the getrawtransaction rpc call (default: %u)"), DEFAULT_TXINDEX));
@@ -366,7 +380,7 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-maxtimeadjustment", strprintf(_("Maximum allowed median peer time offset adjustment. Local perspective of time may be influenced by peers forward or backward by this amount. (default: %u seconds)"), DEFAULT_MAX_TIME_ADJUSTMENT));
     strUsage += HelpMessageOpt("-onion=<ip:port>", strprintf(_("Use separate SOCKS5 proxy to reach peers via Tor hidden services (default: %s)"), "-proxy"));
     strUsage += HelpMessageOpt("-onlynet=<net>", _("Only connect to nodes in network <net> (ipv4, ipv6 or onion)"));
-    strUsage += HelpMessageOpt("-port=<port>", _("Listen for connections on <port> (default: 7688 or testnet: 17688)"));
+    strUsage += HelpMessageOpt("-port=<port>", strprintf(_("Listen for connections on <port> (default: %u)"), GetDefaultPort(false)));
     strUsage += HelpMessageOpt("-proxy=<ip:port>", _("Connect through SOCKS5 proxy"));
     strUsage += HelpMessageOpt("-proxyrandomize", strprintf(_("Randomize credentials for every proxy connection. This enables Tor stream isolation (default: %u)"), DEFAULT_PROXYRANDOMIZE));
     strUsage += HelpMessageOpt("-seednode=<ip>", _("Connect to a node to retrieve peer addresses, and disconnect"));
@@ -382,8 +396,8 @@ std::string HelpMessage(HelpMessageMode mode)
 #endif
     strUsage += HelpMessageGroup(_("Debugging/Testing options:"));
     strUsage += HelpMessageOpt("-uacomment=<cmt>", _("Append comment to the user agent string"));
-    strUsage += HelpMessageOpt("-checkblocks=<n>", _("How many blocks to check at startup (default: 750)"));
-    strUsage += HelpMessageOpt("-checklevel=<n>", _("How thorough the block verification of -checkblocks is (0-6, default: 1)"));
+    strUsage += HelpMessageOpt("-checkblocks=<n>", strprintf(_("How many blocks to check at startup (default: %u, 0 = all)"), DEFAULT_CHECKBLOCKS));
+    strUsage += HelpMessageOpt("-checklevel=<n>", strprintf(_("How thorough the block verification of -checkblocks is (0-4, default: %u)"), DEFAULT_CHECKLEVEL));
     strUsage += HelpMessageOpt("-debug=<category>", strprintf(_("Output debugging information (default: %u, supplying <category> is optional)"), 0) + ". " +
         _("If <category> is not supplied or if <category> = 1, output all debugging information.") + " " + _("<category> can be:") + " " + ListLogCategories() + ".");
     strUsage += HelpMessageOpt("-logips", strprintf(_("Include IP addresses in debug output (default: %u)"), DEFAULT_LOGIPS));
@@ -394,9 +408,9 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-printtoconsole", _("Send trace/debug info to console instead of debug.log file"));
     strUsage += HelpMessageOpt("-printtodebugger", _("Send trace/debug info to debug.log file"));
     strUsage += HelpMessageOpt("-printpriority", _("Log transaction fee per kB when mining blocks (default: false)"));
-    strUsage += HelpMessageOpt("-replayvalidation=<mode>", _("Validation for replays of the block history: run every check the node implements on each block connected and log each failure. <mode> is 0 (off), report (log only) or reject (also reject a block with a failure) (default: 0)"));
+    strUsage += HelpMessageOpt("-replayvalidation=<mode>", _("Validation for replays of the block history: check the input scripts of each block connected and the block signature of each proof-of-stake block, and log each failure. <mode> is 0 (off), report (log only) or reject (also reject a block with a failure) (default: 0)"));
     strUsage += HelpMessageOpt("-shrinkdebugfile", _("Shrink debug.log file on client startup (default: 1 when no -debug)"));
-    strUsage += HelpMessageOpt("-testactivationheight=<name>@<height>", "Set the activation height of the rule <name> (heliopolis, cltv, csv, newlogic, tokens) to <height>; regtest only. Can be specified multiple times");
+    strUsage += HelpMessageOpt("-testactivationheight=<name>@<height>", "Set the activation height of the rule <name> (heliopolis, cltv, csv, newlogic, tokens) to <height>; regtest only. Can be specified multiple times. To mine blocks with newlogic at 2 or more, set heliopolis to the same height");
 
     strUsage += HelpMessageGroup(_("RPC server options:"));
     strUsage += HelpMessageOpt("-server", _("Accept command line and JSON-RPC commands"));
@@ -413,15 +427,15 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageGroup(_("Other options:"));
     strUsage += HelpMessageOpt("-tokenindex", _("Keep an index of tokens. Requires a -reindex-fast or -reindex."));
     strUsage += HelpMessageOpt("-addressindex", _("Maintain a full address index, used to query for the balance, txids and unspent outputs for addresses. Require a -reindex-fast or -reindex"));
-    strUsage += HelpMessageOpt("-initSyncDownloadTimeout=<n>", _("Headers/block download timeout in seconds (default: 600)"));
-    strUsage += HelpMessageOpt("-initSyncMaximumBlocksInDownloadPerPeer=<n>", _("Maximum number of blocks being downloaded at a time from one peer (default: 500)"));
-    strUsage += HelpMessageOpt("-initSyncBlockDownloadWindow=<n>", _("Block download windows (default: initSyncMaximumBlocksInDownloadPerPeer * 64)"));
-    strUsage += HelpMessageOpt("-initSyncTriggerGetBlocks=<n>", _("When number of synced headers - number of synced blocks, send getblocks message to all peers to download block (default: 10000)"));
-    strUsage += HelpMessageOpt("-memorylog", _("Use in-memory logging for block index database (default: 1)"));
+    strUsage += HelpMessageOpt("-initSyncDownloadTimeout=<n>", strprintf(_("Headers/block download timeout in seconds (default: %d)"), DEFAULT_INITSYNC_DOWNLOAD_TIMEOUT));
+    strUsage += HelpMessageOpt("-initSyncMaximumBlocksInDownloadPerPeer=<n>", strprintf(_("Maximum number of blocks being downloaded at a time from one peer (default: %d)"), DEFAULT_INITSYNC_BLOCKS_PER_PEER));
+    strUsage += HelpMessageOpt("-initSyncBlockDownloadWindow=<n>", strprintf(_("Block download windows (default: initSyncMaximumBlocksInDownloadPerPeer * %d)"), DEFAULT_INITSYNC_WINDOW_FACTOR));
+    strUsage += HelpMessageOpt("-initSyncTriggerGetBlocks=<n>", strprintf(_("When number of synced headers - number of synced blocks, send getblocks message to all peers to download block (default: %d)"), DEFAULT_INITSYNC_TRIGGER_GETBLOCKS));
+    strUsage += HelpMessageOpt("-memorylog", strprintf(_("Use in-memory logging for block index database (default: %u)"), DEFAULT_MEMORYLOG));
     strUsage += HelpMessageOpt("-testnet", _("Use the test network"));
     strUsage += HelpMessageOpt("-testnetnewlogicblocknumber=<number>", _("New Logic starting at block = <number>"));
-    strUsage += HelpMessageOpt("-confchange", _("Require a confirmations for change (default: 0)"));
-    strUsage += HelpMessageOpt("-hashcalcthreads=N", strprintf("Set the number of threads which calculate hash (maximum threads = number of cpu cores, default: %d)", (int)boost::thread::hardware_concurrency() - 1));
+    strUsage += HelpMessageOpt("-confchange", strprintf(_("Require a confirmations for change (default: %u)"), DEFAULT_CONFCHANGE));
+    strUsage += HelpMessageOpt("-hashcalcthreads=N", strprintf("Set the number of threads which calculate hash (maximum threads = number of cpu cores, default: %d)", DefaultHashCalcThreads(GetNumCores())));
 
     return strUsage;
 }
@@ -822,14 +836,14 @@ bool AppInitParameterInteraction()
     // yac: blockhashindex is necessary to avoid recalculating block hash (very slow !!!) when reading block data from disk
     fBlockHashIndex = gArgs.GetBoolArg("-blockhashindex", DEFAULT_BLOCKHASHINDEX);
 
-    fUseMemoryLog = gArgs.GetBoolArg("-memorylog", true);
+    fUseMemoryLog = gArgs.GetBoolArg("-memorylog", DEFAULT_MEMORYLOG);
 
     // Headers-first parameters
-    HEADERS_DOWNLOAD_TIMEOUT_BASE = gArgs.GetArg("-initSyncDownloadTimeout", 15 * 60) * 1000000;
+    HEADERS_DOWNLOAD_TIMEOUT_BASE = gArgs.GetArg("-initSyncDownloadTimeout", DEFAULT_INITSYNC_DOWNLOAD_TIMEOUT) * 1000000;
     BLOCK_DOWNLOAD_TIMEOUT_BASE = HEADERS_DOWNLOAD_TIMEOUT_BASE;
-    MAX_BLOCKS_IN_TRANSIT_PER_PEER = gArgs.GetArg("-initSyncMaximumBlocksInDownloadPerPeer", 500);
-    BLOCK_DOWNLOAD_WINDOW = gArgs.GetArg("-initSyncBlockDownloadWindow", MAX_BLOCKS_IN_TRANSIT_PER_PEER * 64);
-    HEADER_BLOCK_DIFFERENCES_TRIGGER_GETBLOCKS = gArgs.GetArg("-initSyncTriggerGetBlocks", 10000);
+    MAX_BLOCKS_IN_TRANSIT_PER_PEER = gArgs.GetArg("-initSyncMaximumBlocksInDownloadPerPeer", DEFAULT_INITSYNC_BLOCKS_PER_PEER);
+    BLOCK_DOWNLOAD_WINDOW = gArgs.GetArg("-initSyncBlockDownloadWindow", MAX_BLOCKS_IN_TRANSIT_PER_PEER * DEFAULT_INITSYNC_WINDOW_FACTOR);
+    HEADER_BLOCK_DIFFERENCES_TRIGGER_GETBLOCKS = gArgs.GetArg("-initSyncTriggerGetBlocks", DEFAULT_INITSYNC_TRIGGER_GETBLOCKS);
 
     // Good that testnet is tested here, but closer to AppInit() => ReadConfigFile() would be better
     // Old logic
@@ -856,7 +870,7 @@ bool AppInitParameterInteraction()
     if (!CWallet::ParameterInteraction())
         return false;
 #endif
-    fConfChange = gArgs.GetBoolArg("-confchange", false);
+    fConfChange = gArgs.GetBoolArg("-confchange", DEFAULT_CONFCHANGE);
 
     return true;
 }
