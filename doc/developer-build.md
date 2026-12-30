@@ -534,11 +534,14 @@ test scripts) stops a run with an error before its first script. `--ci`
 interrupts a script that runs longer than 40 minutes; without it a script has
 no time limit.
 
-A script fails when it exits with a code other than 0 and 77 (77: skipped),
-when it exits with 0 but writes to stderr, or when it has a sanitizer report
-(see "AddressSanitizer, LeakSanitizer and UBSan" above), whatever its exit
-code. The runner prints
-its stdout and stderr under a header with its exit code,
+A script fails when it exits with a code other than 0, when it exits with 0
+but writes to stderr, or when it has a sanitizer report (see
+"AddressSanitizer, LeakSanitizer and UBSan" above), whatever its exit code. A
+script that skips itself (exit code 77) fails as well, unless it is in
+`EXPECTED_SKIPS` of `test_runner.py`; for a build without an optional part,
+`--allow-skips` lets every script skip itself (`./dev.sh ftest --allow-skips`).
+A build without `yacoind` fails the run. The runner prints
+the stdout and stderr of a failed script under a header with its exit code,
 `<script> failed (exit code N), Duration: T s`; a script ended by a signal
 shows the negative code and the signal's name (`exit code -15, signal
 SIGTERM`). A failed script keeps its test directory (`test_framework.log` and
